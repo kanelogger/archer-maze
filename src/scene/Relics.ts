@@ -10,16 +10,16 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesDeclaration'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesVertex'
 import type { Scene } from '@babylonjs/core/scene'
-import { CRYSTALS, DROP_DELAY, ORBS, POWERS } from '../config/balance'
+import { CRYSTALS, DROP_DELAY, ORB_CAP, POWER_KINDS, POWERS } from '../config/balance'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq } from '../core/math'
-import type { Power, Vec3 } from '../core/types'
+import type { Vec3 } from '../core/types'
 import { paths } from '../ui/icons'
 import { Batch } from './Batch'
 import { moonDirection } from './Sky'
 
-const keys = Object.keys(POWERS) as Power[]
-const colors = keys.map((key) => Number.parseInt(POWERS[key].color.slice(1), 16))
+const glyphColumns = 2 ** Math.ceil(Math.log2(POWER_KINDS.length))
+const colors = POWER_KINDS.map((key) => Number.parseInt(POWERS[key].color.slice(1), 16))
 
 // The six planes of the girdle and the twelve sloping faces are also used
 // by the internal ray trace. Duplicate vertices preserve the sharp edges.
@@ -56,10 +56,10 @@ function cutQuartz(scene: Scene) {
 // Share one high-contrast glyph atlas between all powers. No individual
 // billboard meshes: the glass shader projects the glyph onto the lens.
 function symbols(scene: Scene) {
-  const atlas = new DynamicTexture('power symbols', { width: 1024, height: 128 }, scene, true)
+  const atlas = new DynamicTexture('power symbols', { width: glyphColumns * 128, height: 128 }, scene, true)
   const ctx = atlas.getContext() as CanvasRenderingContext2D
   ctx.lineJoin = ctx.lineCap = 'round'
-  keys.forEach((key, i) => {
+  POWER_KINDS.forEach((key, i) => {
     ctx.save()
     ctx.translate(i * 128, 0)
     ctx.scale(128 / 24, 128 / 24)
@@ -109,8 +109,8 @@ void main() {
       pos = origin + right * position.x * length(basis[0]) + up * position.y * length(basis[1]);
     }
   #endif
-  #ifdef POWER
-    tag = mod(floor(255. * tint.b + .5), 8.);
+  #if defined(POWER) && defined(INSTANCESCOLOR)
+    tag = instanceColor.a;
   #endif
   gl_Position = viewProjection * vec4(pos, 1.);
 }
@@ -269,7 +269,7 @@ void main() {
   c += illumination(refracted)*(.16 + .48*tint);
   c += .34*tint*pow(sat(-q.y),3.);
   vec2 tile = q * vec2(.92,-.92) + .5;
-  vec4 glyph = texture2D(symbols,vec2((tag + clamp(tile.x,.005,.995))*.125,clamp(tile.y,.01,.99)));
+  vec4 glyph = texture2D(symbols,vec2((tag + clamp(tile.x,.005,.995))/${glyphColumns}.0,clamp(tile.y,.01,.99)));
   float mask = 1.-smoothstep(.47,.5,max(abs(tile.x-.5),abs(tile.y-.5)));
   vec4 glass = finishGlass(c,d);
   glass.rgb = mix(glass.rgb,glyph.rgb,glyph.a * mask * exp(-.00072*d*d) * smoothstep(.24,.82,glass.a));
@@ -340,7 +340,7 @@ export class Relics {
     this.orbs = new Batch(
       CreateSphere('orbs', { diameter: 0.82, segments: 20 }, scene),
       shader('POWER', lens),
-      ORBS.cap,
+      ORB_CAP,
     )
     this.orbs.mat.setTexture('symbols', symbols(scene))
     this.glints = new Batch(CreatePlane('relic-halo', {}, scene), shader('HALO', halo), 512)
@@ -390,11 +390,12 @@ export class Relics {
       this.dust(p, phase, 1.18 * scale, color, c.natural ? 0.9 : 0.36)
     }
     for (const o of this.game.orbs) {
-      const i = keys.indexOf(o.kind)
+      const i = POWER_KINDS.indexOf(o.kind)
       const phase = t * 2.65 + o.id
       const p = { x: o.x, y: 1.02 + Math.sin(phase) * 0.082, z: o.z }
-      // Encode the atlas column in the three least significant bits of blue.
-      this.orbs.add(p, 1, 1, 1, (colors[i] & 0xfffff8) | i)
+      // The glass shader computes opacity separately. Use the spare channel for the glyph index.
+      this.orbs.slot = i
+      this.orbs.add(p, 1, 1, 1, colors[i])
       this.dust(p, phase, 1.98, colors[i], 1.25)
     }
     this.orbs.mat.setFloat('seconds', t)

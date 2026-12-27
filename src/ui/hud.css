@@ -23,6 +23,7 @@
 #hud .goal-tip img { width:1.45em }
 #hud .hearts { display: flex; gap: .27em; padding: .6em .85em; align-items: center }
 #hud .hearts i { display: flex; font-size: 1.4em }
+#hud .hearts b { margin-left: .22em; font-size: 1.22em; white-space: nowrap }
 #hud .hearts svg { fill: #0e1d34; stroke: #426383; stroke-width: 1.45; filter: drop-shadow(0 2px #0308158c) }
 #hud .hearts .filled svg { fill: url(#hp-red); stroke: #ffb2ad }
 #hud .hearts.flinch { animation: hud-flinch .22s ease-out }
@@ -173,7 +174,7 @@
   background: linear-gradient(#ff9691, #f44855 55%, #cd2e42);
   transition: transform .075s ease-out;
 }
-#hud .enemy i:first-of-type {
+#hud .enemy:not(.continuous) i:first-of-type {
   mask-image: repeating-linear-gradient(90deg,black 0 calc(var(--segment) - 1px),#0004 calc(var(--segment) - 1px) var(--segment));
 }
 #hud .enemy i+i { height: .2em; margin-top: .12em; visibility: hidden }
@@ -262,5 +263,5 @@
 @media(max-width: 380px) {
   #hud .score { left: var(--pad); top: 5em; transform: none }
   #hud .vitals { top: 0; margin-top: var(--pad) }
-  #hud .buffs { margin-top: 7em }
+  #hud .hearts { margin-bottom: 10em }
 }

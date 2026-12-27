@@ -1,18 +1,9 @@
-import { POWERS } from '../config/balance'
-import type { Actor, Power } from '../core/types'
+import { powerGuide, powerSummary } from './PowerGuide'
+import type { Actor } from '../core/types'
 import { rng } from '../core/math'
 import { icon } from './icons'
 import type { MatchHistory } from '../core/MatchHistory'
 import { bindRecap, recap } from './Recap'
-
-const abilities: Record<Power, string> = {
-  claw: '每箭造成 2 点伤害',
-  growth: '生命上限 +1，回复 1 点',
-  armor: '获得 3 点护甲，持续 10 秒',
-  speed: '移速提高 30%，持续 10 秒',
-  heal: '回复 3 点生命',
-  leopard: '立即回满生命',
-}
 
 export interface Settings {
   volume: number
@@ -23,6 +14,7 @@ export interface Settings {
 export class Screens {
   private home = document.querySelector<HTMLElement>('#home')!
   private panel = document.querySelector<HTMLDialogElement>('#panel')!
+  private codex = document.querySelector<HTMLDialogElement>('#codex')!
   private sound = this.home.querySelector<HTMLButtonElement>('[data-action=sound]')!
   private full = this.home.querySelector<HTMLButtonElement>('[data-action=fullscreen]')!
   constructor(
@@ -46,7 +38,7 @@ export class Screens {
           this.full.title = '当前环境不支持全屏'
         })
       } else if (key === 'guide') this.guide()
-      else if (key === 'close') this.panel.close()
+      else if (key === 'close') (e.target as Element).closest('dialog')?.close()
       else action(key)
     })
     this.panel.oncancel = (e) => {
@@ -103,6 +95,11 @@ export class Screens {
     this.panel.showModal()
   }
 
+  showPowers(player?: Actor) {
+    this.codex.innerHTML = powerGuide(player)
+    this.codex.showModal()
+  }
+
   private guide() {
     this.modal(
       '玩法指南',
@@ -111,21 +108,16 @@ export class Screens {
       <div class="guide">
         <section>
         <p><strong>8 人混战 · 5 分钟</strong>　结束时经验最高者获胜。</p>
-        <p>靠近水晶自动拾取。击败对手，抢走掉落的水晶。等级越高，体型越大、移动越慢。</p>
+        <p>靠近水晶自动拾取，击败对手可抢走掉落的水晶。<strong>升级立即回满生命</strong>，体型变大、移速略降。</p>
         <p>轻点左键近射，按住 0.9 秒蓄满，松手远射。蓄力增加射程，伤害不变。</p>
         <p>阵亡后 2 秒重生，经验重置为 10。重生保护持续 3 秒，放箭会提前解除。</p>
         <p><strong>按住 M 放大全图</strong>　上方为北。青色箭头是你，金色皇冠标出榜首。登顶后，所有人都能看到你的位置。红点是可见对手。</p>
         </section>
         <section>
-        <h3>能力球</h3><div class="powers">
-        ${(Object.keys(abilities) as Power[])
-          .map(
-            (k) =>
-              `<div style="color:${POWERS[k].color}">${icon(k)}<div><b>${POWERS[k].name}</b><small>${abilities[k]}</small></div></div>`,
-          )
-          .join('')}
-        </div>
-        <p>放大地图，按日轮、鹿角和弯月寻找三座广场。爪和生长持续到阵亡。重复能力或满血时的治疗球会折算为 2 XP。</p>
+        <h3>能力球</h3>
+        <div class="powers">${powerSummary()}</div>
+        <p>走进能力球即可拾取。沿外墙可以绕场一圈，外环和岔路都有补给。按日轮、鹿角和弯月寻找三座广场。</p>
+        <button class="guide-more" data-action="codex">查看增益图鉴</button>
         </section>
       </div>
       <button class="action" data-action="close"><span>知道了</span></button>`,
@@ -142,7 +134,10 @@ export class Screens {
       <input id="volume" type="range" min="0" max="1" step="0.01" value="${this.settings.volume}">
       <div class="sound-line">游戏音效<button data-action="sound"></button></div>
       <button class="action" data-action="resume"><span>继续游戏</span></button>
-      <button class="link" data-action="exit">退出本局</button>`,
+      <div class="menu-links">
+        <button class="link" data-action="codex">增益图鉴</button>
+        <button class="link" data-action="exit">退出本局</button>
+      </div>`,
     )
     this.refresh()
   }

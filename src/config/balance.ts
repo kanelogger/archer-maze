@@ -24,6 +24,9 @@ export const AIM_RANGE = 120,
   ARROW_TTL = 3,
   ARROW_CAP = 128
 export const BASE_HP = 5,
+  CLAW_DAMAGE = 2,
+  GROWTH_HP = 1,
+  CONVERSION_XP = 2,
   ARMOR = 3,
   HEAL = 3,
   BOOST = 1.3,
@@ -36,12 +39,36 @@ export const LEVELS = [10, 20, 35, 55, 80, 110]
 export const SPEEDS = [7.2, 6.98, 6.77, 6.55, 6.34, 6.12]
 // Calibrated against the ten full matches in simulation.test.ts.
 export const CRYSTALS = { initial: 45, cap: 60, interval: 1.7, batch: 3, ttl: 45, speed: 14 }
-export const ORBS = { cap: 6, min: 10, max: 12 }
-export const POWERS: Record<Power, { name: string; weight: number; color: string }> = {
+// The weighted pool and each scheduled supply have independent limits.
+export const ORBS = { initial: 9, cap: 12, min: 5, max: 7, batch: 2 }
+export const SCHEDULED_ORBS = {
+  heal: { cap: 8, interval: 30 },
+  leopard: { cap: 2, interval: 60 },
+  armor: { cap: 4, interval: 30 },
+  speed: { cap: 4, interval: 30 },
+} satisfies Partial<Record<Power, { cap: number; interval: number }>>
+export type ScheduledPower = keyof typeof SCHEDULED_ORBS
+export function isScheduled(kind: Power): kind is ScheduledPower {
+  return Object.hasOwn(SCHEDULED_ORBS, kind)
+}
+
+export function isHealing(kind: Power) {
+  return kind === 'heal' || kind === 'leopard'
+}
+
+type PowerConfig = {
+  [K in Power]: { name: string; color: string } & (K extends ScheduledPower ? { weight?: never } : { weight: number })
+}
+export const POWERS = {
   claw: { name: '锐利之爪', weight: 0.2, color: '#ff5f52' },
   growth: { name: '野蛮生长', weight: 0.1, color: '#aceb55' },
-  armor: { name: '翡翠之铠', weight: 0.2, color: '#41ffac' },
-  speed: { name: '轻灵祝福', weight: 0.18, color: '#96beff' },
-  heal: { name: '芝士血包', weight: 0.24, color: '#ff92b8' },
-  leopard: { name: '芝士雪豹', weight: 0.08, color: '#ffcf48' },
-}
+  armor: { name: '翡翠之铠', color: '#41ffac' },
+  speed: { name: '轻灵祝福', color: '#96beff' },
+  heal: { name: '芝士血包', color: '#ff92b8' },
+  leopard: { name: '芝士雪豹', color: '#ffcf48' },
+} satisfies PowerConfig
+export const POWER_KINDS = Object.keys(POWERS) as Power[]
+export const SCHEDULED_KINDS = Object.keys(SCHEDULED_ORBS) as ScheduledPower[]
+export const WEIGHTED_KINDS = POWER_KINDS.filter(kind => !isScheduled(kind))
+export const POWER_WEIGHT_TOTAL = WEIGHTED_KINDS.reduce((sum, kind) => sum + POWERS[kind].weight, 0)
+export const ORB_CAP = SCHEDULED_KINDS.reduce((sum, kind) => sum + SCHEDULED_ORBS[kind].cap, ORBS.cap)

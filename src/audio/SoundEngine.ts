@@ -66,6 +66,9 @@ type Room = {
 }
 const MAX_VOICES = 20
 const NEAR_COOLDOWN = 0.092
+// Set the contact level before the direct and reflected paths split.
+// Other archers also get distance and wall attenuation in voice().
+const FOOTSTEP_GAIN = 0.32
 const footsteps = ['step', 'grit', 'tread', 'scuff'] as const
 
 // Each foot contact begins with a different attack. Decode the shared set
@@ -551,7 +554,7 @@ export class SoundEngine {
     const channel = !space ? 'self' : space.near ? 'near' : 'far'
     if (!this.ready('step/' + channel, !space ? 0.14 : space.near ? 0.105 : 0.24)) return
     const cue = footsteps[Math.floor(this.random() * footsteps.length)]
-    const level = (0.44 + 0.48 * speed) * (space ? 0.49 : 0.86) * (0.74 + 0.34 * this.random())
+    const level = (0.44 + 0.48 * speed) * FOOTSTEP_GAIN * (0.74 + 0.34 * this.random())
     const rate = (0.83 + this.random() * 0.32) / Math.sqrt(a.scale)
     const dry = !space && room.stone ? room.stone.direct : room.input
     const foot = this.voice(cue, dry, level, rate, space)

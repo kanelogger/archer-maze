@@ -1,9 +1,10 @@
-import { ARMOR, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWERS, VISION } from '../config/balance'
+import { ARMOR, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWER_KINDS, POWERS, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { clamp, distance, forward } from '../core/math'
 import type { GameSimulation } from '../core/GameSimulation'
-import type { Actor, Aim, GameEvent, Power, Vec3 } from '../core/types'
+import type { Actor, Aim, GameEvent, Vec3 } from '../core/types'
 import { icon } from './icons'
+import { activePower, powerText } from './PowerGuide'
 import { MinimapRenderer } from './MinimapRenderer'
 import { media } from '../media'
 import './hud.css'
@@ -58,7 +59,6 @@ export function rangeHint(
   }
   return choice
 }
-const buffs = ['claw', 'growth', 'armor', 'speed'] as const
 
 function touches(board: Rect, bodies: Rect[], margin: number) {
   return bodies.some(
@@ -348,21 +348,23 @@ function formatTime(seconds: number) {
   return Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
 }
 
-function powerText(kind: Power) {
-  switch (kind) {
-    case 'leopard':
-      return '芝士雪豹！一口回满！'
-    case 'claw':
-      return '锐利之爪 · 伤害翻倍'
-    case 'growth':
-      return '野蛮生长 · 生命上限 +1'
-    case 'armor':
-      return '翡翠之铠 · 护甲 +3'
-    case 'speed':
-      return '轻灵祝福 · 移速 +30%'
-    case 'heal':
-      return '芝士血包 · 恢复生命'
-  }
+export function healthMarkup(hp: number, maxHp: number, width: number) {
+  const heart = (filled: boolean) => `<i class="${filled ? 'filled' : ''}">${icon('heart')}</i>`
+  // Keep the row clear of the centred clock even as growth stacks accumulate.
+  if (maxHp > (width < 800 ? 6 : 8)) return `${heart(hp > 0)}<b>${hp} / ${maxHp}</b>`
+  return Array.from({ length: maxHp }, (_, i) => heart(i < hp)).join('')
+}
+
+export function buffMarkup(p: Actor) {
+  return POWER_KINDS.map((kind) => {
+    const value = activePower(kind, p)
+    if (!value) return ''
+    const image = kind === 'armor' ? icon(kind).repeat(p.armor) : icon(kind)
+    let label = ''
+    if (kind === 'growth') label = `<b>×${p.growth}</b>`
+    else if (typeof value === 'number') label = `<b>${Math.ceil(value)}s</b><i class="${kind}-time"></i>`
+    return `<div class="glass" style="color:${POWERS[kind].color}">${image}${label}</div>`
+  }).join('')
 }
 
 const panel = `
@@ -529,7 +531,7 @@ export class HudOverlay {
       this.xp = (this.xpUntil > time ? this.xp : 0) + (e.value ?? 1)
       this.xpUntil = time + 0.85
     } else if (e.type === 'level') {
-      this.notices.push({ text: '升级！ Lv.' + e.value, color: 'var(--gold)', until: time + 1.75 })
+      this.notices.push({ text: '升级！ Lv.' + e.value + ' · 生命回满', color: 'var(--gold)', until: time + 1.75 })
     } else if (e.type === 'respawn') this.defeatedBy = ''
   }
 
@@ -622,7 +624,7 @@ export class HudOverlay {
       player.armor,
       !!player.speedTime,
       !!player.invulnerable,
-      !player.hp,
+      player.hp,
       this.feed.length,
       fallback,
       this.cache.get('.verdict'),
@@ -702,6 +704,8 @@ export class HudOverlay {
       tag.querySelector('small')!.textContent = 'Lv.' + a.level
       tag.style.setProperty('--hp', String(a.hp / a.maxHp))
       tag.style.setProperty('--segment', 100 / a.maxHp + '%')
+      // The smallest nameplate is 69 px wide. Avoid sub-pixel health divisions.
+      tag.classList.toggle('continuous', a.maxHp > 12)
       tag.style.setProperty('--armor', String(a.armor / ARMOR))
       tag.classList.toggle('leader', a === ranks[0])
       tag.classList.toggle('armored', !!a.armor)
@@ -711,6 +715,7 @@ export class HudOverlay {
 
   private vitals(p: Actor) {
     const key = [
+      innerWidth,
       p.hp,
       p.maxHp,
       p.claw,
@@ -721,29 +726,10 @@ export class HudOverlay {
     ].join()
     if (key !== this.hpKey) {
       this.hpKey = key
-      this.html(
-        '.hearts',
-        Array.from(
-          { length: p.maxHp },
-          (_, i) => `<i class="${i < p.hp ? 'filled' : ''}">${icon('heart')}</i>`,
-        ).join(''),
-      )
-      const active = { claw: p.claw, growth: p.growth, armor: p.armorTime, speed: p.speedTime }
+      this.html('.hearts', healthMarkup(p.hp, p.maxHp, innerWidth))
       this.nodes.delete('.armor-time')
       this.nodes.delete('.speed-time')
-      this.html(
-        '.buffs',
-        buffs
-          .map((kind) => {
-            const value = active[kind]
-            if (!value) return ''
-            const timer =
-              typeof value === 'number' ? `<b>${Math.ceil(value)}s</b><i class="${kind}-time"></i>` : ''
-            const image = kind === 'armor' ? icon(kind).repeat(p.armor) : icon(kind)
-            return `<div class="glass" style="color:${POWERS[kind].color}">${image}${timer}</div>`
-          })
-          .join(''),
-      )
+      this.html('.buffs', buffMarkup(p))
     }
     if (p.armorTime) this.node('.armor-time').style.transform = `scaleX(${p.armorTime / BUFF_TIME})`
     if (p.speedTime) this.node('.speed-time').style.transform = `scaleX(${p.speedTime / BUFF_TIME})`

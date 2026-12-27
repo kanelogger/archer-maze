@@ -25,7 +25,7 @@ export interface Actor extends Vec2 {
   armor: number
   armorTime: number
   speedTime: number
-  growth: boolean
+  growth: number // stacks collected this life
   claw: boolean
   invulnerable: number
   respawn: number // seconds left, dead if hp <= 0

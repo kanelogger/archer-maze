@@ -2,11 +2,18 @@ import { describe, expect, it } from 'vitest'
 import {
   ARROW_CAP,
   ARROW_TTL,
+  BASE_HP,
   CELL,
   CRYSTALS,
+  GROWTH_HP,
+  isHealing,
+  isScheduled,
   LEVELS,
   MATCH_TIME,
+  ORB_CAP,
   ORBS,
+  SCHEDULED_KINDS,
+  SCHEDULED_ORBS,
   SIZE,
   STEP,
   WALL_HEIGHT,
@@ -45,7 +52,11 @@ function intersectsWall(maze: Maze, bot: Actor) {
 function simulate(seed: number) {
   const game = new GameSimulation(seed, true)
   const checkpoints = game.actors.map(({ x, z }) => ({ x, z, time: 0 }))
+  const pickupSites = new Set<number>()
+  const remaining = { armor: 4, speed: 4, heal: 8, leopard: 2 }
+  const scheduled = { ...remaining }
   let maxIdle = 0,
+    activations = 0,
     shots = 0,
     hits = 0
   const ticks = MATCH_TIME / STEP
@@ -65,6 +76,8 @@ function simulate(seed: number) {
       if (!inPassage(game.maze, bot) || intersectsWall(game.maze, bot))
         fail('wall overlap ' + JSON.stringify(bot))
       if (!Number.isFinite(bot.vx + bot.vz + bot.yaw + bot.pitch + bot.hp + bot.charge)) fail('invalid actor')
+      if (bot.maxHp !== BASE_HP + bot.growth * GROWTH_HP || bot.hp > bot.maxHp || (!bot.hp && bot.growth))
+        fail('invalid growth or health after damage, healing or death')
       const checkpoint = checkpoints[bot.id]
       if (bot.hp <= 0 || distanceSq(bot, checkpoint) >= 1) {
         checkpoint.time = game.time
@@ -90,10 +103,30 @@ function simulate(seed: number) {
       if (crystal.natural) natural++
       xp += crystal.value
     }
-    for (const orb of game.orbs) if (!inPassage(game.maze, orb)) fail('invalid orb')
+    for (const kind of SCHEDULED_KINDS) scheduled[kind] = 0
+    let weighted = 0
+    for (const orb of game.orbs) {
+      if (!inPassage(game.maze, orb)) fail('invalid orb')
+      if (isScheduled(orb.kind)) scheduled[orb.kind]++
+      else weighted++
+    }
     for (const event of game.events) {
       if (event.type === 'shot') shots++
       if (event.type === 'hurt') hits++
+      if (event.type === 'power') {
+        if (!event.power) throw Error('missing power kind')
+        if (isScheduled(event.power)) remaining[event.power]--
+        if (isHealing(event.power)) continue
+        if (event.power === 'growth' && event.value) fail('growth converted to XP')
+        pickupSites.add(cell(event))
+        if (!event.value) activations++
+      }
+    }
+    // Count from pickups independently of the current ground stock, including pickups on refill ticks.
+    for (const kind of SCHEDULED_KINDS) {
+      const { interval, cap } = SCHEDULED_ORBS[kind]
+      if (game.time % interval === 0) remaining[kind] = cap
+      if (scheduled[kind] !== remaining[kind]) fail(kind + ' supply mismatch')
     }
     const ledger = game.ledger
     const expected =
@@ -101,7 +134,8 @@ function simulate(seed: number) {
     if (xp !== expected || ledger.minted > deaths) fail('XP accounting mismatch')
     if (
       game.arrows.length > ARROW_CAP ||
-      game.orbs.length > ORBS.cap ||
+      game.orbs.length > ORB_CAP ||
+      weighted > ORBS.cap ||
       natural > CRYSTALS.cap ||
       game.crystals.length > CRYSTALS.cap + 25 * deaths
     )
@@ -112,6 +146,9 @@ function simulate(seed: number) {
   expect(maxIdle).toBeLessThan(6)
   expect(shots).toBeGreaterThan(hits)
   expect(hits).toBeGreaterThan(0)
+  // Average at least one effective combat buff per archer per minute, excluding healing and XP conversions.
+  expect(activations).toBeGreaterThanOrEqual(game.actors.length * MATCH_TIME / 60)
+  expect(pickupSites.size).toBeGreaterThanOrEqual(2 * ORBS.cap)
   expect(game.actors.reduce((n, a) => n + a.kills, 0)).toBeGreaterThan(0)
   expect(game.time).toBe(300)
   expect(game.done).toBe(true)

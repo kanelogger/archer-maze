@@ -3,12 +3,13 @@
 // distinguish a decision to engage from mere geometrical visibility at each tick.
 const source = process.cwd() + '/src/'
 const { GameSimulation } = await import(source + 'core/GameSimulation.ts')
-const { STEP, MATCH_TIME, SIZE, CELL, VISION, POWERS, LEVELS, CRYSTALS, ARROW_CAP, ORBS } = await import(
-  source + 'config/balance.ts'
-)
+const {
+  STEP, MATCH_TIME, SIZE, CELL, VISION, POWERS, POWER_WEIGHT_TOTAL, LEVELS, CRYSTALS,
+  ARROW_CAP, ORBS, ORB_CAP, SCHEDULED_KINDS, SCHEDULED_ORBS, isScheduled,
+} = await import(source + 'config/balance.ts')
 const { visible } = await import(source + 'ai/pathfinding.ts')
 const { distanceSq, clamp } = await import(source + 'core/math.ts')
-const { cell } = await import(source + 'core/maze.ts')
+const { cell, onRing } = await import(source + 'core/maze.ts')
 const seeds = Array.from({ length: 100 }, (_, i) => i + 1)
 const checkpoints = [60, 120, 150, 180, 240, 270, 290, 300]
 const slots = ['substitute', 'hunter', 'hunter', 'roamer', 'roamer', 'roamer', 'scavenger', 'scavenger']
@@ -56,6 +57,7 @@ const errors = {
   overWall: 0,
   ledger: 0,
   cap: 0,
+  orbSchedule: 0,
   roleMismatch: 0,
   shotWithoutTarget: 0,
   missingTargetLOS: 0,
@@ -105,6 +107,15 @@ function run(seed: number) {
     score = new Int32Array(8),
     captainTime = new Int32Array(8)
   const pickup = players.map(() => byKey(() => [0, 0]))
+  const scheduled = SCHEDULED_KINDS.map((kind: string) => ({
+    kind,
+    cap: SCHEDULED_ORBS[kind].cap,
+    period: Math.round(SCHEDULED_ORBS[kind].interval / STEP),
+    remaining: game.orbs.filter((o: any) => o.kind === kind).length,
+  }))
+  if (scheduled.some(pool => pool.remaining !== pool.cap)) throw Error('missing initial scheduled supply')
+  const pickupSites = new Set<number>()
+  let ringPickups = 0, activations = 0
   const longestIdle = new Int32Array(8)
   const everLed = new Uint8Array(8)
   const pending = Array(8).fill(null),
@@ -191,8 +202,13 @@ function run(seed: number) {
       const i = e.actor,
         a = players[i]
       if (e.type === 'power') {
+        if (isScheduled(e.power)) scheduled.find(pool => pool.kind === e.power)!.remaining--
+        const site = cell(e)
+        pickupSites.add(site)
+        if (onRing(site)) ringPickups++
         pickup[i][e.power][0]++
         if (e.value) pickup[i][e.power][1]++
+        else activations++
       }
       if (e.type === 'hurt') {
         data.hits++
@@ -253,11 +269,20 @@ function run(seed: number) {
     const expected =
       ledger.initial + ledger.natural + ledger.converted + ledger.minted - ledger.expired - ledger.lost
     if (xp !== expected || ledger.minted > totalDeaths) errors.ledger++
+    let weighted = game.orbs.length
+    for (const pool of scheduled) {
+      if (step % pool.period === 0) pool.remaining = pool.cap
+      let count = 0
+      for (const orb of game.orbs) if (orb.kind === pool.kind) count++
+      if (count !== pool.remaining) errors.orbSchedule++
+      weighted -= count
+    }
     if (
       game.arrows.length > ARROW_CAP ||
       natural > CRYSTALS.cap ||
       game.crystals.length > CRYSTALS.cap + 25 * totalDeaths ||
-      game.orbs.length > ORBS.cap
+      game.orbs.length > ORB_CAP ||
+      weighted > ORBS.cap
     )
       errors.cap++
     const rank = game.rankings()
@@ -317,6 +342,7 @@ function run(seed: number) {
     halfWinnerDeficit: mid.xp[0] - mid.xp[mid.ids.indexOf(winner)],
     ranksAt,
     summary: data,
+    orbs: { sites: pickupSites.size, ringPickups, activations },
     final,
     changes,
     deaths,
@@ -381,6 +407,9 @@ const powers = (ms: any[]) => {
   return {
     games: ms.length,
     total,
+    distinctSitesPerGame: agg(ms.map(m => m.orbs.sites)),
+    ringPickupsPerGame: agg(ms.map(m => m.orbs.ringPickups)),
+    activationsPerGame: agg(ms.map(m => m.orbs.activations)),
     byKind: Object.fromEntries(
       keys.map((k) => {
         const consumed = sum(rows.map((a) => a.orbs[k][0]))
@@ -389,7 +418,9 @@ const powers = (ms: any[]) => {
           k,
           {
             name: POWERS[k].name,
-            weight: POWERS[k].weight,
+            ...(isScheduled(k)
+              ? { refill: SCHEDULED_ORBS[k] }
+              : { weight: POWERS[k].weight, weightedChance: ratio(POWERS[k].weight, POWER_WEIGHT_TOTAL) }),
             consumed,
             share: ratio(consumed, total),
             activated: consumed - converted,
@@ -454,7 +485,7 @@ const profile = {
     powers:
       'Per-seat orbs pairs are [times picked, inactive pickups converted to +2 XP]. ByKind share measures pickups, not RNG spawn distribution.',
     bins: 'Array histograms ordered from level 1 or rank 1 upward. Reported wins divided by games = winShare, divided by games × seats in group = winRatePerSeat.',
-    balance: { LEVELS, CRYSTALS },
+    balance: { LEVELS, CRYSTALS, ORBS, SCHEDULED_ORBS },
     run: 'bun scripts/qa/league.ts',
   },
   summary: {

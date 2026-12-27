@@ -1,0 +1,137 @@
+.menu-links {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.menu-links .link {
+  margin-inline: 0;
+  white-space: nowrap;
+  padding-inline: clamp(9px, 1.25vw, 24px);
+}
+.menu-links .link + .link {
+  position: relative;
+}
+.menu-links .link + .link::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  height: 1em;
+  border-left: 1px solid #c1e7ff80;
+}
+.guide-more {
+  color: var(--cyan);
+  font-weight: 700;
+  border-bottom: 1px solid;
+}
+#codex {
+  width: min(760px, 94vw);
+  padding-block: clamp(20px, 3.6vh, 40px);
+  font-size: clamp(14px, 1.9vh, 17px);
+  font-variant-numeric: tabular-nums;
+}
+#codex h2 {
+  margin-bottom: 0.45em;
+}
+#codex h3 {
+  margin: clamp(12px, 2.6vh, 26px) 0 clamp(8px, 1.5vh, 14px);
+  font-size: 1em;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+}
+#codex p {
+  margin: 0;
+  color: #d1e4f6;
+  font-weight: 500;
+}
+#codex .supply,
+#codex .conversion {
+  text-align: center;
+  line-height: 1.65;
+}
+#codex .supply b {
+  color: white;
+  font-weight: 800;
+}
+#codex .supply-rule {
+  margin-top: 0.8em;
+  line-height: 1.55;
+  font-size: 0.93em;
+}
+#codex .conversion {
+  margin-top: clamp(16px, 3vh, 32px);
+  padding-top: clamp(10px, 2vh, 22px);
+  border-top: 1px solid #345577;
+}
+#codex .conversion b {
+  color: var(--cyan);
+}
+.power-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.2em 2em;
+}
+.power-entry {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  line-height: 1.6;
+}
+.power-entry b {
+  color: var(--tint);
+  font-size: 1.16em;
+}
+.power-entry small {
+  margin-left: 0.9em;
+  color: #a1bbd5;
+  white-space: nowrap;
+}
+.power-entry strong {
+  color: var(--cyan);
+  font-size: 0.9em;
+}
+.orb {
+  display: grid;
+  place-items: center;
+  width: clamp(46px, 6.6vh, 64px);
+  aspect-ratio: 1;
+  flex: none;
+  border-radius: 50%;
+  color: var(--tint);
+  background:
+    radial-gradient(ellipse 48% 26% at 40% 12%, #ffffffbd, transparent 75%),
+    radial-gradient(circle at 50% 43%, #04152fc2 22%, #04152f96 44%, transparent 68%),
+    currentColor;
+  box-shadow: inset 0 -2px 4px #fff8, 0 0 14px color-mix(in srgb, currentColor 33%, transparent);
+  border: 1px solid;
+}
+.orb svg {
+  color: white;
+  width: 56%;
+  height: 56%;
+  filter: drop-shadow(0 1px 1px #041128);
+}
+@media (max-width: 720px) {
+  #codex {
+    padding-block: 20px;
+    font-size: 14px;
+  }
+  #codex h3 {
+    margin-block: 14px 8px;
+  }
+  #codex .supply span {
+    display: block;
+  }
+  .orb {
+    width: 44px;
+  }
+  .power-grid {
+    grid-template-columns: 1fr;
+    row-gap: 0.85em;
+  }
+  #codex .close {
+    right: 12px;
+  }
+  #codex .conversion {
+    text-align: left;
+  }
+}

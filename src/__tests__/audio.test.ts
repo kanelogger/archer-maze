@@ -434,6 +434,32 @@ it('changes contact envelopes independently per emitter and keeps a shield break
   engine.dispose()
 })
 
+it('keeps running contacts below half a tap shot while preserving nearby footsteps and their bearing', () => {
+  const { context, game, listener, engine, fire } = bowScene()
+  const tap = fire(0, 0).level.value
+  const other = game.actors[1]
+  Object.assign(other, { x: listener.x + 3, z: listener.z, vz: other.speed })
+  listener.vz = listener.speed
+  const distanceGain = acoustics(game.maze, listener, { x: other.x, z: other.z, y: 0.09 })!.gain
+  for (let i = 0; i < 60; i++) {
+    const start = context.nodes.length
+    game.tick++
+    context.currentTime += STEP
+    engine.update(game)
+    if (start === context.nodes.length) continue
+    const pair = context.nodes.slice(start)
+    const [self, remote] = pair
+    for (const gain of [self.gain.value, remote.gain.value / distanceGain]) {
+      expect(gain).toBeGreaterThan(tap * 0.3)
+      expect(gain).toBeLessThan(tap * 0.5)
+    }
+    const panner = pair.find((node) => node.panningModel === 'HRTF')
+    expect(panner?.positionX.setValueAtTime.mock.calls[0][0]).toBe(3)
+  }
+  expect(engine.stats().steps).toBe(8)
+  engine.dispose()
+})
+
 it('keeps footfalls on simulation time, rate-limits bursts, and retires wind and tails on every stop', () => {
   const context = new FakeContext()
   vi.stubGlobal('AudioContext', function () {

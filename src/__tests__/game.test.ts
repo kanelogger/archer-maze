@@ -1,20 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { CRYSTALS, DROP_DELAY, MAGNET, STEP } from '../config/balance'
+import {
+  CELL, CRYSTALS, DROP_DELAY, isScheduled, MAGNET, ORB_CAP, ORBS, type ScheduledPower, STEP,
+} from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
+import { applyPower } from '../core/combat'
 import { distance, forward } from '../core/math'
-import { cell } from '../core/maze'
+import { cell, center, distances, onRing } from '../core/maze'
 import { statsFor } from '../core/progression'
-import type { Command } from '../core/types'
+import type { Command, Orb } from '../core/types'
 
 const idle: Command = { yaw: 0, pitch: 0, draw: false, release: false, move: { x: 0, z: 0 } }
+const isWeighted = (orb: Orb) => !isScheduled(orb.kind)
 
 describe('match flow', () => {
   it('produces identical worlds, loot, positions and events for an identical input sequence', () => {
     const a = new GameSimulation(60)
     const b = new GameSimulation(60)
     expect(a.crystals).toHaveLength(CRYSTALS.initial)
-    expect(a.orbs.map(cell)).toEqual(a.maze.plazas)
-    for (let i = 0; i < 800; i++) {
+    expect(a.orbs.filter(isWeighted)).toHaveLength(ORBS.initial)
+    for (let i = 0; i < 61 / STEP; i++) {
       const command = { ...idle, draw: i % 60 === 0, release: i % 60 === 45 }
       a.step(command)
       b.step(command)
@@ -25,6 +29,125 @@ describe('match flow', () => {
     expect(b.crystals).toEqual(a.crystals)
     expect(b.orbs).toEqual(a.orbs)
     expect(b.ledger).toEqual(a.ledger)
+  })
+
+  it('starts with separated orbs on every plaza and around the perimeter, clear of spawns and gems', () => {
+    const locations = {
+      armor: new Set<number>(), speed: new Set<number>(), heal: new Set<number>(), leopard: new Set<number>(),
+    }
+    for (let seed = 0; seed < 64; seed++) {
+      const game = new GameSimulation(seed)
+      const sites = game.orbs.map(cell)
+      const weighted = game.orbs.filter(isWeighted).map(cell)
+      const occupied = new Set([...game.actors.map(cell), ...game.crystals.map(cell)])
+      expect(weighted).toHaveLength(9)
+      expect(game.orbs.filter((o) => o.kind === 'armor')).toHaveLength(4)
+      expect(game.orbs.filter((o) => o.kind === 'speed')).toHaveLength(4)
+      expect(game.orbs.filter((o) => o.kind === 'heal')).toHaveLength(8)
+      expect(game.orbs.filter((o) => o.kind === 'leopard')).toHaveLength(2)
+      expect(weighted).toEqual(expect.arrayContaining(game.maze.plazas))
+      expect(sites.some((i) => occupied.has(i))).toBe(false)
+      expect(weighted.filter(onRing).length).toBeGreaterThanOrEqual(2)
+      for (const orb of game.orbs) if (isScheduled(orb.kind)) locations[orb.kind].add(cell(orb))
+      for (const [index, i] of sites.entries()) {
+        expect(distances(game.maze, sites.slice(0, index))[i]).toBeGreaterThanOrEqual(3 * CELL)
+      }
+    }
+    for (const spots of Object.values(locations)) {
+      expect(spots.size).toBeGreaterThan(32)
+      expect([...spots].some(onRing)).toBe(true)
+      expect([...spots].some((i) => !onRing(i))).toBe(true)
+    }
+  })
+
+  it('keeps weighted batches and their cap independent of a full scheduled supply', () => {
+    const game = new GameSimulation(7)
+    game.actors.length = 1 // Leave all orbs untouched until the cap is reached.
+    const scheduled = game.orbs.filter((o) => isScheduled(o.kind))
+    function waitForBatch(minDelay = ORBS.min) {
+      const before = game.orbs.filter(isWeighted).length
+      const start = game.tick
+      const deadline = start + Math.ceil(ORBS.max / STEP)
+      while (game.orbs.length === before + scheduled.length && game.tick < deadline) game.step()
+      expect(game.tick - start).toBeGreaterThanOrEqual(minDelay / STEP)
+      const weighted = game.orbs.filter(isWeighted)
+      expect(weighted).toHaveLength(Math.min(before + ORBS.batch, ORBS.cap))
+      expect(game.orbs.filter((o) => isScheduled(o.kind))).toEqual(scheduled)
+      const occupied = new Set([...game.actors.map(cell), ...game.crystals.map(cell)])
+      expect(weighted.slice(before).every((o) => !occupied.has(cell(o)))).toBe(true)
+    }
+    while (game.orbs.filter(isWeighted).length < ORBS.cap) waitForBatch()
+    expect(game.orbs).toHaveLength(ORB_CAP)
+    const full = game.orbs.slice()
+    for (let i = 0; i < ORBS.max / STEP; i++) game.step()
+    expect(game.orbs).toEqual(full)
+    game.orbs.splice(0, game.orbs.length, ...scheduled)
+    // A full pool may be partway through a refill interval when the last orb is taken.
+    waitForBatch(0)
+    for (let i = 0; i < 4; i++) {
+      game.orbs.splice(0, game.orbs.length, ...scheduled)
+      waitForBatch()
+      expect(game.orbs.filter(isWeighted).some((o) => !game.maze.plazas.includes(cell(o)))).toBe(true)
+    }
+  })
+
+  it('tops up only missing scheduled orbs at 30 and 60 seconds, keeping unclaimed ones in place', () => {
+    const game = new GameSimulation(58)
+    game.actors.length = 1
+    const supplies = () => game.orbs.filter((o) => isScheduled(o.kind))
+    function pick(kind: ScheduledPower) {
+      const { x, z } = game.orbs.find(o => o.kind === kind)!
+      Object.assign(game.actors[0], { x, z })
+      game.step()
+      expect(game.events.some((e) => e.type === 'power' && e.power === kind)).toBe(true)
+    }
+    function checkRefill(at: number, packs: number, leopards: number) {
+      const kept = supplies().map((o) => ({ ...o }))
+      while (game.tick < at / STEP - 1) game.step()
+      expect(supplies()).toEqual(kept)
+      const weighted = game.orbs.filter(isWeighted)
+      expect(weighted).toHaveLength(ORBS.cap)
+      game.step()
+      expect(game.time).toBe(at)
+      expect(supplies()).toEqual(expect.arrayContaining(kept))
+      expect(supplies().filter((o) => o.kind === 'armor')).toHaveLength(4)
+      expect(supplies().filter((o) => o.kind === 'speed')).toHaveLength(4)
+      expect(supplies().filter((o) => o.kind === 'heal')).toHaveLength(packs)
+      expect(supplies().filter((o) => o.kind === 'leopard')).toHaveLength(leopards)
+      expect(game.orbs.filter(isWeighted)).toEqual(weighted)
+      const occupied = new Set([...game.actors.map(cell), ...game.crystals.map(cell)])
+      expect(new Set(game.orbs.map(cell)).size).toBe(game.orbs.length)
+      expect(supplies().every((o) => !occupied.has(cell(o)))).toBe(true)
+    }
+    for (let i = 0; i < 5; i++) pick('heal')
+    pick('leopard')
+    pick('armor')
+    pick('speed')
+    pick('speed')
+    checkRefill(30, 8, 1)
+    pick('heal')
+    pick('armor')
+    pick('speed')
+    checkRefill(60, 8, 2)
+    checkRefill(120, 8, 2) // All pools full, no rerolls.
+  })
+
+  it('uses the last free tile when loot leaves no room for the usual three-tile spacing', () => {
+    const game = new GameSimulation(9)
+    game.actors.length = 1
+    while (game.tick < 30 / STEP - 1) game.step()
+    game.orbs.splice(game.orbs.findIndex((o) => o.kind === 'heal'), 1)
+    const nearest = distances(game.maze, game.orbs.map(cell))
+    const player = cell(game.actors[0])
+    const free = game.maze.open.find((i) => i !== player && nearest[i] === CELL)!
+    game.crystals.length = 0
+    for (const i of game.maze.open) {
+      if (i === player || i === free || nearest[i] === 0) continue
+      game.crystals.push({ id: 1000 + i, ...center(i), value: 1, natural: false, age: 1 })
+    }
+    game.step()
+    expect(game.orbs).toHaveLength(ORB_CAP)
+    expect(game.orbs.some((o) => o.kind === 'heal' && cell(o) === free)).toBe(true)
   })
 
   it('breaks ties by kills, fewer deaths, then earliest score', () => {
@@ -62,6 +185,7 @@ describe('match flow', () => {
     const game = new GameSimulation(61)
     const player = game.actors[0]
     Object.assign(player, statsFor(110))
+    player.hp = 2
     const dir = forward(player.yaw)
     const at = (range: number) => ({
       x: player.x + dir.x * range,
@@ -85,10 +209,11 @@ describe('match flow', () => {
     expect(game.ledger.expired).toBe(25)
     for (let i = 0; i < 8; i++) game.step()
     expect(player.xp).toBe(111)
+    expect(player.hp).toBe(2)
     expect(game.crystals).toEqual([far])
   })
 
-  it('converts a duplicate orb into XP and levels without healing', () => {
+  it('fully heals on a level gained from duplicate orb XP', () => {
     const game = new GameSimulation(15)
     const a = game.actors[0]
     a.claw = true
@@ -96,9 +221,41 @@ describe('match flow', () => {
     a.xp = 19
     game.orbs.push({ id: 345, x: a.x, z: a.z, kind: 'claw' })
     game.step()
-    expect(a).toMatchObject({ hp: 2, xp: 21, level: 2, scale: 1.1 })
+    expect(a).toMatchObject({ hp: 5, maxHp: 5, xp: 21, level: 2, scale: 1.1 })
     expect(game.ledger.converted).toBe(2)
     expect(game.events.filter((e) => e.actor === 0).map((e) => e.type)).toEqual(['power', 'xp', 'level'])
+  })
+
+  it('keeps repeated growth out of the XP ledger and fills all stacked hearts on level-up', () => {
+    const game = new GameSimulation(57)
+    const a = game.actors[0]
+    applyPower(a, 'armor')
+    Object.assign(a, { hp: 1, armor: 1, armorTime: 3, xp: 18 })
+    game.crystals.length = 0
+    for (let stack = 1; stack <= 3; stack++) {
+      game.orbs.push({ id: 700 + stack, x: a.x, z: a.z, kind: 'growth' })
+      game.step()
+      expect(a).toMatchObject({ growth: stack, hp: 1 + stack, maxHp: 5 + stack, xp: 18 })
+      expect(game.events.filter(e => e.actor === 0).map(e => e.type)).toEqual(['power'])
+    }
+    expect(game.ledger.converted).toBe(0)
+    for (const id of [704, 705]) {
+      game.crystals.push({ id, x: a.x, z: a.z, natural: true, age: 0, value: 1 })
+      game.step()
+      if (id === 704) expect(a).toMatchObject({ xp: 19, level: 1, hp: 4 })
+    }
+    expect(a).toMatchObject({ xp: 20, level: 2, growth: 3, hp: 8, maxHp: 8, armor: 1 })
+    expect(a.armorTime).toBeCloseTo(3 - 5 * STEP)
+  })
+
+  it('restores a bot to full health when one dropped crystal grants several levels', () => {
+    const game = new GameSimulation(58)
+    const bot = game.actors[1]
+    bot.hp = 1
+    game.crystals.length = 0
+    game.crystals.push({ id: 703, x: bot.x, z: bot.z, natural: false, age: 1, value: 25 })
+    game.step()
+    expect(bot).toMatchObject({ xp: 35, level: 3, hp: 5, maxHp: 5 })
   })
 
   it.each([

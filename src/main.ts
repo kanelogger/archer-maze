@@ -115,6 +115,9 @@ function exitMatch() {
 function handle(key: string) {
   sound.unlock()
   switch (key) {
+    case 'codex':
+      screens.showPowers(state === 'paused' ? match?.game.actors[0] : undefined)
+      break
     case 'play':
       start()
       break

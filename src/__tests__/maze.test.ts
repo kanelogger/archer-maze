@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest'
-import { CELL, SIZE, SPAWN_DISTANCE } from '../config/balance'
-import { hasLineOfSight } from '../core/collision'
+import { CELL, LEVELS, SIZE, SPAWN_DISTANCE } from '../config/balance'
+import { hasLineOfSight, moveCircle } from '../core/collision'
 import { rng } from '../core/math'
-import { cell, center, createMaze, distances, spawnPoint } from '../core/maze'
+import { cell, center, createMaze, distances, neighbors, spawnPoint } from '../core/maze'
+import { statsFor } from '../core/progression'
 
 it('keeps the border sealed and all walkable tiles connected across seeds', () => {
   for (let seed = 0; seed < 32; seed++) {
@@ -16,7 +17,8 @@ it('keeps the border sealed and all walkable tiles connected across seeds', () =
     const pillars = maze.open.filter((i) => (i % SIZE) % 2 === 0 && Math.floor(i / SIZE) % 2 === 0)
     expect(nodes).toHaveLength(81)
     expect(pillars).toHaveLength(3)
-    // 80 tree edges + 16 extra links + at most 12 additional links opened by plazas.
+    // Keep these layouts close to the original density of 80 tree edges,
+    // 16 extra links and up to 12 more plaza links.
     expect(maze.open.length - nodes.length - pillars.length).toBeGreaterThanOrEqual(96)
     expect(maze.open.length - nodes.length - pillars.length).toBeLessThanOrEqual(108)
     expect(maze.plazas).toHaveLength(3)
@@ -35,6 +37,38 @@ it('keeps the border sealed and all walkable tiles connected across seeds', () =
     }
     expect(regions.size).toBe(3)
     expect(maze).toEqual(createMaze(rng(seed)))
+  }
+})
+
+it('lets even the largest archer walk the full outer circuit without a dead end anywhere', () => {
+  const radius = statsFor(LEVELS.at(-1)!).radius
+  const first = SIZE + 1, span = (SIZE - 3) * CELL
+  const lap = [{ x: span, z: 0 }, { x: 0, z: span }, { x: -span, z: 0 }, { x: 0, z: -span }]
+  for (let seed = 0; seed < 256; seed++) {
+    const maze = createMaze(rng(seed))
+    expect(maze.open.filter(i => neighbors(maze, i).length < 2), `seed ${seed}`).toEqual([])
+    let point = center(first)
+    for (const step of lap) {
+      const end = moveCircle(maze, point, step, radius)
+      expect(end.x).toBeCloseTo(point.x + step.x)
+      expect(end.z).toBeCloseTo(point.z + step.z)
+      point = end
+    }
+  }
+})
+
+it('leaves a route around any blocked tile, including the entrances to loops and plazas', () => {
+  for (let seed = 0; seed < 32; seed++) {
+    const maze = createMaze(rng(seed))
+    for (const blocked of maze.open) {
+      maze.walls[blocked] = 1
+      const start = maze.open[0] === blocked ? maze.open[1] : maze.open[0]
+      const steps = distances(maze, [start])
+      maze.walls[blocked] = 0
+      if (maze.open.some(i => i !== blocked && !isFinite(steps[i]))) {
+        throw Error(`seed ${seed} has a single entrance through tile ${blocked}`)
+      }
+    }
   }
 })
 

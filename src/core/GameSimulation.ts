@@ -1,8 +1,9 @@
 import { BotController } from '../ai/BotController'
 import { MatchHistory } from './MatchHistory'
 import {
-  ARROW_CAP, ARROW_TTL, CELL, CRYSTALS, DROP_DELAY, GRAVITY, LEVELS,
-  MAGNET, MATCH_TIME, ORBS, POWERS, SIZE, STEP, WALL_HEIGHT,
+  ARROW_CAP, ARROW_TTL, CELL, CLAW_DAMAGE, CRYSTALS, DROP_DELAY, GRAVITY, isHealing, isScheduled,
+  LEVELS, MAGNET, MATCH_TIME, ORBS, POWERS, POWER_WEIGHT_TOTAL, SCHEDULED_KINDS, SCHEDULED_ORBS,
+  type ScheduledPower, SIZE, STEP, WALL_HEIGHT, WEIGHTED_KINDS,
 } from '../config/balance'
 import { aim, hasLineOfSight, moveCircle, muzzle, sweep } from './collision'
 import {
@@ -10,13 +11,12 @@ import {
   die, moveSpeed, respawn, updateBow,
 } from './combat'
 import { distanceSq, forward, rng } from './math'
-import { cell, center, createMaze, neighbors, spawnPoint } from './maze'
+import { cell, center, createMaze, distances, neighbors, onRing, spawnPoint } from './maze'
 import { compareRank, dropValue, splitDrop, statsFor } from './progression'
-import type { Actor, Arrow, Command, Crystal, GameEvent, Maze, Orb, Power, Rng, Vec2, Vec3 } from './types'
+import type { Actor, Arrow, Command, Crystal, GameEvent, Maze, Orb, Rng, Vec2, Vec3 } from './types'
 
 const names = ['你', '夜鸮', '燃石', '苍苔', '岚', '青栎', '泡芙', '青柠']
 const directions = [SIZE, 1, -SIZE, -1]
-const powers = Object.keys(POWERS) as Power[]
 const zero = { x: 0, z: 0 }
 const playerPitch = -0.15
 
@@ -55,14 +55,17 @@ export class GameSimulation {
   private readonly bots: BotController
   private readonly spawnRng: Rng
   private readonly crystalRng: Rng
-  private readonly orbRng: Rng
+  private readonly weightedRng: Rng
+  private readonly timedRng: Rng
+  private readonly healingRng: Rng
   private readonly dropRng: Rng
   private readonly lastSpawns = new Map<number, number>()
-  private readonly hotspots: number[]
+  private readonly orbZones: number[][]
+  private nextOrbZone = 0
   private readonly magnets = Array.from({ length: SIZE * SIZE }, (): Actor[] => [])
   private readonly activeBuckets: Actor[][] = []
   private readonly sprays = new Map<number, { start: Vec2; delta: Vec2 }>()
-  private nextOrbTime = 0
+  private nextWeightedTime = 0
   private nextId = 1
 
   constructor(seed: number, readonly allBots = false) {
@@ -70,9 +73,15 @@ export class GameSimulation {
     this.bots = new BotController(rng(seed ^ 0x8e75))
     this.spawnRng = rng(seed ^ 0x4304)
     this.crystalRng = rng(seed ^ 0x52de)
-    this.orbRng = rng(seed ^ 0x91c0)
+    this.weightedRng = rng(seed ^ 0x91c0)
+    this.timedRng = rng(seed ^ 0x6e32)
+    this.healingRng = rng(seed ^ 0x47b1)
     this.dropRng = rng(seed ^ 0x95aa)
-    this.hotspots = this.maze.open.filter(i => neighbors(this.maze, i).length === 4)
+    const { open, plazas } = this.maze
+    const ring = open.filter(onRing)
+    const junctions = open.filter(i => neighbors(this.maze, i).length >= 3)
+    this.orbZones = [ring, junctions, plazas, open]
+    for (const i of plazas) this.placeWeightedOrb(i)
 
     const start = this.startLane()
     this.actors.push(createActor(0, names[0], center(start.i), start.yaw))
@@ -83,8 +92,6 @@ export class GameSimulation {
       this.actors.push(createActor(i, names[i], pos, lane(this.maze, cell(pos)).yaw))
     }
 
-    for (const i of this.maze.plazas) this.placeOrb(i)
-    this.scheduleOrb()
     // Two of the initial crystals lead the player towards the first plaza.
     const ahead = forward(start.yaw)
     const player = this.actors[0]
@@ -94,13 +101,16 @@ export class GameSimulation {
         z: player.z + ahead.z * steps * CELL - ahead.x * offset,
       })
     }
+    this.addOrbs(ORBS.initial - this.orbs.length)
+    this.scheduleWeightedOrbs()
+    this.refillScheduledOrbs()
     this.refill(CRYSTALS.initial - this.crystals.length)
   }
 
   private startLane() {
-    const options = this.maze.open.map(i => lane(this.maze, i)).filter(l => l.length >= 3)
+    const options = this.maze.open.map(i => lane(this.maze, i))
+      .filter(l => l.length >= 3 && !this.maze.walls[l.i - l.delta] && !this.maze.plazas.includes(l.i))
     const nearPlaza = options.filter(({ i, delta }) => {
-      if (this.maze.walls[i - delta]) return false
       const dest = center(i + delta * 3)
       return this.maze.plazas.some(p => distanceSq(center(p), dest) <= CELL * CELL)
     })
@@ -113,7 +123,9 @@ export class GameSimulation {
       if (this.time - time >= 5) this.lastSpawns.delete(i)
     }
     const alive = this.actors.filter(a => a.hp > 0)
-    const pos = spawnPoint(this.maze, alive, new Set(this.lastSpawns.keys()), this.spawnRng)
+    const excluded = new Set(this.lastSpawns.keys())
+    for (const orb of this.orbs) excluded.add(cell(orb))
+    const pos = spawnPoint(this.maze, alive, excluded, this.spawnRng)
     this.lastSpawns.set(cell(pos), this.time)
     return pos
   }
@@ -149,10 +161,12 @@ export class GameSimulation {
       this.events.push({ type: 'respawn', actor: actor.id, ...pos })
     }
     if (this.tick % Math.round(CRYSTALS.interval / STEP) === 0) this.refill(CRYSTALS.batch)
-    if (this.time >= this.nextOrbTime) {
-      if (this.orbs.length < ORBS.cap) this.refillOrb()
-      this.scheduleOrb()
+    if (this.time >= this.nextWeightedTime) {
+      const weighted = this.orbs.filter(o => !isScheduled(o.kind)).length
+      this.addOrbs(Math.min(ORBS.batch, ORBS.cap - weighted))
+      this.scheduleWeightedOrbs()
     }
+    this.refillScheduledOrbs()
     this.history.update(this.tick,this.actors,this.events)
   }
 
@@ -176,7 +190,7 @@ export class GameSimulation {
     const { velocity } = aim(this.maze, actor, this.actors, charge, command.camera?.(actor))
     if (this.arrows.length >= ARROW_CAP) this.arrows.shift()
     this.arrows.push({
-      id: this.nextId++, owner: actor.id, damage: actor.claw ? 2 : 1,
+      id: this.nextId++, owner: actor.id, damage: actor.claw ? CLAW_DAMAGE : 1,
       ...start, velocity, age: 0,
     })
     this.events.push({ type: 'shot', actor: actor.id, ...start })
@@ -260,6 +274,7 @@ export class GameSimulation {
     const event = { actor: actor.id, x: actor.x, z: actor.z, value }
     this.events.push({ type: 'xp', ...event })
     if (actor.level > oldLevel) {
+      actor.hp = actor.maxHp
       Object.assign(actor, moveCircle(this.maze, actor, zero, actor.radius))
       this.events.push({ type: 'level', ...event, value: actor.level })
     }
@@ -356,23 +371,47 @@ export class GameSimulation {
     this.crystals.length = count
   }
 
-  private placeOrb(index: number) {
-    let roll = this.orbRng()
-    const kind = powers.find(k => (roll -= POWERS[k].weight) <= 0) ?? 'leopard'
+  private placeWeightedOrb(index: number) {
+    let roll = this.weightedRng() * POWER_WEIGHT_TOTAL
+    const kind = WEIGHTED_KINDS.find(k => (roll -= POWERS[k].weight) < 0) ?? WEIGHTED_KINDS.at(-1)!
     this.orbs.push({ id: this.nextId++, kind, ...center(index) })
   }
 
-  private scheduleOrb() {
-    this.nextOrbTime = this.time + ORBS.min + this.orbRng() * (ORBS.max - ORBS.min)
+  private scheduleWeightedOrbs() {
+    this.nextWeightedTime = this.time + ORBS.min + this.weightedRng() * (ORBS.max - ORBS.min)
   }
 
-  private refillOrb() {
-    const occupied = new Set(this.orbs.map(cell))
-    for (const cells of [this.maze.plazas, this.hotspots, this.maze.open]) {
-      const free = cells.filter(i => !occupied.has(i))
-      if (!free.length) continue
-      this.placeOrb(free[Math.floor(this.orbRng() * free.length)])
-      return
+  // Tick zero fills every pool. Pickups never reset the fixed match-clock deadlines.
+  private refillScheduledOrbs() {
+    for (const kind of SCHEDULED_KINDS) {
+      const { interval, cap } = SCHEDULED_ORBS[kind]
+      if (this.tick % Math.round(interval / STEP) !== 0) continue
+      const remaining = this.orbs.filter(o => o.kind === kind).length
+      this.addOrbs(cap - remaining, kind)
+    }
+  }
+
+  private addOrbs(count: number, scheduled?: ScheduledPower) {
+    if (count <= 0) return
+    const occupied = new Set(this.crystals.map(cell))
+    for (const a of this.actors) if (a.hp) occupied.add(cell(a))
+    const open = this.maze.open
+    const random = !scheduled ? this.weightedRng : isHealing(scheduled) ? this.healingRng : this.timedRng
+    for (let n = 0; n < count; n++) {
+      // Each scheduled supply draws from the whole map without advancing the weighted rotation.
+      const zone = scheduled ? open : this.orbZones[this.nextOrbZone++ % this.orbZones.length]
+      const nearest = distances(this.maze, this.orbs.map(cell))
+      const freeSites = (cells: number[], gap: number) =>
+        cells.filter(i => !occupied.has(i) && nearest[i] >= gap * CELL)
+      let free = freeSites(zone, 3)
+      if (!free.length && zone !== open) free = freeSites(open, 3)
+      // In a crowded maze relax the spacing, but never place two pickups in the same cell.
+      if (!free.length) free = freeSites(open, 2)
+      if (!free.length) free = freeSites(open, 1)
+      if (!free.length) return
+      const index = free[Math.floor(random() * free.length)]
+      if (scheduled) this.orbs.push({ id: this.nextId++, kind: scheduled, ...center(index) })
+      else this.placeWeightedOrb(index)
     }
   }
 

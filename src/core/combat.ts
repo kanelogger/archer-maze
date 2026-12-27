@@ -1,5 +1,5 @@
 import {
-  ARMOR, BASE_HP, BOOST, BUFF_TIME, COOLDOWN, DRAW_SPEED, HEAL,
+  ARMOR, BASE_HP, BOOST, BUFF_TIME, CONVERSION_XP, COOLDOWN, DRAW_SPEED, GROWTH_HP, HEAL,
   LEVELS, MAX_CHARGE, PROTECTION, RESPAWN, STEP,
 } from '../config/balance'
 import { statsFor } from './progression'
@@ -8,7 +8,7 @@ import type { Actor, Command, Power, Vec2 } from './types'
 function cleanState() {
   return {
     ...statsFor(LEVELS[0]), vx: 0, vz: 0, hp: BASE_HP, maxHp: BASE_HP,
-    armor: 0, armorTime: 0, speedTime: 0, growth: false, claw: false,
+    armor: 0, armorTime: 0, speedTime: 0, growth: 0, claw: false,
     invulnerable: 0, respawn: 0, charging: false, charge: 0, cooldown: 0,
   }
 }
@@ -49,33 +49,34 @@ export function advanceTimers(actor: Actor): void {
   if (!actor.armorTime) actor.armor = 0
 }
 
-/** Only the two healing pickups convert at full health. Returns the XP to credit. */
+/** Non-stacking duplicates and healing at full health convert to XP. */
 export function applyPower(actor: Actor, kind: Power): number {
   switch (kind) {
     case 'claw':
-      if (actor.claw) return 2
+      if (actor.claw) return CONVERSION_XP
       actor.claw = true
       break
     case 'growth':
-      if (actor.growth) return 2
-      actor.growth = true
-      actor.maxHp++
-      actor.hp++
+      actor.growth++
+      actor.maxHp += GROWTH_HP
+      actor.hp += GROWTH_HP
       break
     case 'speed':
-      if (actor.speedTime) return 2
+      if (actor.speedTime) return CONVERSION_XP
       actor.speedTime = BUFF_TIME
       break
     case 'armor':
-      if (actor.armorTime) return 2
+      if (actor.armorTime) return CONVERSION_XP
       actor.armor = ARMOR
       actor.armorTime = BUFF_TIME
       break
     case 'heal':
     case 'leopard':
-      if (actor.hp >= actor.maxHp) return 2
+      if (actor.hp >= actor.maxHp) return CONVERSION_XP
       actor.hp = kind === 'heal' ? Math.min(actor.maxHp, actor.hp + HEAL) : actor.maxHp
       break
+    default:
+      kind satisfies never
   }
   return 0
 }

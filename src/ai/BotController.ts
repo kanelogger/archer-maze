@@ -1,4 +1,4 @@
-import { MAGNET, MAX_CHARGE, STEP } from '../config/balance'
+import { isHealing, MAGNET, MAX_CHARGE, STEP } from '../config/balance'
 import { arrowSpeed, ballisticPitch, maxPitch, muzzle, sweep } from '../core/collision'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distance } from '../core/math'
@@ -91,7 +91,7 @@ function loot(game: GameSimulation, bot: Actor, brain: Brain, enemy?: Actor) {
   let cost = Infinity
   for (const orb of game.orbs) {
     if (!visible(game.maze, bot, orb)) continue
-    const healing = orb.kind === 'heal' || orb.kind === 'leopard'
+    const healing = isHealing(orb.kind)
     if (
       ((healing && bot.hp < bot.maxHp) || (orb.kind === 'armor' && !bot.armor)) &&
       (!enemy || !passesEnemy(bot, orb, enemy)) &&

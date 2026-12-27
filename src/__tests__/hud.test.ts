@@ -3,19 +3,46 @@ import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import { Scene } from '@babylonjs/core/scene'
 import { MAX_CHARGE, STEP } from '../config/balance'
 import { aim } from '../core/collision'
-import { createActor } from '../core/combat'
+import { applyPower, createActor, die } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
 import { distance } from '../core/math'
 import { statsFor } from '../core/progression'
 import { ShoulderCamera } from '../scene/ShoulderCamera'
 import {
+  buffMarkup,
   clearStandingsUntil,
   crossingTarget,
+  healthMarkup,
   layoutPlates,
   playerSilhouette,
   rangeHint,
   StandingsDock,
 } from '../ui/HudOverlay'
+
+it('shows hearts when they fit and an exact health count for long rows or small screens', () => {
+  const wide = healthMarkup(3, 8, 1280)
+  expect(wide.match(/<svg/g)).toHaveLength(8)
+  expect(wide.match(/class="filled"/g)).toHaveLength(3)
+  expect(healthMarkup(3, 8, 390)).toContain('3 / 8')
+  expect(healthMarkup(6, 6, 390).match(/<svg/g)).toHaveLength(6)
+  const high = healthMarkup(81, 105, 1920)
+  expect(high.match(/<svg/g)).toHaveLength(1)
+  expect(high).toContain('81 / 105')
+})
+
+it('displays growth as a stack count alongside active timers and removes it on death', () => {
+  const player = createActor(0, '你', { x: 0, z: 0 }, 0)
+  applyPower(player, 'growth')
+  expect(buffMarkup(player)).toContain('×1')
+  for (let i = 0; i < 26; i++) applyPower(player, 'growth')
+  applyPower(player, 'speed')
+  const markup = buffMarkup(player)
+  expect(markup).toContain('×27')
+  expect(markup).not.toContain('growth-time')
+  expect(markup).toContain('speed-time')
+  die(player, 1)
+  expect(buffMarkup(player)).toBe('')
+})
 
 type Box = { left: number; top: number; right: number; bottom: number }
 

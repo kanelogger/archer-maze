@@ -22,7 +22,10 @@
       <section class="menu">
         <h1><img src="/title.webp" alt="迷宫弓箭手" draggable="false"></h1>
         <button class="action" id="play" data-action="play"><span><svg viewBox="0 0 24 24"><path d="M5 3Q5 1 7 2L22 11Q23.5 12 22 13L7 22Q5 23 5 21Z"/></svg>开始游戏</span></button>
-        <button class="link" data-action="guide"><svg viewBox="0 0 24 24"><path d="M12 6Q7 2 2 4V19Q7 17 12 21Q17 17 22 19V4Q17 2 12 6V21"/></svg>玩法指南</button>
+        <div class="menu-links">
+          <button class="link" data-action="guide"><svg viewBox="0 0 24 24"><path d="M12 6Q7 2 2 4V19Q7 17 12 21Q17 17 22 19V4Q17 2 12 6V21"/></svg>玩法指南</button>
+          <button class="link" data-action="codex"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 9 7 3H17L22 9 12 21ZM2 9H22M8 9 12 3 16 9 12 21Z"/></svg>增益图鉴</button>
+        </div>
       </section>
       <footer>
         <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>移动</div>
@@ -33,6 +36,7 @@
       </footer>
     </main>
     <dialog id="panel"></dialog>
+    <dialog id="codex" aria-labelledby="guide-title"></dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

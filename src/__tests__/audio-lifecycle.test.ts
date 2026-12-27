@@ -1,0 +1,381 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { SoundEngine } from '../audio/SoundEngine'
+import { GameSimulation } from '../core/GameSimulation'
+import { cell, center } from '../core/maze'
+import { SIZE } from '../config/balance'
+
+// Count explicit edges in the game graph, independently of a browser's
+// optimisation or garbage collection of silent native nodes.
+const param = () => ({
+  value: 1,
+  sets: [] as [number, number][],
+  ramps: [] as [number, number][],
+  targets: [] as [number, number, number][],
+  setValueAtTime(value: number, time: number) {
+    this.sets.push([value, time])
+  },
+  linearRampToValueAtTime(value: number, time: number) {
+    this.ramps.push([value, time])
+  },
+  setTargetAtTime(value: number, time: number, tau: number) {
+    this.targets.push([value, time, tau])
+  },
+})
+
+class Link extends EventTarget {
+  readonly inputs = new Set<Link>()
+  readonly outputs = new Set<Link>()
+  readonly gain = param()
+  readonly frequency = param()
+  readonly Q = param()
+  readonly positionX = param()
+  readonly positionY = param()
+  readonly positionZ = param()
+  readonly playbackRate = param()
+  readonly threshold = param()
+  readonly attack = param()
+  readonly release = param()
+  readonly ratio = param()
+  readonly delayTime = param()
+  readonly pan = param()
+  onended?: () => void
+  stops?: number
+  loop = false
+  constructor(readonly kind: string) {
+    super()
+  }
+  connect(other: Link) {
+    this.outputs.add(other)
+    other.inputs.add(this)
+    return other
+  }
+  disconnect() {
+    for (const other of this.outputs) other.inputs.delete(this)
+    this.outputs.clear()
+  }
+  start() {}
+  stop(at: number) {
+    this.stops = at
+  }
+  getFloatTimeDomainData() {}
+  end() {
+    this.onended?.()
+    this.dispatchEvent(new Event('ended'))
+  }
+}
+
+function setup() {
+  const timers = new Set<() => void>()
+  vi.stubGlobal('setInterval', (f: () => void) => {
+    timers.add(f)
+    return f
+  })
+  vi.stubGlobal('clearInterval', (f: () => void) => timers.delete(f))
+  const sources: Link[] = []
+  const clock = {
+    currentTime: 0,
+    sampleRate: 22050,
+    state: 'running',
+    destination: new Link('destination'),
+    createBuffer(n: number, length: number) {
+      const data = Array.from({ length: n }, () => new Float32Array(length))
+      return { getChannelData: (channel: number) => data[channel] }
+    },
+    createBufferSource() {
+      const node = new Link('source')
+      sources.push(node)
+      return node
+    },
+    createGain: () => new Link('gain'),
+    createDynamicsCompressor: () => new Link('compressor'),
+    createWaveShaper: () => new Link('shaper'),
+    createAnalyser: () => new Link('meter'),
+    createBiquadFilter: () => new Link('filter'),
+    createPanner: () => new Link('panner'),
+    createStereoPanner: () => new Link('pan'),
+    createDelay: () => new Link('delay'),
+    createConvolver: () => new Link('echoes'),
+    async resume() {},
+    async close() {
+      this.state = 'closed'
+    },
+  }
+  vi.stubGlobal('AudioContext', function () {
+    return clock
+  })
+  const sound = new SoundEngine()
+  const game = new GameSimulation(7)
+  const ear = Object.assign(game.actors[0], center(9 * SIZE + 9), { yaw: 0 })
+  game.maze.walls.fill(0)
+  game.maze.walls[cell(ear) - 1] = game.maze.walls[cell(ear) + 1] = 1
+  sound.unlock()
+  sound.start(game)
+  const fire = (actor: number, x = 0) => {
+    const before = sources.length
+    sound.play({ type: 'shot', actor, x: ear.x + x, z: ear.z + (actor && !x ? 3 : 0) }, ear)
+    return sources[before]
+  }
+  function connected() {
+    const seen = new Set<Link>()
+    function visit(link: Link) {
+      if (seen.has(link)) return
+      seen.add(link)
+      for (const parent of link.inputs) visit(parent)
+    }
+    visit(clock.destination)
+    return [...seen]
+  }
+  const count = (kind: string) => connected().filter((node) => node.kind === kind).length
+  const sweep = () => timers.forEach((f) => f())
+  return { clock, sound, game, ear, fire, sources, timers, sweep, connected, count }
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+it('keeps one direct path and one convolution per bounce, without feedback or duplicate dry sends', () => {
+  const { sound, fire, clock } = setup()
+  for (const actor of [0, 1]) {
+    const paths: string[][] = []
+    function visit(node: Link, seen: Link[]) {
+      if (seen.includes(node)) throw Error('Acoustic feedback loop')
+      if (node === clock.destination) paths.push(seen.map((n) => n.kind))
+      for (const next of node.outputs) visit(next, [...seen, node])
+    }
+    visit(fire(actor), [])
+    for (const dry of [true, false]) {
+      const matched = paths.filter((path) => path.includes('echoes') !== dry)
+      expect(matched.filter((path) => !path.includes('delay'))).toHaveLength(1)
+      expect(matched.filter((path) => path.includes('delay'))).toHaveLength(2)
+    }
+  }
+  sound.dispose()
+})
+
+it('drains one hundred ended voices using the audio clock, even with no simulation updates', () => {
+  const { clock, sound, fire, timers, sweep, connected, count } = setup()
+  const idle = connected().length
+  for (let i = 0; i < 100; i++) {
+    clock.currentTime += 1
+    fire(i % 2).end()
+    expect(timers.size).toBe(1)
+    expect(count('delay')).toBe(2)
+    expect(count('panner')).toBe(i % 2)
+  }
+  // Even if many wall-clock polls occur, a frozen device must keep the tail.
+  for (let i = 0; i < 40; i++) sweep()
+  clock.currentTime += 0.58
+  sweep()
+  expect(count('delay')).toBe(2)
+  clock.currentTime += 0.25
+  sweep()
+  expect(timers.size).toBe(0)
+  expect(connected().length).toBe(idle)
+  expect(count('echoes')).toBe(1)
+  expect(count('source')).toBe(1)
+  sound.dispose()
+})
+
+it('lets overlapping tails share one sweep and does not reclaim the next active voice', () => {
+  const { clock, sound, fire, timers, sweep, count } = setup()
+  const a = fire(0),
+    b = fire(1)
+  a.end()
+  b.end()
+  expect(timers.size).toBe(1)
+  clock.currentTime += 0.5
+  const c = fire(1)
+  expect(count('delay')).toBe(6)
+  clock.currentTime += 0.3
+  sweep()
+  expect(count('delay')).toBe(2)
+  expect(count('panner')).toBe(1)
+  expect(timers.size).toBe(0)
+  c.end()
+  clock.state = 'closed'
+  sweep()
+  expect(count('delay')).toBe(0)
+  expect(timers.size).toBe(0)
+  sound.dispose()
+})
+
+it('separates late callbacks across pause, rematch and mute, including device shutdown without ended', () => {
+  const { clock, sound, game, fire, timers, sources, connected, count } = setup()
+  const idle = connected().length
+  for (const mode of ['pause', 'rematch', 'mute']) {
+    const air = sources.at(-1)!
+    expect(air.loop).toBe(true)
+    fire(1).end()
+    sound.draw(true)
+    const draw = sources.at(-1)!
+    if (mode === 'mute') {
+      sound.setMuted(true)
+      sound.setMuted(false)
+    } else {
+      sound.stop()
+      sound.start(mode === 'pause' ? game : new GameSimulation(78))
+    }
+    expect(timers.size).toBe(0)
+    expect(air.stops).toBeCloseTo(clock.currentTime + 0.025)
+    expect(count('echoes')).toBe(2)
+    clock.currentTime += 0.025
+    // The old room finishes after a new one is already audible.
+    air.end()
+    draw.end()
+    expect(connected().length).toBe(idle)
+    expect(count('echoes')).toBe(1)
+    expect(sound.stats().voices).toBe(1)
+  }
+  sound.dispose()
+  expect(count('echoes')).toBe(0)
+  expect(count('source')).toBe(0)
+  expect(timers.size).toBe(0)
+})
+
+it.each([Math.PI / 2, Math.PI, -Math.PI / 2])(
+  'keeps distinct world bearings audible across a %f radian turn within one volley',
+  (yaw) => {
+    const { sound, clock, fire, ear, count } = setup()
+    const first = fire(1, -1.9)
+    ear.yaw = yaw
+    clock.currentTime += 0.08
+    expect(fire(2, -1.9)).toBeUndefined()
+    expect(fire(2, 1.9)).toBeDefined()
+    expect(count('panner')).toBe(2)
+    expect(first.outputs.size).toBe(1)
+    expect(fire(3)).toBeUndefined()
+    sound.dispose()
+  },
+)
+
+it('moves an existing dry source and both wall images around the listener along the shorter arc', () => {
+  const { clock, sound, game, ear, fire, connected } = setup()
+  const source = fire(1, -1.9)
+  const level = [...source.outputs][0]
+  const position = connected().find((n) => n.kind === 'panner')!
+  const taps = connected().filter((n) => n.kind === 'pan')
+  const gain = level.gain.value
+  expect(taps).toHaveLength(2)
+  clock.currentTime = 0.045
+  ear.yaw = Math.PI
+  sound.update(game)
+  const x = position.positionX.ramps,
+    z = position.positionZ.ramps
+  expect(x.length).toBeGreaterThan(2)
+  expect(x.at(-1)![0]).toBeCloseTo(1.9)
+  expect(z.at(-1)![0]).toBeCloseTo(0)
+  let previous = [-1.9, 0]
+  for (let i = 0; i < x.length; i++) {
+    const current = [x[i][0], z[i][0]]
+    // A direct left/right crossfade would pass through zero radius.
+    const midpoint = current.map((v, k) => 0.5 * (v + previous[k]))
+    expect(Math.hypot(...midpoint)).toBeGreaterThan(1.8)
+    expect(x[i][1]).toBe(z[i][1])
+    expect(x[i][1]).toBeGreaterThan(clock.currentTime)
+    previous = current
+  }
+  for (const tap of taps) expect(tap.pan.ramps.at(-1)![0]).toBeCloseTo(-tap.pan.value)
+  const count = x.length
+  ear.yaw = -Math.PI + 0.012
+  clock.currentTime += 0.025
+  sound.update(game)
+  expect(x).toHaveLength(count + 1)
+  ear.yaw = 0
+  clock.currentTime += 0.025
+  sound.update(game)
+  expect(x.at(-1)![0]).toBeCloseTo(-1.9)
+  expect(level.gain.value).toBe(gain)
+  expect(level.gain.targets).toHaveLength(0)
+  expect(sound.stats().voices).toBe(2)
+  source.end()
+  const final = x.length
+  ear.yaw = 0.6
+  clock.currentTime += 0.025
+  sound.update(game)
+  expect(x).toHaveLength(final)
+  sound.dispose()
+})
+
+it('keeps the emission point fixed, fades it on occlusion and never reacquires it', () => {
+  const { clock, sound, game, ear, fire, connected } = setup()
+  const shot = fire(1)
+  const level = [...shot.outputs][0]
+  const position = connected().find((n) => n.kind === 'panner')!
+  game.actors[1].x = ear.x + 1
+  game.actors[1].z = ear.z + 2
+  ear.x += 0.5
+  clock.currentTime = 0.04
+  sound.update(game)
+  expect(position.positionX.ramps.at(-1)![0]).toBeCloseTo(-0.5)
+  expect(position.positionZ.ramps.at(-1)![0]).toBeCloseTo(-3)
+  const beforeCover = position.positionX.ramps.length
+  const cover = cell(ear) + SIZE
+  game.maze.walls[cover] = 1
+  ear.yaw = 0.25
+  clock.currentTime += 0.02
+  sound.update(game)
+  expect(level.gain.targets.at(-1)![0]).toBe(0)
+  game.maze.walls[cover] = 0
+  ear.yaw = -1.2
+  clock.currentTime += 0.02
+  sound.update(game)
+  expect(position.positionX.ramps).toHaveLength(beforeCover)
+  expect(level.gain.targets).toHaveLength(1)
+  sound.dispose()
+})
+
+it('leaves wall spill, local sounds and the single moving arrow pass outside the turn scheduler', () => {
+  const { clock, sound, game, ear, fire, connected } = setup()
+  fire(0)
+  fire(1, 5)
+  const blocked = connected().find((n) => n.kind === 'panner')!
+  expect(blocked.positionX.sets[0][0]).toBe(0)
+  game.arrows.push({
+    id: 42,
+    owner: 3,
+    damage: 1,
+    age: 0,
+    x: ear.x - 1,
+    y: 1.2,
+    z: ear.z,
+    velocity: { x: 34, y: 0, z: 0 },
+  })
+  clock.currentTime = 0.04
+  sound.update(game)
+  const passing = connected().find((n) => n.kind === 'panner' && n !== blocked)!
+  const [endX, endTime] = passing.positionX.ramps[0]
+  expect(endX).toBeCloseTo(-1 + 0.11 * 34)
+  expect(endTime - passing.positionX.sets[0][1]).toBeCloseTo(0.11)
+  for (const angle of [Math.PI, 1.2, 0]) {
+    clock.currentTime += 0.02
+    ear.yaw = angle
+    sound.update(game)
+  }
+  expect(blocked.positionX.sets).toHaveLength(1)
+  expect(blocked.positionX.ramps).toHaveLength(0)
+  expect(passing.positionX.ramps).toEqual([[endX, endTime]])
+  expect(connected().filter((n) => n.kind === 'panner')).toHaveLength(2)
+  expect(sound.stats().voices).toBe(4)
+  sound.dispose()
+})
+
+it('retargets a release in flight before onset and bounds automation during catch-up ticks', () => {
+  const { clock, sound, game, ear, fire, connected } = setup()
+  fire(1, -1.9)
+  const pan = connected().find((n) => n.kind === 'panner')!
+  const start = pan.positionX.sets[0][1]
+  ear.yaw = Math.PI
+  sound.update(game)
+  expect(pan.positionX.sets.at(-1)![0]).toBeCloseTo(1.9)
+  expect(pan.positionX.sets.at(-1)![1]).toBe(start)
+  expect(pan.positionX.ramps).toHaveLength(0)
+  clock.currentTime = 0.04
+  for (let i = 0; i < 10; i++) {
+    ear.yaw = 0.1 * i
+    sound.update(game)
+  }
+  expect(pan.positionX.ramps.at(-1)![1] - clock.currentTime).toBeLessThan(0.017)
+  clock.currentTime += 0.04
+  sound.update(game)
+  expect(pan.positionX.ramps.at(-1)![0]).toBeCloseTo(-1.9 * Math.cos(ear.yaw))
+  sound.dispose()
+})

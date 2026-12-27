@@ -1,0 +1,73 @@
+export interface Vec2 { x: number; z: number }
+export interface Vec3 extends Vec2 { y: number }
+export type Rng = () => number
+export interface Maze {
+  walls: Uint8Array // 1 = solid
+  open: number[]
+  plazas: number[] // center cell indices
+}
+export type Power = 'claw' | 'growth' | 'armor' | 'speed' | 'heal' | 'leopard'
+export interface Actor extends Vec2 {
+  id: number
+  name: string
+  vx: number
+  vz: number
+  yaw: number
+  pitch: number // positive = up
+  hp: number
+  maxHp: number
+  xp: number
+  level: number
+  scale: number
+  radius: number
+  height: number
+  speed: number
+  armor: number
+  armorTime: number
+  speedTime: number
+  growth: boolean
+  claw: boolean
+  invulnerable: number
+  respawn: number // seconds left, dead if hp <= 0
+  kills: number
+  deaths: number
+  scoreTime: number
+  charging: boolean
+  charge: number // seconds
+  cooldown: number
+}
+export interface Arrow extends Vec3 {
+  id: number
+  owner: number
+  damage: number
+  velocity: Vec3
+  age: number
+}
+export interface Crystal extends Vec2 { id: number; value: number; natural: boolean; age: number }
+export interface Orb extends Vec2 { id: number; kind: Power }
+export interface Aim {
+  velocity: Vec3
+  target: Vec3
+  blocked: boolean
+  outOfRange: boolean
+}
+export interface Command {
+  move: Vec2 // world space unit vector or zero
+  yaw: number
+  pitch: number
+  draw: boolean
+  cancel?: boolean
+  release: boolean // tap supports draw + release same frame
+  camera?: (shooter: Actor) => Vec3 // resolve after this tick's turn and movement
+}
+export interface GameEvent extends Vec2 {
+  type: 'shot' | 'impact' | 'hurt' | 'kill' | 'respawn' | 'xp' | 'level' | 'power'
+  actor: number // victim for hurt and kill, owner for shot and impact
+  source?: number // attacker
+  value?: number // XP gained or damage
+  power?: Power
+  hit?: Vec3
+  armorLost?: number
+  armorBroken?: boolean
+  y?: number
+}

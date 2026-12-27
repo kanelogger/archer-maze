@@ -1,0 +1,267 @@
+import { Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
+import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
+import type { Scene } from '@babylonjs/core/scene'
+import { COOLDOWN, MAX_CHARGE } from '../config/balance'
+import { clamp, rng } from '../core/math'
+import type { Actor } from '../core/types'
+import type { Parts } from './Atelier'
+
+const tau = 2 * Math.PI
+const gilt = 0xeabd65,
+  bronze = 0x9e5928
+const riser = 0.092,
+  span = 0.665
+const profile = (u: number) => 0.042 * Math.sin(u * 4.68) - 0.257 * u * u + 0.222 * u ** 8
+const width = (u: number) => 0.023 - 0.014 * u + 0.005 * Math.sin(Math.PI * u)
+const thickness = (u: number) => 0.011 + 0.009 * (1 - u) ** 5 - 0.004 * u
+
+// A relaxed recurve rests against the string for part of its length. As
+// tension increases the contact point travels out towards the horn notch.
+const groove = Array.from({ length: 13 }, (_, i) => {
+  const u = 0.973 - (12 - i) * 0.029
+  return { u, bend: profile(u), pad: thickness(u) + 0.002 }
+})
+function stringPath(x: number, y: number, z: number, depth: number, extent: number) {
+  let slope = Infinity,
+    contact = 0
+  for (let i = 0; i < groove.length; i++) {
+    const pt = groove[i]
+    const tangent = (pt.bend * depth - pt.pad - z) / (pt.u * extent - y)
+    if (tangent < slope) {
+      slope = tangent
+      contact = i
+    }
+  }
+  let length = 0,
+    derivative = 0
+  let h = y,
+    d = z,
+    u = 0
+  for (let i = contact; i < groove.length; i++) {
+    const pt = groove[i],
+      height = pt.u * extent,
+      offset = pt.bend * depth - pt.pad
+    const segment = Math.hypot(i === contact ? x : 0, height - h, offset - d)
+    length += segment
+    derivative += ((height - h) * (pt.u - u)) / segment
+    h = height
+    d = offset
+    u = pt.u
+  }
+  return { length, derivative, contact }
+}
+
+function skin(
+  scene: Scene,
+  name: string,
+  positions: number[],
+  indices: number[],
+  uvs: number[],
+  colors: number[],
+) {
+  const mesh = new Mesh(name, scene)
+  const data = new VertexData()
+  const normals: number[] = []
+  VertexData.ComputeNormals(positions, indices, normals)
+  Object.assign(data, { positions, indices, normals, colors, uvs })
+  data.applyToMesh(mesh)
+  return mesh
+}
+
+// A continuous flat-backed laminate, tapering into a recurved horn tip.
+// Local Y runs from the grip to the string notch. Z is the bending direction.
+export function bowLimb(scene: Scene) {
+  const p: number[] = [],
+    uv: number[] = [],
+    colors: number[] = [],
+    indices: number[] = []
+  const rows = 36,
+    sides = 20
+  for (let row = 0; row <= rows; row++) {
+    const u = row / rows
+    const slope = Math.atan((profile(u + 0.001) - profile(u - 0.001)) / (0.002 * span))
+    for (let j = 0; j <= sides; j++) {
+      const angle = (j * tau) / sides
+      const sn = Math.sin(angle),
+        cs = Math.cos(angle)
+      const x = width(u) * Math.sign(sn) * Math.abs(sn) ** 0.73
+      const depth = thickness(u) * Math.sign(cs) * Math.abs(cs) ** 0.65
+      p.push(x, u - (Math.sin(slope) * depth) / span, profile(u) + Math.cos(slope) * depth)
+      const horn = u > 0.91 || u < 0.083
+      const stripe = Math.abs(cs) < 0.1 || Math.abs(Math.abs(sn) - 0.81) < 0.025
+      const rgb = stripe ? 0xf1bc6e : horn ? 0x573327 : cs > 0 ? 0x955626 : 0xad6631
+      colors.push((rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255, 1)
+      uv.push(j / sides, u * 1.75)
+      if (row && j) {
+        const a = row * (sides + 1) + j - 1
+        indices.push(a - sides - 1, a, a + 1, a - sides - 1, a + 1, a - sides)
+      }
+    }
+  }
+  return skin(scene, 'laminated recurve', p, indices, uv, colors)
+}
+
+// The same three vanes are instanced on every arrow. Roll each shaft on
+// insertion so the barred cock feather does not line up across the quiver.
+export function flightPlumes(scene: Scene) {
+  const p: number[] = [],
+    uv: number[] = [],
+    colors: number[] = [],
+    indices: number[] = []
+  const slices = [0, 0.42, 0.82, 1]
+  for (let vane = 0; vane < 3; vane++) {
+    const random = rng(0xc3af + vane)
+    let previous: number[] = []
+    for (let i = 0; i <= 21; i++) {
+      const u = (i + (i && i < 21 ? 0.34 * (random() - 0.5) : 0)) / 21
+      const sweep = 0.37 * u * (1 - u)
+      const breadth = 0.016 + Math.sin(Math.PI * u) ** 0.59 * (0.62 + 0.52 * u)
+      const barb = (random() - 0.52) * 0.074
+      const gap = i > 1 && i < 20 && random() < 0.26 ? 0.007 + 0.012 * random() : 0
+      const mark = Math.exp(-(((u - 0.77 - 0.021 * vane) / 0.074) ** 2))
+      const shade = (0.96 + 0.072 * random()) * (1 - mark * (vane ? 0.22 : 0.43))
+      const add = (v: number, edge: number) => {
+        const slit = gap * Math.max(0, (v - 0.49) / 0.51)
+        const reach = v * (1 + barb * v - (edge < 0 ? 3.4 * slit : 0))
+        const arc = (vane * tau) / 3 + 0.26 * u + 0.158 * v * v
+        const radius = 0.216 + breadth * reach
+        const index = p.length / 3
+        p.push(Math.sin(arc) * radius, u + sweep * reach + edge * slit - 0.5, Math.cos(arc) * radius)
+        uv.push(0.14 + 0.61 * v, 0.18 + 0.65 * u)
+        const light = (0.71 + 0.33 * v) * shade
+        colors.push(light, light * (vane ? 1 : 0.913), light * (vane ? 1.035 : 0.761), 1)
+        return index
+      }
+      const row = slices.map((v) => add(v, -1))
+      if (i)
+        for (let j = 1; j < slices.length; j++) {
+          indices.push(previous[j - 1], row[j - 1], row[j], previous[j - 1], row[j], previous[j])
+        }
+      previous = slices.map((v, k) => (gap && v > 0.49 ? add(v, 1) : row[k]))
+    }
+  }
+  return skin(scene, 'goose flights', p, indices, uv, colors)
+}
+
+/** From the head-side binding towards the nock. */
+export function feathers(b: Parts, from: V, to: V, s: number, tint: number, roll = 0): void {
+  const axis = to.subtract(from)
+  const length = axis.length()
+  if (length < 0.0001) return
+  axis.scaleInPlace(1 / length)
+  // The shaft runs along local Y. Spin the fletching there before aligning
+  // the shaft, so the quill stays attached for every roll and bow pitch.
+  const q = Quaternion.RotationYawPitchRoll(Math.atan2(axis.x, axis.z), Math.acos(clamp(axis.y, -1, 1)), 0)
+  q.multiplyInPlace(Quaternion.RotationAxis(V.Up(), roll))
+  b.plumes.add(V.Lerp(from, to, 0.5), 0.0172 * s, length, 0.0172 * s, tint, q)
+  b.hide.link(from, from.add(axis.scale(0.006 * s)), 0.012 * s, 0x44231b)
+  b.brass.link(to, to.subtract(axis.scale(0.004 * s)), 0.012 * s, bronze)
+}
+
+function wrap(b: Parts, grip: V, up: V, lateral: V, forward: V, s: number) {
+  const at = (y: number) => grip.add(up.scale(y * s))
+  b.hide.link(at(-riser), at(riser), 0.042 * s, 0x391d16)
+  const tilt = lateral.scale(0.002 * s)
+  for (let i = 0; i < 11; i++) {
+    const y = (i - 5) * 0.014
+    const r = 0.044 + (0.004 * Math.abs(i - 5)) / 5
+    b.hide.link(at(y - 0.006).subtract(tilt), at(y + 0.006).add(tilt), r * s, i % 2 ? 0x67402a : 0x78432a)
+  }
+  for (const j of [-1, 1]) {
+    b.brass.link(at(j * 0.078), at(j * 0.094), 0.056 * s, bronze)
+    b.brass.link(at(j * 0.08), at(j * 0.085), 0.058 * s, gilt)
+    const pin = at(j * 0.086).subtract(forward.scale(0.029 * s))
+    b.rivet.add(pin, 0.012 * s, 0.012 * s, 0.009 * s, gilt)
+  }
+}
+
+export function drawBow(b: Parts, grip: V, nock: V, dir: V, bowUp: V, a: Actor, s: number): V | undefined {
+  const side = V.Cross(bowUp, dir).normalize()
+  const plane = V.Cross(side, bowUp).normalize()
+  const pull = clamp(a.charge / MAX_CHARGE, 0, 1)
+  const time = clamp(COOLDOWN - a.cooldown, 0, COOLDOWN)
+  const vibration = a.cooldown > 0 ? Math.exp(-time * 21) * Math.sin(time * tau * 13) : 0
+  const tilt = 0.258 * pull - 0.027 * vibration
+  const depth = 1 + 0.14 * pull
+  const string = nock.add(plane.scale(0.035 * vibration * s))
+  const rest = nock.add(dir.scale(0.464 * pull * s))
+  wrap(b, grip, bowUp, side, plane, s)
+
+  for (const sign of [-1, 1]) {
+    const up = bowUp.scale(sign)
+    const base = grip.add(up.scale(riser * s))
+    const y = up.scale(Math.cos(tilt)).subtract(plane.scale(Math.sin(tilt)))
+    const z = plane.scale(Math.cos(tilt)).add(up.scale(Math.sin(tilt)))
+    const x = side.scale(sign)
+
+    // Newton iterations conserve free string plus the portion on the limb.
+    const idle = rest.subtract(base).scaleInPlace(1 / s)
+    const target = stringPath(V.Dot(idle, x), V.Dot(idle, up), V.Dot(idle, plane), 1, span).length
+    const offset = string.subtract(base).scaleInPlace(1 / s)
+    const dx = V.Dot(offset, x),
+      dy = V.Dot(offset, y),
+      dz = V.Dot(offset, z)
+    let length = span,
+      contact = 0
+    for (let i = 0; i < 5; i++) {
+      const path = stringPath(dx, dy, dz, depth, length)
+      contact = path.contact
+      if (Math.abs(path.length - target) < 1e-7) break
+      length = clamp(length + (target - path.length) / path.derivative, 0.39, 0.74)
+    }
+    const extent = length * s
+    const q = Quaternion.RotationQuaternionFromAxis(x, y, z)
+    b.recurve.add(base, s, extent, depth * s, 0xffffff, q)
+
+    const point = (u: number, edge = 0, back = 0) =>
+      base
+        .add(y.scale(u * extent))
+        .addInPlace(z.scale((profile(u) * depth + thickness(u) * back) * s))
+        .addInPlace(x.scale(width(u) * edge * s))
+    for (const u of [0.044, 0.092, 0.773, 0.91, 0.973]) {
+      const widthScale = u < 0.1 ? 1.14 : 1.03
+      b.brass.link(
+        point(u - 0.008),
+        point(u + 0.008),
+        2 * width(u) * widthScale * s,
+        u === 0.91 ? bronze : gilt,
+        2.38 * thickness(u) * depth * s,
+      )
+    }
+    for (const j of [-1, 1]) {
+      const crown = point(0.155, j * 0.87, -0.64)
+      b.brass.link(point(0.086, 0, -1.1), crown, 0.0037 * s, gilt)
+      b.brass.link(crown, point(0.233, 0, -1.1), 0.0037 * s, bronze)
+    }
+    const stud = point(0.155, 0, -1.04)
+    b.rivet.add(stud, 0.015 * s, 0.029 * s, 0.01 * s, gilt, q)
+    b.rivet.add(point(1), 0.019 * s, 0.023 * s, 0.02 * s, bronze, q)
+    let previous = string
+    for (let i = contact; i < groove.length; i++) {
+      const pt = groove[i]
+      const next = base.add(y.scale(pt.u * extent)).addInPlace(z.scale((pt.bend * depth - pt.pad) * s))
+      b.fletching.link(previous, next, 0.0031 * s, 0xe5d8bd)
+      if (i === contact) b.hide.link(string, V.Lerp(string, next, 0.047), 0.005 * s, 0xa57546)
+      if (i === groove.length - 1)
+        b.hide.link(next, V.Lerp(next, previous, i === contact ? 0.043 : 0.61), 0.006 * s, 0x593b2d)
+      previous = next
+    }
+  }
+
+  if (a.cooldown > 0) return
+  const shaft = (distance: number) => nock.add(dir.scale(s * distance))
+  const tip = shaft(0.95)
+  b.timber.link(nock, shaft(0.901), 0.014 * s, 0xe8c27f)
+  feathers(b, shaft(0.182), shaft(0.046), s, 0xe8d0aa)
+  b.brass.link(shaft(0.837), shaft(0.875), 0.024 * s, gilt)
+  b.iron.link(shaft(0.875), shaft(0.931), 0.022 * s, 0xbdd7e3)
+  for (const sign of [-1, 1]) {
+    const wing = shaft(0.863).add(bowUp.scale(sign * 0.034 * s))
+    b.iron.link(wing, tip, 0.011 * s, 0xd9f3fc)
+    b.iron.link(wing, shaft(0.896), 0.012 * s, 0x74849a)
+    b.glints.link(V.Lerp(wing, tip, 0.43), tip, 0.005 * s, a.claw ? 0xff5b34 : 0x6adcff)
+  }
+  b.glints.add(tip, 0.024 * s, 0.031 * s, 0.024 * s, a.claw ? 0xff5b34 : 0x6adcff)
+  return tip
+}

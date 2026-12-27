@@ -1,0 +1,813 @@
+import { ARMOR, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWERS, VISION } from '../config/balance'
+import { hasLineOfSight } from '../core/collision'
+import { clamp, distance, forward } from '../core/math'
+import type { GameSimulation } from '../core/GameSimulation'
+import type { Actor, Aim, GameEvent, Power, Vec3 } from '../core/types'
+import { icon } from './icons'
+import { MinimapRenderer } from './MinimapRenderer'
+import { media } from '../media'
+import './hud.css'
+
+type Project = (p: Vec3) => { x: number; y: number } | null
+type Notice = { text: string; color: string; until: number }
+type Rect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>
+type Anchor = { id: number; x: number; y: number; range: number }
+type Placement = Rect & { font: number; pin: number; stem: number; tilt: number; through?: boolean }
+type SightLabel = { id: number; svgWidth: number; flashing: boolean }
+
+// Work in multiples of the warning's own height. Keep the last clear slot
+// while drawing so small movements do not pull the text across the target.
+const hintSlots = [
+  [0, 2.6],
+  [4.2, 2.1],
+  [-4.2, 2.1],
+  [0, 5],
+  [5.2, 5],
+  [-5.2, 5],
+  [0, -3.5],
+  [0, 8],
+]
+export function rangeHint(
+  width: number,
+  height: number,
+  box: { width: number; height: number },
+  avoid: Rect[],
+  previous = -1,
+) {
+  let best = Infinity
+  let choice
+  for (let i = 0; i < hintSlots.length; i++) {
+    const [u, v] = hintSlots[i],
+      x = Math.round(u * box.height),
+      y = Math.round(v * box.height)
+    const left = width / 2 + x - box.width / 2,
+      top = height / 2 + y - box.height / 2
+    const right = left + box.width,
+      bottom = top + box.height
+    if (left < 4 || top < 4 || right > width - 4 || bottom > height - 4) continue
+    let cost = i === previous ? -1 : i * 0.01
+    for (const other of avoid) {
+      const w = Math.min(right, other.right + 5) - Math.max(left, other.left - 5)
+      const h = Math.min(bottom, other.bottom + 5) - Math.max(top, other.top - 5)
+      if (w > 0 && h > 0) cost += w * h
+    }
+    if (cost < best) {
+      best = cost
+      choice = { x, y, index: i, left, right, top, bottom }
+    }
+  }
+  return choice
+}
+const buffs = ['claw', 'growth', 'armor', 'speed'] as const
+
+function touches(board: Rect, bodies: Rect[], margin: number) {
+  return bodies.some(
+    (r) =>
+      r.right > board.left - margin &&
+      r.left < board.right + margin &&
+      r.bottom > board.top - margin &&
+      r.top < board.bottom + margin,
+  )
+}
+
+/** Soften the background immediately, even during a brief crossing. */
+export function clearStandingsUntil(board: Rect | undefined, bodies: Rect[], time: number, until: number) {
+  if (!board || board.right <= board.left) return 0
+  return touches(board, bodies, time < until ? 16 : 3) ? time + 0.24 : until
+}
+
+/** Two fixed locations keep the eight rows readable without chasing a moving
+ * head. Only move after a sustained overlap. Yield the lower slot immediately
+ * if a second actor enters it, then wait before trying again. */
+export class StandingsDock {
+  private low = false
+  private since?: number
+  private clearUntil = 0
+  private retryAt = 0
+
+  get active() {
+    return this.clearUntil > 0
+  }
+
+  place(home: Rect | undefined, floor: number, bodies: Rect[], obstacles: Rect[], time: number) {
+    if (!home || home.right <= home.left || home.bottom <= home.top) {
+      this.low = false
+      this.since = undefined
+      this.clearUntil = this.retryAt = 0
+      return
+    }
+    const until = clearStandingsUntil(home, bodies, time, this.clearUntil)
+    this.clearUntil = until > time ? until : 0
+    const drop = Math.floor(floor - home.bottom)
+    const lower = { ...home, top: home.top + drop, bottom: home.bottom + drop }
+    const margin = this.low ? 2 : 8
+    const room =
+      drop >= (home.bottom - home.top) / 3 &&
+      !touches(lower, bodies, margin) &&
+      !touches(lower, obstacles, margin)
+    if (!room || !this.active) {
+      if (this.low && !room) this.retryAt = time + 0.32
+      this.low = false
+      this.since = undefined
+    } else if (!this.low) {
+      if (time < this.retryAt || !touches(home, bodies, 0)) this.since = undefined
+      else {
+        this.since ??= time
+        this.low = time - this.since >= 0.08
+      }
+    }
+    return { bounds: this.low ? lower : home, drop: this.low ? drop : 0, clear: this.active && !this.low }
+  }
+}
+
+// Use separate boxes for hood and shoulders so that labels can still sit
+// beside the hood. The rig omits this silhouette when its arm fully retracts.
+export function playerSilhouette(player: Actor, project: Project, arm: number, height: number): Rect[] {
+  if (!player.hp || arm < 0.45 * player.scale) return []
+  const at = (h: number) => project({ x: player.x, y: h * player.scale, z: player.z })
+  const hood = at(1.9),
+    chest = at(1.34),
+    neck = at(1.55) ?? chest ?? hood
+  if (!neck) return []
+  const span =
+    hood && chest
+      ? Math.hypot(chest.x - hood.x, chest.y - hood.y) / 0.56
+      : (height * 0.8 * player.scale) / arm
+  const unit = clamp(span, height * 0.17, height * 0.57)
+  const top = hood?.y ?? neck.y - unit * 0.4
+  return [
+    { left: neck.x - unit * 0.25, right: neck.x + unit * 0.25, top: top - 3, bottom: neck.y + unit * 0.22 },
+    {
+      left: neck.x - unit * 0.46,
+      right: neck.x + unit * 0.39,
+      top: top + unit * 0.23,
+      bottom: neck.y + unit * 0.65,
+    },
+  ]
+}
+
+// A displaced nameplate only gets a short leader. Stop it before the first
+// label, body or HUD obstacle, leaving the arrowhead as the direction cue.
+function leader(a: Anchor, plate: Placement, occupied: Rect[]) {
+  const x = plate.left + plate.pin,
+    y = plate.bottom
+  const dx = a.x - x,
+    dy = a.y - y,
+    length = Math.hypot(dx, dy)
+  if (length < 11) return
+  plate.tilt = Math.round((Math.atan2(-dx, dy) * 180) / Math.PI)
+  const limit = Math.min(length - 5, plate.font * 2.35)
+  const ux = dx / length,
+    uy = dy / length
+  for (let d = 4; d <= limit; d += 2) {
+    const u = x + ux * d,
+      v = y + uy * d
+    if (
+      occupied.some(
+        (r) => r !== plate && u >= r.left - 3 && u <= r.right + 3 && v >= r.top - 3 && v <= r.bottom + 3,
+      )
+    )
+      break
+    plate.stem = d - 4
+  }
+  if (plate.stem < 8) {
+    plate.stem = 0
+    return
+  }
+  const end = x + ux * plate.stem
+  occupied.push({ left: Math.min(x, end), right: Math.max(x, end), top: y, bottom: y + uy * plate.stem })
+}
+
+/** A very close pursuer can fill the view even with their own head off
+ * screen. Only redirect a plate already visible through both LOS checks.
+ * The optical zero supplies a point on the sightline in world coordinates. */
+export function crossingTarget(
+  game: Pick<GameSimulation, 'actors' | 'maze'>,
+  visible: Anchor[],
+  aim: Aim,
+  project: Project,
+  arm: number,
+  height: number,
+  previous?: number,
+) {
+  const player = game.actors[0]
+  if (!player.hp || arm <= player.radius || aim.blocked) return
+  const hit = aim.target
+  const target = visible.find(({ id, range }) => {
+    const a = game.actors[id]
+    if (!a.hp || range >= VISION) return false
+    const y = clamp(hit.y, a.radius, a.height - a.radius)
+    return (hit.x - a.x) ** 2 + (hit.z - a.z) ** 2 + (hit.y - y) ** 2 <= a.radius ** 2 + 1e-6
+  })
+  if (!target) return
+  const dir = forward(player.yaw)
+  const ahead = (hit.x - player.x) * dir.x + (hit.z - player.z) * dir.z
+  if (ahead <= player.radius) return
+  const tracking = previous === target.id
+  for (const a of game.actors) {
+    if (!a.hp || !a.id || a.id === target.id) continue
+    const behind = (player.x - a.x) * dir.x + (player.z - a.z) * dir.z
+    if (behind <= a.radius + player.radius || behind >= arm) continue
+    const side = Math.abs((a.x - hit.x) * dir.z - (a.z - hit.z) * dir.x)
+    if (side > a.radius * (tracking ? 0.88 : 0.68)) continue
+    const y = hit.y - (ahead + behind) * Math.tan(player.pitch)
+    if (y < 0 || y > a.height || !hasLineOfSight(game.maze, player, a)) continue
+    const axis = project({ x: a.x, y, z: a.z })
+    const edge = project({ x: a.x, y: y - a.radius * 0.5, z: a.z })
+    if (axis && edge && Math.abs(edge.y - axis.y) > height * (tracking ? 0.058 : 0.073)) return target.id
+  }
+}
+
+// Keep the existing label and arrowhead, but attach them to the small
+// sight window instead of the foreground shoulder. Try the right (away
+// from the local archer) first. Leave crowded layouts alone if neither fits.
+function pointToSight(
+  plate: Placement,
+  width: number,
+  height: number,
+  margin: number,
+  occupied: Rect[],
+  sight: SightLabel,
+) {
+  const cx = width / 2,
+    cy = height / 2
+  const w = plate.right - plate.left,
+    h = plate.bottom - plate.top
+  const bottom = Math.round(cy - margin)
+  const top = bottom - h
+  // The 60-unit viewBox contains the charged ring (24 + half a 2.5 stroke)
+  // or the hit cross, which briefly scales to 1.92. Reserve the pointer too.
+  const rim = ((sight.flashing ? 39 : 25.25) * sight.svgWidth) / 60
+  const arrow = plate.font * 0.24
+  for (const side of [1, -1]) {
+    const left = Math.round(cx + side * margin * 3 - (side < 0 ? w : 0))
+    const right = left + w
+    if (left < 6 || right > width - 6 || top < 6) continue
+    const pin = side > 0 ? 7 : w - 7
+    const dx = left + pin - cx,
+      dy = cy - bottom
+    const length = Math.hypot(dx, dy)
+    const stem = Math.floor(length - rim - 7 - arrow)
+    if (stem < 8) continue
+    const tilt = Math.round((Math.atan2(dx, dy) * 180) / Math.PI)
+    const tipX = left + pin - (stem + arrow) * Math.sin((tilt * Math.PI) / 180)
+    const line = {
+      left: Math.min(left + pin, tipX),
+      right: Math.max(left + pin, tipX),
+      top: bottom,
+      bottom: cy,
+    }
+    if (touches({ left, right, top, bottom }, occupied, 4) || touches(line, occupied, 3)) continue
+    Object.assign(plate, { left, right, top, bottom, pin, stem, tilt, through: true })
+    return
+  }
+}
+
+/** Place the nearest archers first, keeping the crosshair and other heads clear.
+ *  Work entirely in screen coordinates, without measuring individual DOM tags. */
+export function layoutPlates(
+  anchors: Anchor[],
+  width: number,
+  height: number,
+  panels: Rect[] = [],
+  through?: SightLabel,
+) {
+  const placed = new Map<number, Placement>()
+  const base = clamp(Math.min(width / 100, height / 60), 12, 17)
+  const margin = base * 3
+  const centre = {
+    left: width / 2 - margin,
+    right: width / 2 + margin,
+    top: height / 2 - margin,
+    bottom: height / 2 + margin * 1.4,
+  }
+  const occupied: Rect[] = [...panels, centre]
+  let targetHead: Rect | undefined
+  const visible = anchors.filter((a) => a.x >= 0 && a.x <= width && a.y >= 0 && a.y <= height)
+  for (const a of visible) {
+    const radius = clamp((height * 0.26) / (3 + a.range), 12, 80)
+    const head = { left: a.x - radius, right: a.x + radius, top: a.y + 1, bottom: a.y + radius * 5 }
+    occupied.push(head)
+    if (a.id === through?.id) targetHead = head
+  }
+  // Quantize priority by metre so small distance changes do not swap rows.
+  visible.sort((a, b) => Math.floor(a.range) - Math.floor(b.range) || a.id - b.id)
+  for (const a of visible) {
+    const font = Math.max(11, Math.round(base * clamp(1.09 - a.range * 0.018, 0.72, 1)))
+    const w = Math.ceil(font * 6.25),
+      h = Math.ceil(font * 2.35)
+    if (width < w + 12) continue
+    let best: Placement | undefined
+    let penalty = Infinity
+    occupied.sort((a, b) => b.top - a.top)
+    for (const offset of [0, -0.28, 0.28, -0.56, 0.56, -0.98, 0.98]) {
+      const left = clamp(Math.round(a.x + (offset - 0.5) * w), 6, width - w - 6)
+      const right = left + w
+      let bottom = Math.floor(a.y) - 5
+      // All obstacles below this one have already been cleared. Raising
+      // the candidate can therefore only encounter the remaining boxes.
+      for (const r of occupied) {
+        if (left >= r.right + 5 || right <= r.left - 5 || bottom <= r.top - 4 || bottom - h >= r.bottom + 4)
+          continue
+        bottom = Math.floor(r.top) - 4
+      }
+      const cost = a.y - bottom + Math.abs(a.x - left - w / 2) * 0.85 + (Math.abs(offset) > 0.6 ? h : 0)
+      if (bottom < h + 6 || a.y - bottom > h * 6 || cost >= penalty) continue
+      best = {
+        left,
+        right,
+        top: bottom - h,
+        bottom,
+        font,
+        pin: Math.round(clamp(a.x - left, 6, w - 6)),
+        stem: 0,
+        tilt: 0,
+      }
+      penalty = cost
+      if (!offset && cost < 7) break
+    }
+    if (best) {
+      occupied.push(best)
+      placed.set(a.id, best)
+    }
+  }
+  for (const a of visible) {
+    const plate = placed.get(a.id)
+    if (plate) leader(a, plate, occupied)
+  }
+  const target = through && placed.get(through.id)
+  if (target && through) {
+    const obstacles = occupied.filter((r) => r !== centre && r !== targetHead && r !== target)
+    pointToSight(target, width, height, margin, obstacles, through)
+  }
+  return placed
+}
+
+function formatTime(seconds: number) {
+  const left = Math.max(0, Math.ceil(seconds))
+  return Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
+}
+
+function powerText(kind: Power) {
+  switch (kind) {
+    case 'leopard':
+      return '芝士雪豹！一口回满！'
+    case 'claw':
+      return '锐利之爪 · 伤害翻倍'
+    case 'growth':
+      return '野蛮生长 · 生命上限 +1'
+    case 'armor':
+      return '翡翠之铠 · 护甲 +3'
+    case 'speed':
+      return '轻灵祝福 · 移速 +30%'
+    case 'heal':
+      return '芝士血包 · 恢复生命'
+  }
+}
+
+const panel = `
+  <svg class="hud-paint" aria-hidden="true"><defs>
+    <linearGradient id="hp-red" x2="0%" y2="100%">
+      <stop stop-color="#ff8990"/><stop offset=".44" stop-color="#ff505f"/>
+      <stop offset=".45" stop-color="#fa3f54"/><stop offset="1" stop-color="#d71743"/>
+    </linearGradient>
+  </defs></svg>
+  <div class="damage-edge"></div>
+  <div class="nameplates"></div>
+  <section class="vitals">
+    <div class="hearts glass"></div>
+    <div class="goal-tip glass"><img src="${media('/crystal.svg')}" alt="">收集水晶，倒计时结束时经验最高者胜</div>
+    <div class="buffs"></div>
+    <div class="feed"></div>
+  </section>
+  <section class="score glass">
+    <div class="clock">${icon('timer')}<b></b></div>
+    <div class="level"><strong></strong><span></span></div>
+    <div class="xp-track"><i></i></div>
+  </section>
+  <aside class="intel">
+    <div class="radar glass">
+      <canvas aria-label="全局迷宫地图，北朝上。青色箭头是你，金色皇冠是榜首"></canvas>
+      <div class="map-key">
+        <b>↑ N</b><span>${icon('crown')}<em></em></span><kbd>M</kbd>
+      </div>
+    </div>
+    <div class="standings glass">
+      <div class="board-title"><strong>实时排名</strong><span>等级</span><span>XP</span></div>
+      <div class="ranks"></div>
+    </div>
+  </aside>
+  <div class="damage-arc"><svg viewBox="-50 -50 100 100"><path d="M-19 -39 Q0 -50 19 -39 Q0 -44 -19 -39"/></svg></div>
+  <div class="crosshair">
+    <svg viewBox="-30 -30 60 60">
+      <circle class="charge" r="24" pathLength="1" transform="rotate(-90)"/>
+      <g class="ticks"><path d="M0 -19V-12 M0 19V12 M-19 0H-12 M19 0H12"/></g>
+      <circle class="point" r="2.4"/>
+      <path class="obstacle" d="M-4 -4L4 4M4 -4L-4 4"/>
+      <path class="hit" d="M-13 -13L-6 -6M13 13L6 6M-13 13L-6 6M13 -13L6 -6"/>
+    </svg>
+    <span>射程不足</span>
+  </div>
+  <div class="notices"><span class="verdict"></span><span class="pickups"></span><span class="gains"></span></div>
+  <div class="life-status"></div>
+  <div class="fallback glass">按住右键拖动转向</div>`
+
+export class HudOverlay {
+  private readonly root = document.querySelector<HTMLElement>('#hud')!
+  private readonly map: MinimapRenderer
+  private readonly tags: HTMLElement[]
+  private readonly rows: HTMLElement[]
+  private readonly notices: Notice[] = []
+  private readonly feed: { message: string; until: number }[] = []
+  private readonly cache = new Map<string, string>()
+  private readonly nodes = new Map<string, HTMLElement>()
+  private panels: Rect[] = []
+  private panelKey = ''
+  private hintSize = { width: 0, height: 0 }
+  private lastHint = -1
+  private through?: number
+  private sightWidth = 0
+  private standingsBounds?: Rect
+  private standingsFloor = 0
+  private readonly dock = new StandingsDock()
+  private lastFrame = ''
+  private hpKey = ''
+  private scoreXP = -1
+  private lastShot = -1
+  private lastKill = -1
+  private lastHurt = -1
+  private incoming = 0
+  private unclaimedConversion = 0
+  private xp = 0
+  private xpUntil = 0
+  private defeatedBy = ''
+  private verdict = ''
+  private verdictUntil = 0
+
+  constructor(private readonly game: GameSimulation) {
+    this.root.innerHTML = panel
+    this.root.hidden = false
+    this.map = new MinimapRenderer(this.root.querySelector('canvas')!, game)
+    const plates = this.node('.nameplates')
+    const ranks = this.node('.ranks')
+    this.rows = game.actors.map((_, i) => {
+      const row = document.createElement('div')
+      row.className = 'rank'
+      row.innerHTML = `<b>${i === 0 ? icon('crown') : i + 1}</b><span></span><small></small><strong></strong>`
+      ranks.append(row)
+      return row
+    })
+    this.tags = game.actors.map(() => {
+      const tag = document.createElement('div')
+      tag.className = 'enemy'
+      tag.innerHTML = `<div>${icon('crown')}<b></b><small></small></div><i></i><i></i><em></em>`
+      tag.hidden = true
+      plates.append(tag)
+      return tag
+    })
+  }
+
+  private node(selector: string) {
+    const cached = this.nodes.get(selector)
+    if (cached) return cached
+    const node = this.root.querySelector<HTMLElement>(selector)!
+    this.nodes.set(selector, node)
+    return node
+  }
+
+  private html(selector: string, markup: string) {
+    if (this.cache.get(selector) === markup) return
+    this.cache.set(selector, markup)
+    this.node(selector).innerHTML = markup
+  }
+
+  event(e: GameEvent) {
+    this.lastFrame = ''
+    const { time, actors } = this.game
+    if (e.type === 'hurt') {
+      if (e.source === 0) this.lastShot = time
+      if (e.armorBroken && (e.actor === 0 || e.source === 0) && time - this.lastKill > 0.5) {
+        const text = !e.actor ? '护甲破碎' : '破甲 · ' + actors[e.actor].name
+        this.verdict = `<div class="break">${icon('armor')}${text}</div>`
+        this.verdictUntil = time + 0.86
+      }
+      if (e.actor === 0 && e.source !== undefined) {
+        this.lastHurt = time
+        const attacker = actors[e.source]
+        this.incoming = Math.atan2(attacker.x - e.x, attacker.z - e.z)
+      }
+    }
+    if (e.type === 'kill' && e.source !== undefined) {
+      const killer = actors[e.source],
+        victim = actors[e.actor]
+      if (!killer.id) {
+        this.lastKill = time
+        this.verdict = `<div class="finisher">${icon('arrow')}击败 ${victim.name}</div>`
+        this.verdictUntil = time + 1.15
+      }
+      if (!victim.id) {
+        this.defeatedBy = killer.name
+        this.xpUntil = 0
+        this.verdictUntil = 0
+        this.notices.length = 0
+      }
+      const name = (a: Actor) => (!a.id ? '<strong>你</strong>' : a.name)
+      this.feed.push({ message: name(killer) + icon('arrow') + name(victim), until: time + 3 })
+      if (this.feed.length > 3) this.feed.shift()
+    }
+    if (e.actor !== 0) return
+    if (e.type === 'power' && e.power) {
+      this.unclaimedConversion = e.value ?? 0
+      const text = e.value ? POWERS[e.power].name + ' · 折算 +' + e.value + ' XP' : powerText(e.power)
+      this.notices.push({ text, color: POWERS[e.power].color, until: time + 1.75 })
+    } else if (e.type === 'xp') {
+      // The simulation emits a second XP event after a duplicate pickup.
+      if (this.unclaimedConversion) {
+        this.unclaimedConversion = 0
+        return
+      }
+      this.xp = (this.xpUntil > time ? this.xp : 0) + (e.value ?? 1)
+      this.xpUntil = time + 0.85
+    } else if (e.type === 'level') {
+      this.notices.push({ text: '升级！ Lv.' + e.value, color: 'var(--gold)', until: time + 1.75 })
+    } else if (e.type === 'respawn') this.defeatedBy = ''
+  }
+
+  render(aim: Aim, fallback: boolean, project: Project, arm = 3.15, expanded = false) {
+    const frame = [this.game.tick, innerWidth, innerHeight, fallback, expanded].join()
+    if (frame === this.lastFrame) return
+    this.lastFrame = frame
+    const player = this.game.actors[0]
+    const ranks = this.game.rankings()
+    const leader = ranks[0]
+    this.node('.intel').classList.toggle('expanded', expanded)
+    this.map.render(leader, expanded)
+    this.html(
+      '.map-key em',
+      !leader.hp ? '榜首阵亡' : leader === player ? '你的位置已公开' : '榜首 · ' + leader.name,
+    )
+    this.vitals(player)
+    this.score(player)
+    this.reticle(player, aim)
+    this.messages(player)
+    const intro = this.node('.goal-tip')
+    const coach =
+      this.game.time < 6 && player.hp === player.maxHp && !player.charging && !player.kills && !player.deaths
+    if (intro.hidden === coach) intro.hidden = !coach
+    const hint = this.node('.fallback')
+    if (hint.hidden === fallback) hint.hidden = !fallback
+    for (let i = 0; i < ranks.length; i++) {
+      const a = ranks[i],
+        row = this.rows[i]
+      const key = a.id + '/' + a.xp
+      if (row.dataset.score === key) continue
+      row.dataset.score = key
+      row.classList.toggle('own', !a.id)
+      row.children[1].textContent = a.name
+      row.children[2].textContent = 'Lv.' + a.level
+      row.children[3].textContent = String(a.xp)
+    }
+    this.plates(player, ranks, project, fallback, arm, aim)
+  }
+
+  private plates(player: Actor, ranks: Actor[], project: Project, fallback: boolean, arm: number, aim: Aim) {
+    const points: Anchor[] = []
+    const short = this.node('.crosshair').classList.contains('short')
+    const warning = this.node('.crosshair span')
+    if (!short || this.lastHint < 0) {
+      this.lastHint = -1
+      if (warning.style.transform) warning.style.transform = ''
+    }
+    const bodies: Rect[] = []
+    const lowerBodies: Rect[] = []
+    for (const actor of ranks) {
+      if (!actor.id || !actor.hp || !hasLineOfSight(this.game.maze, player, actor)) continue
+      const p = project({ x: actor.x, y: actor.height + 0.13 * actor.scale, z: actor.z })
+      if (!p) continue
+      points.push({ ...p, range: distance(player, actor), id: actor.id })
+      if (short || p.x > innerWidth * 0.62) {
+        const waist = project({ x: actor.x, y: actor.height * 0.39, z: actor.z })
+        const span = waist ? Math.abs(waist.y - p.y) : innerHeight * 0.35
+        const w = Math.max(9, span * 0.38)
+        bodies.push({ left: p.x - w, right: p.x + w, top: p.y, bottom: p.y + span })
+        if (p.x + w > innerWidth * 0.65) {
+          // A clear waist is insufficient for docking. Include the legs,
+          // allowing for lateral perspective between the head and boots.
+          const boot = project({ x: actor.x, y: 0, z: actor.z })
+          lowerBodies.push({
+            left: Math.min(p.x, boot?.x ?? p.x) - w,
+            right: Math.max(p.x, boot?.x ?? p.x) + w,
+            top: p.y,
+            bottom: boot?.y ?? innerHeight,
+          })
+        }
+      }
+    }
+    if (!points.length) {
+      this.through = undefined
+      for (const tag of this.tags) if (!tag.hidden) tag.hidden = true
+      if (!this.dock.active) return
+    }
+    // Read the panel bounds only when their contents or the viewport resize.
+    // Countdown digits use tabular numerals, so they never invalidate the layout.
+    const key = [
+      innerWidth,
+      innerHeight,
+      this.node('.intel').classList.contains('expanded'),
+      short,
+      player.maxHp,
+      this.node('.goal-tip').hidden,
+      player.claw,
+      player.growth,
+      player.armor,
+      !!player.speedTime,
+      !!player.invulnerable,
+      !player.hp,
+      this.feed.length,
+      fallback,
+      this.cache.get('.verdict'),
+      this.cache.get('.pickups'),
+      this.cache.get('.gains'),
+    ].join()
+    if (key !== this.panelKey) {
+      this.panelKey = key
+      this.sightWidth = 0
+      this.panels = ['.vitals', '.score', '.notices', '.life-status', '.fallback']
+        .map((s) => this.node(s).getBoundingClientRect())
+        .filter((r) => r.width && r.height)
+      if (short) this.hintSize = warning.getBoundingClientRect()
+      // A CSS translation does not move the grid. Derive the natural row
+      // from its parent, even when resizing while the board is already low.
+      const { top, bottom, left, right } = this.node('.intel').getBoundingClientRect()
+      const height = this.node('.standings').getBoundingClientRect().height
+      this.panels.push({ top, bottom: bottom - height, left, right })
+      this.standingsBounds = height ? { top: bottom - height, bottom, left, right } : undefined
+      this.standingsFloor = innerHeight - top
+    }
+    const occupied = this.panels.concat(playerSilhouette(player, project, arm, innerHeight))
+    const placement = this.dock.place(
+      this.standingsBounds,
+      this.standingsFloor,
+      bodies,
+      occupied.concat(lowerBodies),
+      this.game.time,
+    )
+    const board = this.node('.standings')
+    const drop = placement?.drop ? placement.drop + 'px' : ''
+    if (board.style.getPropertyValue('--drop') !== drop) board.style.setProperty('--drop', drop)
+    board.classList.toggle('clear', !!placement?.clear)
+    if (!points.length) return
+    if (placement) occupied.push(placement.bounds)
+    if (short) {
+      const slot = rangeHint(innerWidth, innerHeight, this.hintSize, occupied.concat(bodies), this.lastHint)
+      if (slot) {
+        occupied.push(slot)
+        this.lastHint = slot.index
+        const transform = `translate(calc(-50% + ${slot.x}px),calc(-50% + ${slot.y}px))`
+        if (warning.style.transform !== transform) warning.style.transform = transform
+      }
+    }
+    this.through = crossingTarget(this.game, points, aim, project, arm, innerHeight, this.through)
+    let sight: SightLabel | undefined
+    if (this.through !== undefined) {
+      this.sightWidth ||= this.node('.crosshair svg').getBoundingClientRect().width
+      const classes = this.node('.crosshair').classList
+      sight = {
+        id: this.through,
+        svgWidth: this.sightWidth,
+        flashing: classes.contains('confirmed') || classes.contains('kill'),
+      }
+    }
+    const positions = layoutPlates(points, innerWidth, innerHeight, occupied, sight)
+    for (const a of ranks) {
+      if (!a.id) continue
+      const tag = this.tags[a.id],
+        pos = positions.get(a.id)
+      if (tag.hidden === !!pos) tag.hidden = !pos
+      if (!pos) continue
+      tag.classList.toggle('through', !!pos.through)
+      const transform = `translate3d(${pos.left}px, ${pos.top}px, 0px)`
+      if (tag.style.transform !== transform) tag.style.transform = transform
+      if (tag.style.fontSize !== pos.font + 'px') tag.style.fontSize = pos.font + 'px'
+      if (tag.style.getPropertyValue('--pin') !== pos.pin + 'px')
+        tag.style.setProperty('--pin', pos.pin + 'px')
+      if (tag.style.getPropertyValue('--stem') !== pos.stem + 'px')
+        tag.style.setProperty('--stem', pos.stem + 'px')
+      if (tag.style.getPropertyValue('--tilt') !== pos.tilt + 'deg')
+        tag.style.setProperty('--tilt', pos.tilt + 'deg')
+      const status = [a.hp, a.maxHp, a.armor, a.level, a === ranks[0], !!a.invulnerable].join()
+      if (tag.dataset.status === status) continue
+      tag.dataset.status = status
+      tag.querySelector('b')!.textContent = a.name
+      tag.querySelector('small')!.textContent = 'Lv.' + a.level
+      tag.style.setProperty('--hp', String(a.hp / a.maxHp))
+      tag.style.setProperty('--segment', 100 / a.maxHp + '%')
+      tag.style.setProperty('--armor', String(a.armor / ARMOR))
+      tag.classList.toggle('leader', a === ranks[0])
+      tag.classList.toggle('armored', !!a.armor)
+      tag.classList.toggle('protected', !!a.invulnerable)
+    }
+  }
+
+  private vitals(p: Actor) {
+    const key = [
+      p.hp,
+      p.maxHp,
+      p.claw,
+      p.growth,
+      p.armor,
+      Math.ceil(p.armorTime),
+      Math.ceil(p.speedTime),
+    ].join()
+    if (key !== this.hpKey) {
+      this.hpKey = key
+      this.html(
+        '.hearts',
+        Array.from(
+          { length: p.maxHp },
+          (_, i) => `<i class="${i < p.hp ? 'filled' : ''}">${icon('heart')}</i>`,
+        ).join(''),
+      )
+      const active = { claw: p.claw, growth: p.growth, armor: p.armorTime, speed: p.speedTime }
+      this.nodes.delete('.armor-time')
+      this.nodes.delete('.speed-time')
+      this.html(
+        '.buffs',
+        buffs
+          .map((kind) => {
+            const value = active[kind]
+            if (!value) return ''
+            const timer =
+              typeof value === 'number' ? `<b>${Math.ceil(value)}s</b><i class="${kind}-time"></i>` : ''
+            const image = kind === 'armor' ? icon(kind).repeat(p.armor) : icon(kind)
+            return `<div class="glass" style="color:${POWERS[kind].color}">${image}${timer}</div>`
+          })
+          .join(''),
+      )
+    }
+    if (p.armorTime) this.node('.armor-time').style.transform = `scaleX(${p.armorTime / BUFF_TIME})`
+    if (p.speedTime) this.node('.speed-time').style.transform = `scaleX(${p.speedTime / BUFF_TIME})`
+  }
+
+  private score(p: Actor) {
+    const time = MATCH_TIME - this.game.time
+    this.html('.clock b', formatTime(time))
+    this.node('.clock').classList.toggle('urgent', time <= 30)
+    if (this.scoreXP === p.xp) return
+    this.scoreXP = p.xp
+    this.html('.level strong', 'Lv.' + p.level)
+    this.html('.level span', p.xp + ' XP')
+    const base = LEVELS[p.level - 1],
+      next = LEVELS[p.level]
+    this.node('.xp-track i').style.transform = `scaleX(${next ? (p.xp - base) / (next - base) : 1})`
+  }
+
+  private reticle(p: Actor, aim: Aim) {
+    const { time } = this.game
+    const charge = Math.min(1, p.charge / MAX_CHARGE)
+    const sight = this.node('.crosshair')
+    if (sight.hidden === !!p.hp) sight.hidden = !p.hp
+    if (sight.style.getPropertyValue('--charge') !== String(charge))
+      sight.style.setProperty('--charge', String(charge))
+    sight.classList.toggle('full', charge >= 1 - 1e-8)
+    sight.classList.toggle('blocked', aim.blocked)
+    sight.classList.toggle('short', p.charging && aim.outOfRange && !aim.blocked)
+    sight.classList.toggle('confirmed', time - this.lastShot < 0.2)
+    sight.classList.toggle('kill', time - this.lastKill < 0.42)
+    const arc = this.node('.damage-arc')
+    const strength = p.hp ? Math.max(0, 1 - (time - this.lastHurt) / 0.72) : 0
+    if (arc.style.opacity !== String(strength)) {
+      arc.style.opacity = String(strength)
+      this.node('.damage-edge').style.opacity = String(strength)
+      this.node('.hearts').classList.toggle('flinch', strength > 0.68)
+    }
+    if (strength) arc.style.transform = `translate(-50%,-50%) rotate(${this.incoming - p.yaw}rad)`
+  }
+
+  private messages(p: Actor) {
+    const { time } = this.game
+    while (this.feed.length && this.feed[0].until <= time) this.feed.shift()
+    while (this.notices.length && this.notices[0].until <= time) this.notices.shift()
+    this.html('.feed', this.feed.map((f) => `<div>${f.message}</div>`).join(''))
+    // Separate channels let a cluster of XP pickups animate once per update
+    // without replaying the kill or power banners. Never show more than three.
+    const verdict = p.hp && time < this.verdictUntil ? this.verdict : ''
+    const xp = p.hp && time < this.xpUntil ? `<div>+${this.xp} XP</div>` : ''
+    const items = this.notices.slice(verdict && xp ? -1 : -2)
+    this.html('.verdict', verdict)
+    this.html('.pickups', items.map((n) => `<div style="color:${n.color}">${n.text}</div>`).join(''))
+    this.html('.gains', xp)
+    const status =
+      p.hp <= 0
+        ? `<strong>被 ${this.defeatedBy} 击败</strong>${p.respawn.toFixed(1)} 秒后重生`
+        : p.invulnerable
+          ? icon('armor') + '重生保护 ' + p.invulnerable.toFixed(1) + 's'
+          : ''
+    this.html('.life-status', status)
+  }
+
+  dispose() {
+    this.root.hidden = true
+    this.root.replaceChildren()
+  }
+}

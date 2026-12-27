@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#06182f">
+    <title>迷宫弓箭手 · Archer Maze .io</title>
+    <link rel="icon" href="/crystal.svg">
+    <link rel="preload" href="/art/cover.webp" as="image">
+    <link rel="stylesheet" href="/src/ui/style.css">
+  </head>
+  <body>
+    <canvas id="world" aria-label="迷宫战场"></canvas>
+    <div id="hud" hidden></div>
+    <div id="loading" hidden role="status"><img src="/crystal.svg" alt="">正在进入迷宫</div>
+    <main id="home">
+      <div class="atmosphere" aria-hidden="true"></div>
+      <div class="tools">
+        <button data-action="sound" aria-label="关闭音效" title="关闭音效"></button>
+        <button data-action="fullscreen" aria-label="全屏" title="全屏"></button>
+      </div>
+      <section class="menu">
+        <h1><img src="/title.webp" alt="迷宫弓箭手" draggable="false"></h1>
+        <button class="action" id="play" data-action="play"><span><svg viewBox="0 0 24 24"><path d="M5 3Q5 1 7 2L22 11Q23.5 12 22 13L7 22Q5 23 5 21Z"/></svg>开始游戏</span></button>
+        <button class="link" data-action="guide"><svg viewBox="0 0 24 24"><path d="M12 6Q7 2 2 4V19Q7 17 12 21Q17 17 22 19V4Q17 2 12 6V21"/></svg>玩法指南</button>
+      </section>
+      <footer>
+        <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>移动</div>
+        <div><svg viewBox="0 0 22 28"><rect x="3" y="2" width="16" height="24" rx="8"/><path d="M11 7v4"/></svg>鼠标转向</div>
+        <div><svg viewBox="0 0 22 28"><rect x="3" y="2" width="16" height="24" rx="8"/><path fill="#ffcf56" stroke="none" d="M5 12V10Q5 5 10 4V12Z"/><path d="M11 3V13H3"/></svg>长按左键蓄力，松开发射</div>
+        <div><kbd>M</kbd>按住放大地图</div>
+        <div><kbd>ESC</kbd>暂停</div>
+      </footer>
+    </main>
+    <dialog id="panel"></dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

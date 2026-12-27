@@ -1,0 +1,339 @@
+import { expect, it, vi } from 'vitest'
+import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
+import { Scene } from '@babylonjs/core/scene'
+import { MAX_CHARGE, STEP } from '../config/balance'
+import { aim } from '../core/collision'
+import { createActor } from '../core/combat'
+import { GameSimulation } from '../core/GameSimulation'
+import { distance } from '../core/math'
+import { statsFor } from '../core/progression'
+import { ShoulderCamera } from '../scene/ShoulderCamera'
+import {
+  clearStandingsUntil,
+  crossingTarget,
+  layoutPlates,
+  playerSilhouette,
+  rangeHint,
+  StandingsDock,
+} from '../ui/HudOverlay'
+
+type Box = { left: number; top: number; right: number; bottom: number }
+
+function overlaps(a: Box, b: Box) {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+it('opens the board over a crossing opponent, holds briefly then restores it', () => {
+  const board = { left: 811, right: 937, top: 159, bottom: 297 }
+  const body = { left: 765, right: 843, top: 253, bottom: 346 }
+  const time = clearStandingsUntil(board, [body], 1, 0)
+  expect(time).toBeGreaterThan(1)
+  const edge = { ...body, right: 804 }
+  const held = clearStandingsUntil(board, [edge], 1.2, time)
+  expect(held).toBeGreaterThan(time)
+  expect(clearStandingsUntil(board, [], 1.26, held)).toBeGreaterThan(1.26)
+  expect(clearStandingsUntil(board, [edge], 1.6, held)).toBeLessThan(1.6)
+  expect(clearStandingsUntil(undefined, [body], 1.2, time)).toBe(0)
+  expect(clearStandingsUntil(board, [{ ...body, top: 310 }], 1, 0)).toBe(0)
+})
+
+// Reproduce the right-edge crossing in docs/clear-board.webp. The old rows
+// 6–8 were drawn over the archer's head even after fading the background.
+const board = { left: 1637, right: 1895, top: 321, bottom: 607 }
+const face = { left: 1580, right: 1738, top: 474, bottom: 650 }
+const runner = { ...face, bottom: 758 }
+const floor = 1055
+
+it('moves all eight rows as a unit after a sustained crossing and releases the old nameplate space', () => {
+  const dock = new StandingsDock()
+  const radar = { left: board.left, right: board.right, top: 25, bottom: 310 }
+  const aim = { left: 900, right: 1020, top: 480, bottom: 600 }
+  const avoid = [runner, radar, aim]
+  const crossing = (time: number) => dock.place(board, floor, [face], avoid, time)!
+  expect(crossing(1)).toMatchObject({ drop: 0, clear: true })
+  expect(crossing(1.06).drop).toBe(0)
+  const low = crossing(1.1)
+  expect(low.bounds).toEqual({ ...board, top: 769, bottom: floor })
+  expect(low.clear).toBe(false)
+  expect(avoid.every((r) => !overlaps(low.bounds, r))).toBe(true)
+  const anchor = { id: 1, x: 1660, y: 474, range: 6 }
+  const tag = layoutPlates([anchor], 1920, 1080, [radar, low.bounds]).get(1)!
+  expect(tag.left).toBeLessThan(anchor.x)
+  expect(tag.right).toBeGreaterThan(anchor.x)
+  expect(overlaps(tag, board)).toBe(true)
+  expect(dock.place(board, floor, [], [], 1.29)).toEqual(low)
+  expect(dock.place(board, floor, [], [], 1.36)).toEqual({ bounds: board, drop: 0, clear: false })
+  expect(dock.active).toBe(false)
+})
+
+it('fades without relocation for short glances or a near miss at the panel edge', () => {
+  const dock = new StandingsDock()
+  const edge = { ...face, right: board.left - 4 }
+  for (const t of [1, 1.14, 1.28]) {
+    expect(dock.place(board, floor, [face], [], t)?.drop).toBe(0)
+    expect(dock.place(board, floor, [edge], [], t + 0.07)).toMatchObject({ drop: 0, clear: true })
+  }
+})
+
+it('yields the lower slot to a second opponent immediately and waits before moving back', () => {
+  const dock = new StandingsDock()
+  const place = (time: number, obstacles: Box[]) => dock.place(board, floor, [face], obstacles, time)!
+  place(0, [runner])
+  const low = place(0.1, [runner])
+  expect(low.drop).toBeGreaterThan(0)
+  // Keep the chosen slot through a few pixels of stride motion.
+  expect(place(0.15, [{ ...runner, bottom: low.bounds.top - 3 }])).toEqual(low)
+  const other = { left: 1700, right: 1920, top: 850, bottom: 1080 }
+  expect(place(0.2, [runner, other])).toEqual({ bounds: board, drop: 0, clear: true })
+  expect(place(0.45, [runner]).drop).toBe(0)
+  expect(place(0.54, [runner]).drop).toBe(0)
+  expect(place(0.64, [runner])).toEqual(low)
+})
+
+it('keeps the transparent fallback with too little clearance, tall archers or occupied HUD space', () => {
+  const dock = new StandingsDock()
+  for (const t of [0, 0.2, 0.4]) {
+    const tall = { ...runner, bottom: 840 }
+    expect(dock.place(board, floor, [face], [tall], t)).toMatchObject({ drop: 0, clear: true })
+    expect(dock.place(board, 670, [face], [], t)).toMatchObject({ drop: 0, clear: true })
+  }
+  const small = { left: 646, right: 792, top: 184, bottom: 352 }
+  const head = { left: 595, right: 709, top: 220, bottom: 294 }
+  const notice = { left: 390, right: 653, top: 320, bottom: 346 }
+  for (const t of [1, 1.2]) {
+    expect(dock.place(small, 472, [head], [notice], t)).toMatchObject({ drop: 0, clear: true })
+  }
+})
+
+it('recomputes the bottom margin on resize and resets when the map is expanded', () => {
+  const dock = new StandingsDock()
+  dock.place(board, floor, [face], [], 0)
+  expect(dock.place(board, floor, [face], [], 0.12)?.drop).toBeGreaterThan(0)
+  const compact = { left: 1156, right: 1348, top: 240.5, bottom: 456.75 }
+  const head = { left: 1110, right: 1197, top: 328, bottom: 436 }
+  const resized = dock.place(compact, 750, [head], [], 0.14)!
+  expect(resized.bounds.bottom).toBeLessThanOrEqual(750)
+  expect(resized.bounds.bottom).toBeGreaterThan(749)
+  expect(resized.bounds.left).toBe(compact.left)
+  expect(dock.place(undefined, 750, [head], [], 0.16)).toBeUndefined()
+  expect(dock.active).toBe(false)
+  expect(dock.place(compact, 750, [head], [], 0.2)?.drop).toBe(0)
+})
+
+it('keeps the short-range warning off the centre target, adjacent heads and the bow', () => {
+  const avoid = [
+    { left: 916, right: 986, top: 520, bottom: 665 },
+    { left: 1032, right: 1126, top: 522, bottom: 680 },
+    { left: 740, right: 913, top: 499, bottom: 830 },
+  ]
+  const size = { width: 86, height: 24 }
+  const first = rangeHint(1920, 1080, size, avoid)!
+  expect(first).toBeDefined()
+  expect(avoid.some((box) => overlaps(first, box))).toBe(false)
+  expect(rangeHint(1920, 1080, size, avoid.slice(1), first.index)?.index).toBe(first.index)
+  expect(rangeHint(1920, 1080, size, [], -1)?.index).toBe(0)
+})
+
+it('keeps the range warning inside short desktop views even in a crowd', () => {
+  const location = rangeHint(800, 450, { width: 88, height: 25 }, [
+    { left: 240, right: 525, top: 190, bottom: 430 },
+  ])!
+  expect(location.left).toBeGreaterThan(0)
+  expect(location.right).toBeLessThan(800)
+  expect(location.top).toBeGreaterThan(0)
+  expect(location.bottom).toBeLessThan(450)
+})
+
+it.each([
+  [1920, 1080],
+  [1240, 805],
+  [900, 540],
+])('separates a seven-archer skirmish at %i×%i', (w, h) => {
+  // Several heads overlap in projection while the centre pair straddle the reticle.
+  const anchors = [0.212, 0.232, 0.42, 0.48, 0.508, 0.63, 0.64].map((u, id) => ({
+    id,
+    x: u * w,
+    y: (0.52 + (id % 3) * 0.012) * h,
+    range: id + 3,
+  }))
+  const reserve = { left: 0.42 * w, right: 0.58 * w, top: 0.2 * h, bottom: 0.28 * h }
+  const plates = layoutPlates(anchors, w, h, [reserve])
+  expect(plates.size).toBe(7)
+  const blocked: Box[] = [
+    reserve,
+    { left: w / 2 - 30, right: w / 2 + 30, top: h / 2 - 30, bottom: h / 2 + 44 },
+  ]
+  for (const [id, box] of plates) {
+    expect(box.left).toBeGreaterThan(0)
+    expect(box.top).toBeGreaterThan(0)
+    expect(box.right).toBeLessThan(w)
+    expect(box.bottom).toBeLessThan(anchors[id].y)
+    expect(blocked.every((r) => !overlaps(box, r))).toBe(true)
+    blocked.push(box)
+  }
+})
+
+it('keeps labels on screen and culls a label with no room above the head', () => {
+  const points = [
+    { id: 1, x: 1, y: 140, range: 2 },
+    { id: 2, x: 1919, y: 682, range: 7 },
+    { id: 3, x: 430, y: 7, range: 1 },
+    { id: 4, x: -12, y: 70, range: 3 },
+  ]
+  const plates = layoutPlates(points, 1920, 1080)
+  expect(plates.size).toBe(2)
+  expect(plates.get(1)!.left).toBeGreaterThan(0)
+  expect(plates.get(2)!.right).toBeLessThan(1920)
+})
+
+it('prioritizes the closer target and scales down distant labels without using rank order', () => {
+  const stack = [2, 11, 21].map((range, id) => ({ id, x: 560, y: 680, range }))
+  const plates = layoutPlates(stack, 1920, 1080)
+  expect(plates.size).toBe(3)
+  expect(plates).toEqual(layoutPlates([...stack].reverse(), 1920, 1080))
+  expect(plates.get(0)!.font).toBeGreaterThan(plates.get(2)!.font)
+  expect(plates.get(0)!.bottom).toBeGreaterThan(plates.get(2)!.bottom)
+})
+
+it('keeps all seven labels off the local hood and shoulders in a crowded plaza', () => {
+  const player = createActor(0, '你', { x: 15, z: 15 }, 0)
+  const keepOut = playerSilhouette(player, (p) => ({ x: 733, y: 995 - p.y * 270 }), 3.16, 1080)
+  expect(keepOut.length).toBe(2)
+  const anchors = [
+    [467, 552],
+    [512, 561],
+    [583, 551],
+    [645, 555],
+    [755, 568],
+    [769, 581],
+    [1089, 532],
+  ].map(([x, y], i) => ({ id: i + 1, x, y, range: 4 + i }))
+  const plates = layoutPlates(anchors, 1920, 1080, keepOut)
+  expect(plates.size).toBe(7)
+  expect([...plates.values()].some((p) => p.stem > 0)).toBe(true)
+  for (const box of plates.values()) {
+    expect(keepOut.every((r) => !overlaps(box, r))).toBe(true)
+    expect(box.stem).toBeLessThanOrEqual(2.35 * box.font)
+    const radians = (box.tilt * Math.PI) / 180
+    for (let d = 1; d <= box.stem; d++) {
+      const x = box.left + box.pin - Math.sin(radians) * d
+      const y = box.bottom + Math.cos(radians) * d
+      for (const r of [...keepOut, ...plates.values()]) {
+        expect(x <= r.left || x >= r.right || y <= r.top || y >= r.bottom).toBe(true)
+      }
+    }
+  }
+})
+
+it('releases the hood reservation when in first person, off screen or spectating', () => {
+  const player = createActor(0, '你', { x: 20, z: 20 }, 0)
+  const project = () => ({ x: 515, y: 334 })
+  player.scale = 1.5
+  expect(playerSilhouette(player, project, 0.56, 900)).toEqual([])
+  expect(playerSilhouette(player, () => null, 4, 900)).toEqual([])
+  player.hp = 0
+  expect(playerSilhouette(player, project, 4, 900)).toEqual([])
+})
+
+// The controlled rear crossing from docs/near-sight.webp. The pursuer's
+// head anchor is off-screen but their shoulder fills the central view.
+it.each([
+  [1920, 1080, 18],
+  [1366, 768, 14.0544],
+  [1024, 576, 13],
+  [800, 480, 12],
+])('points the distant plate to the sight window only during a close rear crossing at %i×%i', (w, h, em) => {
+  vi.stubGlobal('innerWidth', w)
+  vi.stubGlobal('innerHeight', h)
+  const engine = new NullEngine({
+    renderWidth: w,
+    renderHeight: h,
+    textureSize: 128,
+    deterministicLockstep: false,
+    lockstepMaxSteps: 4,
+  })
+  try {
+    const game = new GameSimulation(3172742380)
+    game.actors.length = 3
+    const [player, rear, target] = game.actors
+    Object.assign(player, { x: 38.25, z: 74.25, yaw: 0, pitch: -0.085, charging: true, charge: MAX_CHARGE })
+    Object.assign(rear, statsFor(110), { x: 39.11, z: 71.85 })
+    Object.assign(target, { x: 39.11, z: 78.75 })
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    view.update(player, 0)
+    for (let i = 0; i < 75; i++) view.update(player, STEP)
+    view.present(player)
+    view.camera.getViewMatrix(true)
+    view.camera.getProjectionMatrix(true)
+    const shot = aim(game.maze, player, game.actors, player.charge, view.camera.position)
+    const panels = playerSilhouette(player, view.project, view.distance, h)
+    const head = view.project({ x: target.x, y: target.height + 0.13, z: target.z })!
+    const points = [{ ...head, id: target.id, range: distance(player, target) }]
+    const before = layoutPlates(points, w, h, panels).get(target.id)!
+    expect(before.left).toBeLessThan(w / 2)
+    expect(before.right).toBeGreaterThan(w / 2)
+    const focus = (previous?: number) =>
+      crossingTarget(game, points, shot, view.project, view.distance, h, previous)
+    const id = focus()
+    expect(id).toBe(target.id)
+    const sight = { id: id!, svgWidth: 4.2 * em, flashing: false }
+    const plate = layoutPlates(points, w, h, panels, sight).get(target.id)!
+    expect(plate.through).toBe(true)
+    expect(plate.left).toBeGreaterThan(before.right)
+    expect(plate.right).toBeLessThan(w)
+    const tilt = (plate.tilt * Math.PI) / 180
+    const x = plate.left + plate.pin - w / 2,
+      y = plate.bottom - h / 2
+    // The extended direction goes through the optical centre. The actual
+    // stroke stops outside the charge ring, including its arrowhead.
+    expect(Math.abs(x * Math.cos(tilt) + y * Math.sin(tilt))).toBeLessThan(2)
+    const radius = (stem: number) => {
+      const length = stem + 0.24 * plate.font
+      return Math.hypot(x - length * Math.sin(tilt), y + length * Math.cos(tilt))
+    }
+    const tip = radius(plate.stem)
+    const gap = tip - (sight.svgWidth * (24 + 2.5 / 2)) / 60
+    expect(gap).toBeGreaterThanOrEqual(7)
+    expect(gap).toBeLessThan(8.1)
+    if (w === 1920) expect(tip).toBeLessThan(40)
+    const pulse = layoutPlates(points, w, h, panels, { ...sight, flashing: true }).get(target.id)!
+    expect(pulse.left).toBe(plate.left)
+    expect(pulse.tilt).toBe(plate.tilt)
+    const hitRadius = (sight.svgWidth * 1.92 * (Math.hypot(13, 13) + 3.8 / 2)) / 60
+    expect(radius(pulse.stem) - hitRadius).toBeGreaterThanOrEqual(7)
+    expect(crossingTarget(game, [], shot, view.project, view.distance, h, id)).toBeUndefined()
+    expect(crossingTarget(game, points, shot, () => null, view.distance, h, id)).toBeUndefined()
+    expect(crossingTarget(game, points, shot, view.project, 0, h, id)).toBeUndefined()
+    expect(
+      crossingTarget(game, points, { ...shot, blocked: true }, view.project, view.distance, h),
+    ).toBeUndefined()
+    rear.x += 0.77 * rear.radius
+    expect(focus()).toBeUndefined()
+    expect(focus(id)).toBe(id)
+    rear.x += rear.radius
+    expect(focus(id)).toBeUndefined()
+    rear.x = target.x
+    rear.z = 76.35
+    expect(focus(id)).toBeUndefined()
+    expect(layoutPlates(points, w, h, panels).get(target.id)).toEqual(before)
+  } finally {
+    engine.dispose()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('keeps the sight leader off other archers and restores ordinary layout if both sides are busy', () => {
+  const points = [{ id: 1, x: 960, y: 467, range: 4.58 }]
+  const neighbour = { id: 2, x: 1133, y: 446, range: 5 }
+  const sight = { id: 1, svgWidth: 75.6, flashing: false }
+  const relocated = layoutPlates([...points, neighbour], 1920, 1080, [], sight)
+  expect(relocated.get(1)?.through).toBe(true)
+  expect(relocated.get(1)!.right).toBeLessThan(960)
+  expect(relocated.get(2)?.through).toBeUndefined()
+  const panels = [
+    { left: 765, right: 801, top: 430, bottom: 493 },
+    { left: 1040, right: 1070, top: 490, bottom: 535 },
+  ]
+  const normal = layoutPlates(points, 1920, 1080, panels)
+  expect(layoutPlates(points, 1920, 1080, panels, sight)).toEqual(normal)
+})

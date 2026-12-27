@@ -1,0 +1,849 @@
+import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder'
+import { CreateGround } from '@babylonjs/core/Meshes/Builders/groundBuilder'
+import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
+import { CreateTorus } from '@babylonjs/core/Meshes/Builders/torusBuilder'
+import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
+import { Quaternion } from '@babylonjs/core/Maths/math.vector'
+import type { Scene } from '@babylonjs/core/scene'
+import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
+import { CELL, SIZE, WALL_HEIGHT as H } from '../config/balance'
+import { center } from '../core/maze'
+import { forward, rng } from '../core/math'
+import type { Maze, Rng, Vec2, Vec3 } from '../core/types'
+import { Batch } from './Batch'
+import { lampGlass, lampMount } from './Air'
+import { buildLandmarks, type Landmark } from './Landmarks'
+import type { Lighting } from './Lighting'
+import { castleBearing, moonDirection } from './Sky'
+
+type XYZ = [number, number, number]
+const turn = Math.PI * 2
+const spin = Quaternion.RotationYawPitchRoll
+const white = 0xffffff
+const darkIron = 0x23262c,
+  burnished = 0xae7839,
+  timber = 0x60371f
+
+function geometry(scene: Scene, name: string, positions: number[], indices: number[], uvs: number[]) {
+  const mesh = new Mesh(name, scene)
+  const data = new VertexData()
+  const normals: number[] = []
+  VertexData.ComputeNormals(positions, indices, normals)
+  data.normals = normals
+  data.positions = positions
+  data.indices = indices
+  data.uvs = uvs
+  data.applyToMesh(mesh)
+  return mesh
+}
+
+// A solid dressed stone. Both broad faces and the two returns have broken
+// arrises, so turning a block end-on also changes the silhouette. The bevel
+// varies in depth around the footprint to suggest a chipped upper corner.
+function masonry(scene: Scene) {
+  // x, z, lower and upper shoulder heights, crown inset
+  const outline = [
+    [-0.5, -0.36, -0.32, 0.435, 0.04],
+    [-0.491, 0.394, -0.41, 0.38, 0.061],
+    [-0.403, 0.5, -0.42, 0.458, 0.024],
+    [0.36, 0.491, -0.382, 0.332, 0.082],
+    [0.497, 0.294, -0.446, 0.198, 0.121],
+    [0.5, -0.413, -0.356, 0.386, 0.042],
+    [0.422, -0.5, -0.335, 0.425, 0.067],
+    [-0.371, -0.49, -0.429, 0.418, 0.024],
+  ]
+  const positions: number[] = [],
+    indices: number[] = [],
+    uvs: number[] = []
+  const face = (...verts: XYZ[]) => {
+    const start = positions.length / 3
+    for (const [x, y, z] of verts) {
+      positions.push(x, y, z)
+      uvs.push(x + 0.5, z + 0.5)
+    }
+    for (let i = 2; i < verts.length; i++) indices.push(start, start + i - 1, start + i)
+  }
+  const rings = [
+    outline.map(([x, z, lo]): XYZ => [x * (0.73 - lo * 0.52), -0.5, z * (0.73 - lo * 0.52)]),
+    outline.map(([x, z, lo]): XYZ => [x, lo, z]),
+    outline.map(([x, z, , hi]): XYZ => [x, hi, z]),
+    outline.map(([x, z, , , wear]): XYZ => [x * (1 - wear * 2), 0.5, z * (1 - wear * 2)]),
+  ]
+  face(...rings[0])
+  for (let i = 0; i < outline.length; i++) {
+    const next = (i + 1) % outline.length
+    for (let j = 0; j < rings.length - 1; j++)
+      face(rings[j][i], rings[j + 1][i], rings[j + 1][next], rings[j][next])
+  }
+  face(...rings[3].reverse())
+  return geometry(scene, 'masonry', positions, indices, uvs)
+}
+
+// Build strips with their fronts facing local +Z, including continuous UVs.
+function drape(
+  scene: Scene,
+  name: string,
+  cols: number,
+  rows: number,
+  sample: (u: number, v: number) => XYZ,
+  detail?: (positions: number[], indices: number[], uvs: number[]) => void,
+) {
+  const positions: number[] = [],
+    indices: number[] = [],
+    uvs: number[] = []
+  for (let j = 0; j <= rows; j++) {
+    for (let i = 0; i <= cols; i++) {
+      const u = i / cols,
+        v = j / rows
+      const k = positions.length / 3
+      positions.push(...sample(u, v))
+      uvs.push(u, v)
+      if (i < cols && j < rows) indices.push(k, k + cols + 1, k + 1, k + 1, k + cols + 1, k + cols + 2)
+    }
+  }
+  detail?.(positions, indices, uvs)
+  return geometry(scene, name, positions, indices, uvs)
+}
+
+// The top edge grows back over the capstone. Lower tendrils hang closer to
+// the wall, while the broad band of foliage rolls outward over its lip.
+function vineSurface(u: number, v: number): XYZ {
+  const drape = 0.065 + 0.083 * Math.min(1, v * 1.86) - 0.203 * Math.max(0, 5 * v - 4)
+  const ripple = 0.018 * Math.cos(24 * u + 3.8 * v) + 0.008 * Math.sin(36 * u - 8.6 * v)
+  return [u - 0.5, v - 0.5, drape + ripple]
+}
+
+// A few leaves fold out individually. Trace the actual leaf around its
+// central vein in ivy.webp, sharing its atlas, shadow pass and draw call.
+function ivySprigs(positions: number[], indices: number[], uvs: number[]) {
+  const outline = [
+    [681, 184],
+    [605, 159],
+    [640, 134],
+    [684, 164],
+    [716, 129],
+    [775, 159],
+    [790, 202],
+    [751, 207],
+    [707, 301],
+    [653, 247],
+    [644, 208],
+    [606, 213],
+  ]
+  for (const [baseU, baseV, scale, tilt] of [
+    [0.098, 0.68, 0.86, -0.54],
+    [0.25, 0.62, 0.78, 0.37],
+    [0.48, 0.78, 1.01, -0.35],
+    [0.68, 0.72, 0.91, 0.16],
+    [0.862, 0.53, 0.76, -0.4],
+    [0.918, 0.35, 0.63, 0.63],
+  ]) {
+    const first = positions.length / 3
+    const root = vineSurface(baseU, baseV)[2]
+    for (let i = 0; i < outline.length; i++) {
+      const [x, y] = outline[i]
+      const dx = ((x - 684) / 1774) * scale
+      const dy = ((164 - y) / 1774) * scale
+      const u = baseU + dx * Math.cos(tilt) - dy * Math.sin(tilt)
+      const v = baseV + 2 * (dx * Math.sin(tilt) + dy * Math.cos(tilt))
+      const fold = i === 0 ? 0.043 : 0.008 - dy * 0.56 + dx * tilt
+      positions.push(u - 0.5, v - 0.5, Math.min(0.186, root + fold))
+      uvs.push(x / 1774, 1 - y / 887)
+      if (i) indices.push(first, first + i, first + (i === outline.length - 1 ? 1 : i + 1))
+    }
+  }
+}
+
+// Both linen and embroidery follow the folds of the same hanging standard.
+function linen(u: number, v: number): XYZ {
+  const hem = 0.19 * Math.abs(u * 2 - 1) + 0.026 * Math.sin(47 * u) + 0.012 * Math.sin(99 * u)
+  return [u - 0.5, v - 0.5 + (1 - v) * hem, 0.012 * Math.cos(u * 23 + v * 1.5) + 0.018 * Math.sin(11 * u)]
+}
+
+// Sample the triangulated cloth rather than the ideal continuous ripple.
+// A strip interpolated directly from the formula can disappear under a fold.
+function onStandard(u: number, v: number): XYZ {
+  const x = Math.min(31, Math.floor(u * 32)),
+    y = Math.min(6, Math.floor(v * 7))
+  const s = u * 32 - x,
+    t = v * 7 - y
+  const corners = [
+    linen(x / 32, y / 7),
+    linen((x + 1) / 32, y / 7),
+    linen(x / 32, (y + 1) / 7),
+    linen((x + 1) / 32, (y + 1) / 7),
+  ]
+  const weight = s + t <= 1 ? [1 - s - t, s, t, 0] : [0, 1 - t, 1 - s, s + t - 1]
+  const coord = (i: number) => corners.reduce((total, p, k) => total + p[i] * weight[k], 0)
+  return [coord(0), coord(1), coord(2)]
+}
+
+function embroidery(scene: Scene, plaza: number) {
+  const positions: number[] = [],
+    indices: number[] = [],
+    uvs: number[] = []
+  function thread(u: number, v: number, endU: number, endV: number, width: number) {
+    const dx = endU - u,
+      dy = (endV - v) * 2
+    const length = Math.hypot(dx, dy)
+    const n = Math.ceil(length * 64)
+    const front = positions.length / 3
+    for (let j = 0; j <= n; j++) {
+      for (const side of [-1, 1]) {
+        const x = u + (j * dx) / n - (width * side * dy) / length
+        const y = v + ((j * dy) / n + (width * side * dx) / length) / 2
+        const [a, b, z] = onStandard(x, y)
+        positions.push(a, b, z + 0.0048)
+        uvs.push(x, y)
+      }
+      const k = front + j * 2
+      if (j !== n) indices.push(k, k + 1, k + 2, k + 2, k + 1, k + 3)
+    }
+  }
+  for (const side of [0.04, 0.96]) thread(side, 0.05, side, 1, 0.009)
+  for (const edge of [0.05, 0.925]) thread(0.04, edge, 0.96, edge, 0.011)
+  function line(points: number[][], width: number) {
+    for (let i = 1; i < points.length; i++) {
+      const [x, y] = points[i - 1],
+        [a, b] = points[i]
+      thread(0.5 + x, 0.56 + y * 0.5, 0.5 + a, 0.56 + b * 0.5, width)
+    }
+  }
+  if (plaza === 1) {
+    // A double set of antlers, worked in gold thread on a green field.
+    for (const side of [-1, 1]) {
+      const path = (nodes: number[][]) => nodes.map(([u, v]) => [side * u, v])
+      line(
+        path([
+          [0, -0.36],
+          [0.096, -0.17],
+          [0.118, 0.022],
+          [0, -0.05],
+        ]),
+        0.014,
+      )
+      line(
+        path([
+          [0.11, -0.008],
+          [0.24, 0.034],
+          [0.31, 0.16],
+          [0.299, 0.31],
+        ]),
+        0.016,
+      )
+      line(
+        path([
+          [0.191, 0.031],
+          [0.153, 0.177],
+          [0.18, 0.308],
+        ]),
+        0.012,
+      )
+      line(
+        path([
+          [0.29, 0.111],
+          [0.207, 0.19],
+          [0.223, 0.257],
+        ]),
+        0.009,
+      )
+      line(
+        path([
+          [0.096, -0.17],
+          [0.046, -0.091],
+        ]),
+        0.009,
+      )
+    }
+  } else if (plaza === 2) {
+    // A crescent enclosing a four-pointed star.
+    for (const radius of [0.31, 0.19]) {
+      const moon: number[][] = []
+      for (let j = 0; j <= 18; j++) {
+        const u = (j * Math.PI) / 18
+        moon.push([0.03 - radius * Math.sin(u), 0.33 * Math.cos(u)])
+      }
+      line(moon, 0.014)
+    }
+    for (let k = 0; k < 4; k++) {
+      const u = (k * Math.PI) / 2
+      line(
+        [
+          [0.156 + 0.12 * Math.cos(u), 0.12 * Math.sin(u)],
+          [0.156, 0],
+        ],
+        0.016,
+      )
+    }
+  } else
+    for (let i = 0; i < 12; i++) {
+      const a = (i * turn) / 12
+      const x = Math.sin(a),
+        y = Math.cos(a)
+      const r = i % 3 ? 0.238 : 0.36
+      thread(0.5 + x * 0.12, 0.56 + y * 0.06, 0.5 + x * r, 0.56 + (y * r) / 2, 0.012)
+      const b = a + turn / 12
+      thread(0.5 + x * 0.11, 0.56 + y * 0.055, 0.5 + Math.sin(b) * 0.11, 0.56 + Math.cos(b) * 0.055, 0.014)
+    }
+  return geometry(scene, 'needlework', positions, indices, uvs)
+}
+
+function grass(scene: Scene, random: Rng) {
+  const vertices: number[] = [],
+    indices: number[] = [],
+    uvs: number[] = []
+  for (let i = 0; i < 8; i++) {
+    const a = i * 2.4
+    const h = 0.44 + random() * 0.56
+    const stem = (r: number, y: number, x: number) => {
+      vertices.push(r * Math.sin(a) + x * Math.cos(a), y * h, r * Math.cos(a) - x * Math.sin(a))
+      uvs.push(x < 0 ? 0 : 1, y)
+    }
+    const k = vertices.length / 3
+    stem(0.1, 0, -0.065)
+    stem(0.1, 0, 0.065)
+    stem(0.19, 0.67, -0.04)
+    stem(0.19, 0.67, 0.04)
+    stem(0.22 + 0.24 * random(), 1, 0.04)
+    indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3, k + 2, k + 4, k + 3)
+  }
+  return geometry(scene, 'wild grass', vertices, indices, uvs)
+}
+
+// An irregular hexagonal footprint and a tilted three-point crown. The
+// shared vertices round the light at the rim without extra subdivisions.
+function pebble(scene: Scene, name: string) {
+  const vertices = [
+    0.5, -0.42, 0, 0.29, -0.45, 0.37, -0.19, -0.5, 0.46, -0.48, -0.39, -0.06, -0.18, -0.42, -0.42, 0.24, -0.5,
+    -0.4, 0.29, 0.28, 0.15, -0.26, 0.45, 0.09, 0.04, 0.36, -0.24,
+  ]
+  const indices = [6, 7, 8],
+    uvs: number[] = []
+  for (let i = 0; i < vertices.length; i += 3) uvs.push(vertices[i] + 0.5, vertices[i + 2] + 0.5)
+  for (let j = 0; j < 3; j++) {
+    const i = 2 * j,
+      top = 6 + j,
+      next = 6 + ((j + 1) % 3)
+    indices.push(i, i + 1, top, i + 1, (i + 2) % 6, next, i + 1, next, top)
+  }
+  for (let j = 2; j < 6; j++) indices.push(j, j - 1, 0)
+  return geometry(scene, name, vertices, indices, uvs)
+}
+
+interface Face {
+  cell: number
+  wall: number
+  plaza: number
+  yaw: number
+  point: (u: number, height: number, depth: number) => Vec3
+}
+
+// Draw detail only on the sides that face traversable cells. In face space
+// +u points along the wall, +depth points out of the stone into the lane.
+function visibleFaces(maze: Maze) {
+  const faces: Face[] = []
+  for (const cell of maze.open) {
+    const p = center(cell)
+    for (const [x, z] of [
+      [0, 1],
+      [0, -1],
+      [1, 0],
+      [-1, 0],
+    ]) {
+      const wall = cell - x - z * SIZE
+      if (!maze.walls[wall]) continue
+      const plaza = maze.plazas.findIndex((i) => {
+        const dx = (i % SIZE) - (wall % SIZE),
+          dz = Math.floor(i / SIZE) - Math.floor(wall / SIZE)
+        return dx * x + dz * z === 2 && Math.abs(dx * z - dz * x) <= 1
+      })
+      faces.push({
+        cell,
+        wall,
+        plaza,
+        yaw: Math.atan2(x, z),
+        point: (u, y, depth) => ({
+          x: p.x + x * (depth - CELL / 2) + z * u,
+          y,
+          z: p.z + z * (depth - CELL / 2) - x * u,
+        }),
+      })
+    }
+  }
+  return faces
+}
+
+function beacons(faces: Face[], spawn: Vec2 & { yaw: number }, random: Rng) {
+  const selected = new Set<Face>()
+  const occupied = new Set<number>()
+  const place = (f: Face) => {
+    selected.add(f)
+    for (const delta of [0, 1, -1, SIZE, -SIZE]) occupied.add(f.cell + delta)
+  }
+  // Frame the opening lane with offset pools of light, then distribute
+  // beacons throughout the maze, leaving a gap between adjacent cells.
+  const look = forward(spawn.yaw)
+  for (const side of [1, -1]) {
+    let best: Face | undefined,
+      error = Infinity
+    for (const f of faces) {
+      if (occupied.has(f.cell)) continue
+      const { x, z } = f.point(0, 0, 0)
+      const ahead = (x - spawn.x) * look.x + (z - spawn.z) * look.z
+      const across = (x - spawn.x) * look.z - (z - spawn.z) * look.x
+      if (ahead < -0.1 || ahead > 16 || Math.abs(across - (side * CELL) / 2) > 0.1) continue
+      const score = Math.abs(ahead - (side > 0 ? CELL : CELL * 2))
+      if (score < error) {
+        best = f
+        error = score
+      }
+    }
+    if (best) place(best)
+  }
+  const budget = 76 + Math.floor(random() * 9)
+  const candidates = [...faces]
+  while (candidates.length && selected.size < budget) {
+    const i = Math.floor(random() * candidates.length)
+    const candidate = candidates[i]
+    candidates[i] = candidates[candidates.length - 1]
+    candidates.pop()
+    if (!occupied.has(candidate.cell)) place(candidate)
+  }
+  return selected
+}
+
+// Each side of a plaza already has a standard. Replace one of its broken
+// piers, preferring a centred view across the square and an open approach.
+// The opening moon and the distant castle have priority over both.
+export function landmarkSites(maze: Maze, spawn: Vec2 & { yaw: number }, faces = visibleFaces(maze)) {
+  const standards = new Map<string, Face>()
+  for (const f of faces) {
+    const key = f.plaza + '/' + f.yaw
+    if (f.plaza >= 0 && !standards.has(key)) standards.set(key, f)
+  }
+  const look = forward(spawn.yaw)
+  const moon = moonDirection(spawn.yaw)
+  const castle = forward(castleBearing(spawn.yaw))
+  const sites: Landmark[] = []
+  for (const [plaza, tile] of maze.plazas.entries()) {
+    const courtyard = center(tile)
+    let chosen: Face | undefined
+    let best = -Infinity
+    for (const f of standards.values()) {
+      if (f.plaza !== plaza || sites.some((s) => s.wall === f.wall)) continue
+      const { x, z } = center(f.wall)
+      const dx = x - spawn.x + 4 * look.x - 0.86 * look.z
+      const dz = z - spawn.z + 4 * look.z + 0.86 * look.x
+      const covers = (dir: Vec2) =>
+        dx * dir.x + dz * dir.z > 0 && Math.abs(dx * dir.z - dz * dir.x) < 2.35 + Math.hypot(dx, dz) * 0.1
+      const face = forward(f.yaw)
+      const normal = Math.round(face.x) + Math.round(face.z) * SIZE
+      const side = Math.round(face.z) - Math.round(face.x) * SIZE
+      const entry = tile + 2 * normal
+      const centred = x === courtyard.x || z === courtyard.z
+      const score =
+        (centred ? 3 : 0) -
+        maze.walls[entry - side] -
+        maze.walls[entry + side] -
+        (covers(moon) || covers(castle) ? 10 : 0)
+      if (score > best) {
+        chosen = f
+        best = score
+      }
+    }
+    if (chosen) sites.push({ plaza, wall: chosen.wall, yaw: chosen.yaw })
+  }
+  return sites
+}
+
+export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: number, light: Lighting): void {
+  const random = rng(seed ^ 0xd015)
+  const extent = CELL * SIZE
+  const ground = new Batch(CreateGround('courtyard', {}, scene), light.surface('paving'), 1)
+  ground.add({ x: extent / 2, y: 0, z: extent / 2 }, extent, 1, extent, white)
+  ground.flush()
+
+  const edge = light.surface('edge'),
+    leaf = light.surface('leaf')
+  const iron = light.surface('iron'),
+    brass = light.surface('brass')
+  const walls = new Batch(CreateBox('walls', {}, scene), light.surface('wall'), 256)
+  const stones = new Batch(masonry(scene), edge, 4096)
+  const gravel = new Batch(pebble(scene, 'gravel'), edge, 3072)
+  const green = new Batch(pebble(scene, 'moss'), leaf, 4096)
+  const tufts = new Batch(grass(scene, random), leaf, 2048)
+  const ivy = new Batch(drape(scene, 'ivy', 10, 5, vineSurface, ivySprigs), light.surface('ivy'), 512)
+  const cloth = light.surface('banner')
+  const flags = new Batch(drape(scene, 'flags', 32, 7, linen), cloth)
+  const stitching = maze.plazas.map((_, i) => new Batch(embroidery(scene, i), cloth, 4))
+  const oak = new Batch(CreateBox('lantern oak', {}, scene), light.surface('wood'), 256)
+  const cage = new Batch(CreateBox('lantern iron', {}, scene), iron, 2048)
+  const rivets = new Batch(
+    CreateCylinder('lantern brass', { height: 1, tessellation: 10 }, scene),
+    brass,
+    1024,
+  )
+  const roofs = new Batch(
+    CreateCylinder('lantern hood', { height: 1, diameterTop: 0.26, tessellation: 10 }, scene),
+    iron,
+    128,
+  )
+  const rings = new Batch(
+    CreateTorus('hangers', { diameter: 0.073, thickness: 0.012, tessellation: 9 }, scene),
+    brass,
+    128,
+  )
+  const bulbs = new Batch(
+    CreateCylinder('lamps', { height: 1, tessellation: 24 }, scene),
+    lampGlass(scene),
+    128,
+  )
+
+  // Every lantern stays within the shoulder camera's safety margin. The
+  // light probe sits just beyond its cage, so it can illuminate the wall.
+  function lantern({ point, yaw }: Face, u: number) {
+    const y = 2.34 + random() * 0.22
+    const q = spin(yaw, 0, 0)
+    const at = (dy: number, d = 0.119) => point(u, y + dy, d)
+    light.lamps.push(at(0, lampMount.emitterDepth))
+    oak.add(at(lampMount.rise, 0.017), lampMount.width, lampMount.height, 0.053, 0x472d22, q)
+    cage.add(at(0.371, 0.095), 0.041, 0.034, 0.19, darkIron, q)
+    cage.link(at(0.294, 0.031), at(0.371, 0.112), 0.026, darkIron)
+    rings.add(at(0.344), 1, 1, 1, burnished, spin(yaw, Math.PI / 2, 0))
+    roofs.add(at(0.24), 0.218, 0.122, 0.218, darkIron, q)
+    rivets.add(at(0.302), 0.056, 0.036, 0.056, burnished, q)
+    roofs.add(at(-0.224), 0.194, 0.082, 0.194, darkIron, spin(yaw, Math.PI, 0))
+    rivets.add(at(-0.271), 0.047, 0.039, 0.047, burnished, q)
+    bulbs.add(at(0), 0.151, 0.329, 0.151, white, q)
+    rivets.add(at(0.214), 0.179, 0.009, 0.179, burnished, q)
+    rivets.add(at(-0.216), 0.149, 0.009, 0.149, burnished, q)
+    for (const sign of [-1, 1]) {
+      // The studs on the oak backplate and the lips on the flared ends
+      // share the existing brass batch and never reach out past the cage.
+      for (const offset of [-0.053, 0.053]) {
+        rivets.add(
+          point(u + offset, y + lampMount.rise + sign * 0.391, 0.047),
+          0.023,
+          0.014,
+          0.023,
+          burnished,
+          spin(yaw, Math.PI / 2, 0),
+        )
+      }
+      rivets.add(at(sign * 0.194), 0.213, 0.011, 0.213, 0x996029, q)
+      rivets.add(at(sign * 0.173), 0.2, 0.029, 0.2, burnished, q)
+      cage.add(at(sign * 0.282, 0.05), 0.182, 0.048, 0.035, darkIron, q)
+      for (const offset of [-0.057, 0.057]) {
+        rivets.add(
+          point(u + offset, y + sign * 0.282, 0.07),
+          0.016,
+          0.012,
+          0.016,
+          burnished,
+          spin(yaw, Math.PI / 2, 0),
+        )
+      }
+    }
+    const spoke = (theta: number, dy: number) =>
+      point(u + 0.087 * Math.sin(theta), y + dy, 0.119 + 0.087 * Math.cos(theta))
+    for (let j = 0; j < 6; j++) {
+      const theta = (turn * j) / 6
+      cage.add(spoke(theta, 0), 0.012, 0.33, 0.012, darkIron, spin(yaw + theta, 0, 0))
+      // A shallow pointed arch spans each pair of adjacent bars.
+      const tip = spoke(theta + turn / 12, 0.153)
+      cage.link(spoke(theta, 0.099), tip, 0.007, darkIron)
+      cage.link(tip, spoke(theta + turn / 6, 0.099), 0.007, darkIron)
+    }
+  }
+
+  const standards = [0x83212f, 0x125d56, 0x4e295b]
+  const towers = new Set<number>()
+  const faces = visibleFaces(maze)
+  const landmarks = landmarkSites(maze, light.spawn, faces)
+  const moon = moonDirection(light.spawn.yaw)
+  const castle = forward(castleBearing(light.spawn.yaw))
+  // Keep the two skyline landmarks clear from the initial camera position.
+  const blocksView = (top: Vec3) => {
+    const x = top.x - light.spawn.x,
+      z = top.z - light.spawn.z
+    return (
+      (x * moon.x + z * moon.z > 0 && Math.abs(x * moon.z - z * moon.x) < 2.4) ||
+      (x * castle.x + z * castle.z > 0 && Math.abs(x * castle.z - z * castle.x - 0.85) < 2.2)
+    )
+  }
+  function monument({ wall, point, plaza, yaw }: Face) {
+    const q = spin(yaw, 0, 0)
+    const origin = point(0, 2.42, 0.078)
+    flags.add(origin, 0.89, 1.84, 1, standards[plaza], q)
+    stitching[plaza].add(origin, 0.89, 1.84, 1, 0xc9a36a, q)
+    oak.add(point(0, 3.35, 0.08), 1.11, 0.054, 0.06, timber, q)
+    for (const sign of [-1, 1]) {
+      cage.add(point(sign * 0.52, 3.35, 0.033), 0.071, 0.123, 0.096, darkIron, q)
+      rivets.add(point(sign * 0.52, 3.35, 0.08), 0.089, 0.045, 0.089, burnished, spin(yaw, 0, Math.PI / 2))
+    }
+
+    if (towers.has(wall)) return
+    towers.add(wall)
+    const replaced = landmarks.some((site) => site.wall === wall)
+    // Sit the broken pier entirely above the wall and away from the archer's lane.
+    let u = random() < 0.5 ? -1.34 : 1.34
+    if (blocksView(point(u, H, -0.79))) u = -u
+    if (blocksView(point(u, H, -0.79))) return
+    let y = H - 0.025
+    const layers = 3 + Math.floor(random() * 5)
+    for (let j = 0; j < layers; j++) {
+      const h = 0.32 + 0.14 * random()
+      const size = j === 0 || j === layers - 2 ? 1.03 : 0.8
+      // Consume the same wear samples so the other fixtures stay put.
+      const angle = spin(yaw + 0.065 * random(), 0, 0.03 * random())
+      if (!replaced) stones.add(point(u, y + h / 2, -0.79), size, h, size, white, angle)
+      y += h * 0.94
+    }
+    if (replaced) return
+    stones.add(point(u + 0.16, y + 0.03, -0.75), 0.49, 0.4, 0.72, 0xcad1ce, spin(yaw, 0.16, -0.22))
+    ivy.add(point(u - 0.06, y - 0.29, -0.445), 0.94, 0.71, 1, 0xadbc94, q)
+  }
+
+  maze.walls.forEach((wall, i) => {
+    if (!wall) return
+    // Continuous world-space masonry and weathering cross cell boundaries.
+    // Giving each box its own value would leave a straight vertical seam.
+    walls.add({ ...center(i), y: H / 2 }, CELL, H, CELL, 0xeaf4ff)
+  })
+
+  const lamps = beacons(faces, light.spawn, random)
+  const sites = new Set<string>()
+  const greens = [0x568148, 0x487246, 0x6f923d, 0x608146, 0x3f6045]
+  const ledgeMoss = [0x24392c, 0x32462d, 0x263725, 0x334634, 0x394a2b]
+  const ivyTints = [0x98af89, 0x97986f, 0x819976, 0xb1ad89]
+  const dressing = rng(seed ^ 0xbf57)
+  const greenTint = () => greens[Math.floor(random() * greens.length)]
+  // These beds align with the six broad courses of the masonry texture.
+  // The two adjoining runs share one corner, including its capstone.
+  const beds = [0.49, 1.11, 1.744, 2.475, 3.205, H - 0.205]
+  const corner = 0.39
+  const patina = [0xc3cacc, 0xbac7cd, 0xced4cf, 0xabb7bd, 0xd6d4c9]
+  function quoin({ point, yaw }: Face, side: number, wear: Rng) {
+    const tilt = () => (wear() - 0.5) * 0.043
+    let lower = 0.152
+    for (let row = 0; row < beds.length; row++) {
+      const upper = beds[row] + (wear() - 0.5) * 0.037
+      // Alternate header and stretcher. Both exposed faces use the same
+      // solid, eliminating the double joint where two veneers would meet.
+      const short = 0.354 + wear() * 0.131,
+        long = 0.643 + wear() * 0.21
+      const width = row % 2 ? long : short,
+        depth = row % 2 ? short : long
+      const proud = 0.045 + wear() * 0.024
+      const p = point(side * (CELL / 2 - width / 2 + proud), (lower + upper) / 2, proud - depth / 2)
+      const q = spin(yaw + (wear() < 0.5 ? Math.PI : 0) + tilt(), tilt(), tilt())
+      stones.add(p, width, upper - lower - 0.009, depth, patina[Math.floor(wear() * patina.length)], q)
+      // Scatter small cushions along the mortar bed. Use the same two wear
+      // samples for spread and seed, keeping the next stone independent.
+      if (wear() < 0.4) {
+        const spread = width * (0.48 + wear() * 0.16)
+        const growth = rng(Math.floor(wear() * 0x100000000))
+        const count = 4 + Math.floor(growth() * 3)
+        for (let i = 0; i < count; i++) {
+          const t = (i + 0.22 + 0.56 * growth()) / count - 0.5
+          const u = side * (CELL / 2 - width * 0.46 + spread * t)
+          const size = (0.61 + 0.68 * growth()) * (1 - Math.abs(t) * 0.84)
+          const ledge = point(u, upper - 0.012 - growth() * 0.007, proud - 0.012 + 0.009 * growth())
+          green.add(
+            ledge,
+            (spread / count) * size,
+            0.029 * size,
+            0.055 * size,
+            ledgeMoss[Math.floor(growth() * ledgeMoss.length)],
+            q.multiply(spin((growth() - 0.5) * 0.54, 0.07 * growth(), 0.13 * (growth() - 0.5))),
+          )
+        }
+      }
+      lower = upper
+    }
+    const depth = corner + 0.083
+    const u = side * (CELL / 2 - corner + depth / 2)
+    const high = blocksView(point(u, H, 0)) ? 0.041 : 0.045 + wear() * 0.127
+    const top = H + high
+    stones.add(
+      point(u, (lower + top) / 2, -corner + depth / 2),
+      depth,
+      top - lower,
+      depth,
+      0xd7dedb,
+      spin(yaw + (Math.floor(wear() * 4) * Math.PI) / 2, tilt(), tilt()),
+    )
+  }
+  for (const face of faces) {
+    const { point, yaw, plaza } = face
+    const key = plaza + '/' + yaw
+    const banner = plaza >= 0 && !sites.has(key)
+    if (banner) {
+      sites.add(key)
+      monument(face)
+    }
+    if (lamps.has(face)) lantern(face, banner ? 1.18 : (random() - 0.5) * 1.6)
+
+    // The north/south run owns each corner. Leave room on the east/west
+    // runs for the very same coping stone, without overlapping flat tops.
+    const tangent = Math.round(Math.cos(yaw)) - SIZE * Math.round(Math.sin(yaw))
+    const exposed = (side: number) => maze.walls[face.wall + side * tangent] === 0
+    if (Math.abs(tangent) === 1) {
+      for (const side of [-1, 1]) {
+        if (exposed(side)) quoin(face, side, rng(seed ^ Math.imul(face.wall, 0x1705) ^ side))
+      }
+    }
+    // A dedicated wear stream keeps the placement of lanterns, standards
+    // and hanging ivy independent of the masonry detail.
+    const wear = rng(seed ^ Math.imul(face.wall, 0x51f9) ^ Math.imul(face.cell, 0x27d4eb2d))
+    const crack = 1 + Math.floor(wear() * 6)
+    const ridge = 1 + Math.floor(wear() * 5)
+    for (const high of [false, true]) {
+      const count = high ? 5 : 4
+      let left = -CELL / 2 + (high && exposed(-1) ? corner : 0)
+      for (let j = 1; j <= count; j++) {
+        const right =
+          j === count
+            ? CELL / 2 - (high && exposed(1) ? corner : 0)
+            : CELL * (j / count - 0.5) + (random() - 0.5) * 0.28
+        const width = right - left
+        const u = (left + right) / 2
+        left = right
+        const height = (high ? 0.226 : 0.174) + 0.055 * random()
+        const pitch = 0.025 * random(),
+          roll = (random() - 0.5) * 0.043
+        if (!high) {
+          stones.add(point(u, 0.08, 0), width - 0.008, height, 0.147, white, spin(yaw, pitch, roll))
+          continue
+        }
+        const clear = blocksView(point(u, H, 0))
+        const broken = j === crack
+        const rise = clear ? 0 : 0.092 * wear() + (j === ridge ? 0.043 : 0)
+        const h = broken ? 0.138 + wear() * 0.052 : height + rise
+        const top = H - 0.202 + h
+        const q = spin(yaw + (wear() < 0.5 ? Math.PI : 0), pitch, roll * (broken ? 4 : 1.85))
+        stones.add(
+          point(u, top - h / 2, -0.028),
+          width - 0.014,
+          h,
+          0.244 + 0.038 * wear(),
+          patina[Math.floor(wear() * patina.length)],
+          q,
+        )
+        if (broken) {
+          // A split slab seated in the top course leaves the original
+          // 3.8 m wall behind the notch. Chips nest against its broken end.
+          const sign = wear() < 0.5 ? 1 : -1
+          const sx = width * (0.26 + 0.23 * wear())
+          const x = u + sign * (width - sx) * 0.48
+          const size = clear ? 0.085 : 0.124 + wear() * 0.075
+          stones.add(
+            point(x, H + 0.5 * size - 0.049, -0.058),
+            sx,
+            size,
+            0.285,
+            0xd1d3c9,
+            spin(yaw, 0.043, -sign * 0.21),
+          )
+          for (let k = 0; k < 3; k++) {
+            const dx = u - sign * width * (0.06 + 0.16 * k)
+            const length = width * (0.12 + 0.095 * wear())
+            gravel.add(
+              point(dx, H + 0.009, -0.032),
+              length,
+              0.066 + 0.108 * wear(),
+              0.158,
+              0xd0d0c4,
+              spin(yaw + 0.6 * wear(), 0.09, 0.24 * wear()),
+            )
+          }
+        } else if (!clear && j === ridge && wear() < 0.6) {
+          // Short remnants of a second course sit on the wall, not in the
+          // lane. Their exposed ends break the long horizontal shadow.
+          const cap = 0.11 + 0.15 * wear()
+          const span = width * (0.48 + 0.39 * wear())
+          stones.add(
+            point(u, top + cap / 2 - 0.046, -0.176),
+            span,
+            cap,
+            0.372,
+            0xc8ceca,
+            spin(yaw + 0.086 * wear(), 0.058, roll * 6),
+          )
+        }
+        if (random() < 0.66) {
+          green.add(
+            point(u, Math.max(H, top) + 0.006, 0.016),
+            width * 0.72,
+            0.082 * random() + 0.038,
+            0.17,
+            greenTint(),
+            q,
+          )
+        }
+      }
+    }
+    const curtains = random() < 0.22 ? 0 : random() < 0.53 ? 1 : 2
+    for (let k = 0; k < curtains; k++) {
+      const width = 0.89 + random() * 1.42
+      const h = width * (0.37 + random() * 0.19)
+      const u = (k ? 1 : -1) * (0.5 + (random() * (CELL - width - 1)) / 2)
+      if (banner && Math.abs(u) - width / 2 < 0.38) continue
+      ivy.add(
+        point(u, H + 0.078 - h / 2, random() * 0.019),
+        dressing() < 0.5 ? width : -width,
+        h,
+        1,
+        ivyTints[Math.floor(dressing() * ivyTints.length)],
+        spin(yaw, 0, (random() - 0.5) * 0.068),
+      )
+    }
+    for (let j = 0; j < 4; j++) {
+      const u = (random() - 0.5) * 4.05
+      if (random() < 0.72) {
+        tufts.add(
+          point(u, 0, 0.139),
+          0.18,
+          0.13 + 0.24 * random(),
+          0.18,
+          greenTint(),
+          spin(yaw + random() * turn, 0, 0),
+        )
+        green.add(point(u, 0.011, 0.102), 0.14 + 0.25 * random(), 0.05, 0.15, greenTint(), spin(yaw, 0.07, 0))
+      }
+      for (let k = 0; k < 2; k++) {
+        const size = 0.034 + random() * 0.108
+        gravel.add(
+          point(u + 0.18 * random(), 0.07 * size, 0.156),
+          size,
+          0.46 * size,
+          0.68 * size,
+          0xc4ccc6,
+          spin(yaw + random(), random() * 0.46, 0.16),
+        )
+      }
+    }
+  }
+  buildLandmarks(landmarks, { stones, oak, cage, rivets, roofs, rings, ivy })
+  for (const batch of [
+    walls,
+    stones,
+    oak,
+    cage,
+    flags,
+    ...stitching,
+    rivets,
+    roofs,
+    rings,
+    bulbs,
+    gravel,
+    green,
+    tufts,
+    ivy,
+  ]) {
+    batch.flush()
+    light.cast(batch.mesh)
+  }
+  for (const batch of [walls, stones, oak, cage, flags, bulbs]) glow.addIncludedOnlyMesh(batch.mesh)
+}

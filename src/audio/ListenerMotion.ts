@@ -1,0 +1,85 @@
+import { STEP, VISION } from '../config/balance'
+import { hasLineOfSight } from '../core/collision'
+import type { Actor, Maze, Vec2 } from '../core/types'
+
+export interface WallPan {
+  param: AudioParam
+  x: number
+  z: number
+}
+
+const shortest = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
+
+/** A contact stays where it happened, even when the archer runs away.
+ * Only the listener moves. Never consult an opponent's live coordinates. */
+export class ListenerMotion {
+  readonly walls: WallPan[] = []
+  private lastX: number
+  private lastZ: number
+  private yaw: number
+  private scheduled: number
+
+  constructor(
+    private readonly origin: Vec2,
+    ear: Actor,
+    private readonly panner: PannerNode,
+    private readonly onset: number,
+  ) {
+    this.yaw = ear.yaw
+    this.lastX = ear.x
+    this.lastZ = ear.z
+    this.scheduled = onset
+  }
+
+  update(maze: Maze, ear: Actor, now: number) {
+    if (ear.x === this.lastX && ear.z === this.lastZ && ear.yaw === this.yaw) return true
+    const dx = this.origin.x - ear.x,
+      dz = this.origin.z - ear.z
+    const radius = Math.hypot(dx, dz)
+    if (radius >= VISION || !hasLineOfSight(maze, ear, this.origin)) return false
+
+    // Multiple simulation ticks can share an audio quantum. Don't queue
+    // progressively older poses when a frame is catching up.
+    const start = Math.max(this.scheduled, now)
+    const end = now <= this.onset ? this.onset : Math.min(start + 0.012, now + STEP)
+    if (end < start || (end === start && now > this.onset)) return true
+    const u = this.origin.x - this.lastX,
+      v = this.origin.z - this.lastZ
+    const previous = Math.hypot(u, v)
+    const angle = Math.atan2(u, v) - this.yaw
+    const delta = shortest(Math.atan2(dx, dz) - ear.yaw - angle)
+    const turn = shortest(ear.yaw - this.yaw)
+    // Chord interpolation straight across a half-turn crosses the listener.
+    // Subdivide the shorter arc, keeping each chord within 30 degrees.
+    const n =
+      end === this.onset
+        ? 1
+        : Math.max(1, Math.ceil(Math.max(Math.abs(delta), Math.abs(turn)) / (Math.PI / 6)))
+    for (let i = start > this.scheduled ? 0 : 1; i <= n; i++) {
+      const t = i / n,
+        at = start + t * (end - start)
+      const azimuth = angle + delta * t
+      const distance = previous + (radius - previous) * t
+      const x = Math.sin(azimuth) * distance,
+        z = -Math.cos(azimuth) * distance
+      if (i === 0 || end === this.onset) {
+        this.panner.positionX.setValueAtTime(x, at)
+        this.panner.positionZ.setValueAtTime(z, at)
+      } else {
+        this.panner.positionX.linearRampToValueAtTime(x, at)
+        this.panner.positionZ.linearRampToValueAtTime(z, at)
+      }
+      for (const wall of this.walls) {
+        const yaw = this.yaw + turn * t
+        const pan = Math.cos(yaw) * wall.x - Math.sin(yaw) * wall.z
+        if (i === 0 || end === this.onset) wall.param.setValueAtTime(pan, at)
+        else wall.param.linearRampToValueAtTime(pan, at)
+      }
+    }
+    this.scheduled = end
+    this.lastX = ear.x
+    this.lastZ = ear.z
+    this.yaw = ear.yaw
+    return true
+  }
+}

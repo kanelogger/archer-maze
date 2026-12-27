@@ -1,0 +1,611 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { bowBodies, resonate } from '../audio/BowBody'
+import { resonate as experimentalAttack } from '../../scripts/qa/alternate-bows'
+import { SoundEngine, acoustics, cues, layerContact, reflections, synthesize } from '../audio/SoundEngine'
+import { CELL, SIZE, STEP, VISION } from '../config/balance'
+import { createActor } from '../core/combat'
+import { GameSimulation } from '../core/GameSimulation'
+import { cell, center } from '../core/maze'
+import type { GameEvent, Maze } from '../core/types'
+
+function peak(samples: Float32Array) {
+  return samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0)
+}
+
+it.each([32000, 44100, 48000])('splices one contact and fades both cut points at %i Hz', (rate) => {
+  const track = new Float32Array(rate * 2).fill(-0.6)
+  track.fill(0.7, rate)
+  const bed = new Float32Array(rate / 4)
+  const mixed = layerContact(track, bed, rate, 1, 0.258, 0.84)
+  expect(mixed[0]).toBe(0)
+  expect(mixed.at(-1)).toBe(0)
+  expect(mixed.some((x) => x < 0)).toBe(false)
+  expect(peak(mixed)).toBeGreaterThan(0.45)
+  expect(peak(bed)).toBe(0)
+})
+
+it.each([22050, 44100, 48000, 96000])(
+  'synthesizes finite, audible, click-free envelopes at %i Hz',
+  (rate) => {
+    for (const cue of cues) {
+      const pcm = synthesize(cue, rate)
+      const max = peak(pcm)
+      expect(max, cue).toBeGreaterThan(0.005)
+      expect(max, cue).toBeLessThan(1)
+      expect(pcm[0]).toBe(0)
+      expect(pcm.at(-1)).toBe(0)
+    }
+  },
+)
+
+// Use energy fractions so that gain alone cannot make the two contacts distinct.
+// Two 800 Hz low-pass stages measure the body resonance. The late fraction
+// excludes the first 32 ms of the hit and includes the shaft sliding away.
+function contactProfile(samples: Float32Array, rate: number, speed: number) {
+  const scale = rate * speed
+  const alpha = 1 - Math.exp((-2 * Math.PI * 800) / scale)
+  let first = 0,
+    second = 0,
+    low = 0,
+    late = 0,
+    energy = 0
+  for (let i = 0; i < samples.length; i++) {
+    const sample = samples[i]
+    first += alpha * (sample - first)
+    second += alpha * (first - second)
+    low += second ** 2
+    energy += sample ** 2
+    if (i >= 0.032 * scale) late += sample ** 2
+  }
+  return { body: low / energy, tail: late / energy, energy: energy / scale }
+}
+
+it.each([22050, 32000, 44100, 48000, 96000])(
+  'separates a glancing shield hit from a crystal pickup at %i Hz',
+  (rate) => {
+    // Worst-case rate separation: fastest block, slowest crystal. At normal
+    // speed and 48 kHz the previous block held 3.7% body and 12.2% tail.
+    const block = contactProfile(synthesize('deflect', rate), rate, 1.05)
+    const glass = contactProfile(synthesize('splinter', rate), rate, 0.95)
+    const plate = contactProfile(synthesize('shield', rate), rate, 1)
+    expect(block.body).toBeGreaterThan(10 * glass.body)
+    expect(block.tail).toBeGreaterThan(3 * glass.tail)
+    expect(block.body).toBeGreaterThan(0.6 * plate.body)
+    expect(block.energy).toBeLessThan(0.4 * plate.energy)
+  },
+)
+
+it.each([22050, 32000, 44100, 48000, 96000])(
+  'gives matched-pitch bows different resonances within the original headroom at %i Hz',
+  (rate) => {
+    const shared = synthesize('shot', rate)
+    const original = contactProfile(shared, rate, 1)
+    const maximum = peak(shared)
+    const variants = bowBodies.map((body) => {
+      const signal = new Float32Array(shared.length)
+      resonate(shared, rate, body, signal)
+      expect(signal[0]).toBe(0)
+      expect(Math.abs(signal.at(-1)!)).toBe(0)
+      expect(peak(signal)).toBeLessThanOrEqual(maximum + 1e-6)
+      const level = contactProfile(signal, rate, 1).energy
+      expect(level).toBeGreaterThan(0.5 * original.energy)
+      expect(level).toBeLessThanOrEqual(original.energy * 1.00001)
+      return signal
+    })
+    // The previous rate multiplier repeated every four archers. These pairs
+    // should still differ at the opposing ends of the random release jitter.
+    for (const i of [0, 1, 2]) {
+      const heavier = contactProfile(variants[i], rate, 1.05)
+      const lighter = contactProfile(variants[i + 4], rate, 0.95)
+      expect(heavier.body).toBeGreaterThan(1.3 * lighter.body)
+    }
+  },
+)
+
+it.each([22050, 32000, 44100, 48000, 96000])(
+  'audio study: the alternate mix keeps its attack consistent while the limbs ring differently at %i Hz',
+  (rate) => {
+    const shared = synthesize('shot', rate)
+    const contact = Math.round(0.008 * rate)
+    const tail = Math.round(0.02 * rate)
+    const energy = (pcm: Float32Array) => pcm.reduce((sum, x) => sum + x * x, 0)
+    const original = energy(shared.subarray(0, contact))
+    const powers: number[] = []
+    const bodies = bowBodies.map((profile) => {
+      const signal = new Float32Array(shared.length)
+      experimentalAttack(shared, rate, profile, signal)
+      const attack = signal.subarray(0, contact)
+      const power = energy(attack)
+      const similarity = attack.reduce((dot, v, i) => dot + v * shared[i], 0) / Math.sqrt(power * original)
+      expect(similarity).toBeGreaterThan(0.98)
+      expect(power).toBeGreaterThan(0.5 * original)
+      powers.push(power)
+      return contactProfile(signal.subarray(tail), rate, 1).body
+    })
+    // Avoid trading away material identity for a louder initial impact.
+    expect(10 * Math.log10(Math.max(...powers) / Math.min(...powers))).toBeLessThan(3)
+    for (const i of [0, 1, 2]) expect(bodies[i]).toBeGreaterThan(2 * bodies[i + 4])
+  },
+)
+
+it('keeps early returns centred and decorrelates only the decaying tail', () => {
+  const left = new Float32Array(24000),
+    right = new Float32Array(left.length)
+  reflections(left, 48000, 0)
+  reflections(right, 48000, 1)
+  expect(peak(left.subarray(0, 600))).toBe(0)
+  expect(left[624]).toBeCloseTo(0.36)
+  expect(right[624]).toBeCloseTo(0.36)
+  expect(left.subarray(0, 2016)).toEqual(right.subarray(0, 2016))
+  expect(left.subarray(6200, 6400)).not.toEqual(right.subarray(6200, 6400))
+  expect(peak(right.subarray(21000))).toBeLessThan(0.001)
+})
+
+it('avoids a lateral colour cast on narrow-band sounds at the centre', () => {
+  // Convolve the same mono source into both ears at the strongest room
+  // return. This catches comb filtering even if both IRs have equal RMS.
+  const rate = 16000
+  const kernels = [0, 1].map((channel) => {
+    const kernel = new Float32Array(Math.ceil(0.49 * rate))
+    reflections(kernel, rate, channel)
+    return kernel
+  })
+  for (const cue of ['shield', 'xp', 'fracture'] as const) {
+    const dry = synthesize(cue, rate)
+    const [left, right] = kernels.map((ir) => {
+      const wet = new Float32Array(dry.length + ir.length)
+      wet.set(dry)
+      for (let i = 0; i < ir.length; i++) {
+        const gain = 0.49 * ir[i]
+        if (gain) for (let j = 0; j < dry.length; j++) wet[i + j] += dry[j] * gain
+      }
+      return wet.reduce((n, v) => n + v * v, 0)
+    })
+    expect(Math.abs(10 * Math.log10(right / left)), cue).toBeLessThan(0.5)
+  }
+})
+
+it('keeps left and right consistent with yaw, muffles solid walls and drops distant sources', () => {
+  const maze: Maze = { walls: new Uint8Array(SIZE * SIZE), open: [], plazas: [] }
+  const player = createActor(0, 'listener', center(4 * SIZE + 4), 0)
+  const at = { x: player.x + CELL * 2, z: player.z, y: player.height * 0.84 }
+  const right = acoustics(maze, player, at)!
+  expect(right.x).toBeGreaterThan(0)
+  expect(right.delay).toBeCloseTo((CELL * 2) / 343)
+  player.yaw = Math.PI
+  expect(acoustics(maze, player, at)!.x).toBeLessThan(0)
+  player.yaw = Math.PI / 2
+  expect(acoustics(maze, player, at)!.z).toBeLessThan(0)
+  maze.walls[cell(player) + 1] = 1
+  const hidden = acoustics(maze, player, at)!
+  expect(hidden.blocked).toBe(true)
+  expect(hidden.presence).toBe(0)
+  expect(hidden.x).toBe(0)
+  player.yaw = 0
+  expect(acoustics(maze, player, at)!.x).toBe(0)
+  expect(hidden.cutoff).toBeLessThan(right.cutoff / 10)
+  expect(hidden.gain).toBeLessThan(right.gain / 4)
+  expect(right.presence).toBeGreaterThan(0)
+  expect(right.presence).toBeLessThan(1)
+  expect(acoustics(maze, player, { ...at, x: player.x + 2 })!.presence).toBe(1)
+  expect(acoustics(maze, player, { ...at, x: player.x - 16 })!.presence).toBe(0)
+  expect(acoustics(maze, player, { ...at, x: player.x + VISION + 0.01 })).toBeUndefined()
+})
+
+// Minimal scheduling harness. Actual samples and impulse responses are tested above.
+// The mock deliberately leaves all sources alive, including one-shots, until stop().
+class FakeNode extends EventTarget {
+  type = ''
+  panningModel = ''
+  buffer?: unknown
+  gain = { value: 1, setTargetAtTime: vi.fn(), setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() }
+  threshold = this.gain
+  ratio = this.gain
+  attack = this.gain
+  release = this.gain
+  frequency = this.gain
+  playbackRate = this.gain
+  positionX = this.gain
+  positionY = this.gain
+  positionZ = this.gain
+  connect<T>(target: T) {
+    return target
+  }
+  disconnect() {}
+  getFloatTimeDomainData() {}
+  start = vi.fn()
+  stop = vi.fn()
+}
+
+class FakeContext {
+  currentTime = 0
+  sampleRate = 22050
+  destination = new FakeNode()
+  sources: FakeNode[] = []
+  nodes: FakeNode[] = []
+  createBuffer(channels: number, length: number) {
+    const samples = Array.from({ length: channels }, () => new Float32Array(length))
+    return { getChannelData: (c: number) => samples[c] }
+  }
+  createBufferSource() {
+    const node = new FakeNode()
+    this.sources.push(node)
+    return node
+  }
+  createGain = () => {
+    const node = new FakeNode()
+    this.nodes.push(node)
+    return node
+  }
+  createDynamicsCompressor = this.createGain
+  createWaveShaper = this.createGain
+  createConvolver = this.createGain
+  createAnalyser = this.createGain
+  createBiquadFilter = this.createGain
+  createPanner = this.createGain
+  resume = vi.fn(async () => {})
+  close = vi.fn(async () => {})
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+function bowScene(context = new FakeContext()) {
+  vi.stubGlobal('AudioContext', function () {
+    return context
+  })
+  const engine = new SoundEngine()
+  const game = new GameSimulation(18)
+  const listener = game.actors[0]
+  Object.assign(listener, center(7 * SIZE + 7), { yaw: 0 })
+  game.maze.walls.fill(0)
+  engine.unlock()
+  engine.start(game)
+  const fire = (actor: number, dx: number, dz = 0) => {
+    const start = context.nodes.length
+    engine.play({ type: 'shot', actor, x: listener.x + dx, z: listener.z + dz }, listener)
+    const nodes = context.nodes.slice(start)
+    const panner = nodes.find((n) => n.panningModel)
+    return { level: nodes[0]?.gain, panner }
+  }
+  return { context, game, listener, engine, fire }
+}
+
+it.each([false, true])('keeps bow identity across sides but hides it in wall spill (foley %s)', async (wet) => {
+  const context = new FakeContext()
+  if (wet) {
+    // Simulate a decoded recording without depending on disk or network.
+    const file = context.createBuffer(1, context.sampleRate / 2)
+    const string = file.getChannelData(0)
+    string[1490] = 0.48
+    string[1491] = -0.25
+    Object.assign(context, { decodeAudioData: async () => file })
+    vi.stubGlobal('fetch', async (path: string) => ({
+      ok: path.endsWith('/string.wav'),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }))
+  }
+  const { engine, game, listener, fire } = bowScene(context)
+  if (wet) await vi.waitFor(() => expect(engine.stats().foley).toBe(1))
+  const release = (actor: number, x: number) => {
+    const before = context.sources.length
+    context.currentTime += 0.25
+    fire(actor, x)
+    expect(context.sources.length).toBe(before + 1)
+    return context.sources[before].buffer as AudioBuffer
+  }
+  const base = release(0, 0)
+  const pcm = base.getChannelData(0)
+  const energy = contactProfile(pcm, context.sampleRate, 1).energy
+  const close = game.actors.slice(1).map(({ id }) => release(id, -3))
+  expect(new Set(close).size).toBe(7)
+  for (const [i, buffer] of close.entries()) {
+    const signal = buffer.getChannelData(0)
+    expect(signal.length).toBe(pcm.length)
+    if (wet) expect(signal[1490]).toBeGreaterThan(0.3)
+    expect(peak(signal)).toBeLessThanOrEqual(peak(pcm) + 1e-6)
+    expect(contactProfile(signal, context.sampleRate, 1).energy).toBeLessThanOrEqual(energy * 1.00001)
+    engine.start(game)
+    expect(release(i + 1, 3)).toBe(buffer)
+    expect(release(i + 1, 12)).toBe(base)
+    game.maze.walls[cell(listener) + 1] = 1
+    expect(release(i + 1, 3)).toBe(base)
+    game.maze.walls[cell(listener) + 1] = 0
+  }
+  engine.dispose()
+})
+
+it.each([-1, 1])('preserves simultaneous opposing bow attacks, starting on side %i', (side) => {
+  const { engine, fire, game, context } = bowScene()
+  const first = fire(1, side * 3)
+  const solo = first.level.value
+  expect(fire(1, -side * 3).panner).toBeUndefined() // Duplicate event from the same archer.
+  expect(fire(2, side * 3, 1).panner).toBeUndefined() // Same direction.
+  const second = fire(3, -side * 3)
+  for (const [index, shot] of [first, second].entries()) {
+    expect(shot.panner?.panningModel).toBe('HRTF')
+    expect(shot.panner?.positionX.setValueAtTime.mock.calls[0][0]).toBe(side * (index ? -3 : 3))
+    expect(shot.level.value).toBeCloseTo(solo * Math.SQRT1_2)
+  }
+  expect(first.level.value ** 2 + second.level.value ** 2).toBeCloseTo(solo ** 2)
+  expect(fire(4, 0, 3).panner).toBeUndefined()
+  expect(engine.stats().voices).toBe(3) // Wind and two bows.
+  context.currentTime += 0.1
+  expect(fire(4, 0, 3).level.value).toBeCloseTo(solo)
+  engine.stop()
+  engine.start(game)
+  expect(fire(4, 0, 3).level.value).toBeCloseTo(solo)
+  engine.dispose()
+})
+
+it('keeps attenuation and smooths an ongoing attack when a second bearing arrives', () => {
+  const { engine, game, listener, context, fire } = bowScene()
+  game.maze.walls[cell(listener) + 1] = 1
+  const spill = fire(1, 5)
+  expect(spill.panner?.panningModel).toBe('equalpower')
+  expect(spill.panner?.positionX.setValueAtTime.mock.calls[0][0]).toBe(0)
+  const first = fire(2, -2)
+  const solo = first.level.value
+  context.currentTime += 0.05
+  const second = fire(3, 0, 5)
+  expect(second.panner?.panningModel).toBe('HRTF')
+  const [target, time, smoothing] = first.level.setTargetAtTime.mock.calls[0]
+  expect(target).toBeCloseTo(solo * Math.SQRT1_2)
+  expect(time).toBe(context.currentTime)
+  expect(smoothing).toBeGreaterThan(0)
+  expect(second.level.value).toBeLessThan(target)
+  expect(second.level.value).toBeGreaterThan(spill.level.value)
+  context.currentTime += 0.1
+  const fartherSolo = fire(3, 0, 5)
+  expect(second.level.value / target).toBeCloseTo(fartherSolo.level.value / solo)
+  engine.dispose()
+})
+
+it('only direct releases earn transient priority and both ducked buses recover', () => {
+  const context = new FakeContext()
+  vi.stubGlobal('AudioContext', function () {
+    return context
+  })
+  const engine = new SoundEngine()
+  const game = new GameSimulation(93)
+  const listener = game.actors[0]
+  Object.assign(listener, center(9 * SIZE + 9))
+  game.maze.walls.fill(0)
+  game.maze.walls[cell(listener) + 1] = 1
+  engine.unlock()
+  engine.start(game)
+  const fire = (actor: number, distance: number) =>
+    engine.play({ type: 'shot', actor, x: listener.x + distance, z: listener.z }, listener)
+  const shelves = () => context.nodes.filter((n) => n.type === 'highshelf')
+  const envelopes = () =>
+    context.nodes.map((n) => n.gain.setTargetAtTime.mock.calls).filter((v) => v.length > 1)
+  fire(1, 5)
+  fire(2, -16)
+  expect(shelves()).toHaveLength(0)
+  expect(envelopes()).toHaveLength(0)
+  fire(3, -3)
+  expect(shelves()).toHaveLength(1)
+  // The pre-existing distance duck and the two short focus envelopes all
+  // return to unity, while preserving nonzero ambient sound throughout.
+  expect(envelopes()).toHaveLength(3)
+  for (const [attack, release] of envelopes()) {
+    expect(attack[0]).toBeGreaterThan(0)
+    expect(attack[0]).toBeLessThan(1)
+    expect(release[0]).toBe(1)
+    expect(release[1] - attack[1]).toBeLessThan(0.15)
+  }
+  engine.dispose()
+})
+
+it('changes contact envelopes independently per emitter and keeps a shield break audible in a burst', () => {
+  const context = new FakeContext()
+  vi.stubGlobal('AudioContext', function () {
+    return context
+  })
+  const engine = new SoundEngine()
+  const game = new GameSimulation(41)
+  const player = game.actors[0]
+  engine.unlock()
+  engine.start(game)
+  function play(type: GameEvent['type'], changes: Partial<GameEvent> = {}, gap = 0.15) {
+    context.currentTime += gap
+    const count = context.sources.length
+    engine.play({ type, actor: 0, x: player.x, z: player.z, ...changes }, player)
+    expect(context.sources.length).toBe(count + 1)
+    return context.sources.at(-1)!.buffer
+  }
+  const first = play('xp', { value: 1 })
+  expect(play('xp', { actor: 1, value: 1 })).toBe(first)
+  const second = play('xp', { value: 1 })
+  const third = play('xp', { value: 1 })
+  const stack = play('xp', { value: 10 })
+  expect(new Set([first, second, third, stack]).size).toBe(4)
+  expect(play('xp', { value: 1 }, 1.5)).toBe(first)
+  const raised = play('power', { power: 'armor' })
+  const shield = play('hurt', { value: 1, armorLost: 1 })
+  const chip = play('hurt', { value: 1, armorLost: 1 })
+  const broken = play('hurt', { value: 2, armorLost: 1, armorBroken: true }, 0)
+  expect(new Set([raised, shield, chip, broken]).size).toBe(4)
+  engine.stop()
+  engine.start(game)
+  const stone = play('impact', { y: 1.3 })
+  expect(play('impact', { y: 1.3 })).not.toBe(stone)
+  expect(play('impact', { y: 0.1 })).not.toBe(stone)
+  expect(play('impact', { y: 0 })).not.toBe(stone)
+  engine.dispose()
+})
+
+it('keeps footfalls on simulation time, rate-limits bursts, and retires wind and tails on every stop', () => {
+  const context = new FakeContext()
+  vi.stubGlobal('AudioContext', function () {
+    return context
+  })
+  const engine = new SoundEngine()
+  const game = new GameSimulation(100)
+  const player = game.actors[0]
+  engine.unlock()
+  engine.start(game)
+  expect(engine.stats()).toMatchObject({ voices: 1, active: true })
+  engine.draw(true)
+  engine.draw(true)
+  expect(engine.stats().voices).toBe(2)
+  engine.draw(false)
+  expect(context.sources[1].stop).toHaveBeenCalled()
+  player.vz = player.speed
+  for (let i = 0; i < 60; i++) {
+    game.tick++
+    context.currentTime += STEP
+    engine.update(game)
+  }
+  expect(engine.stats().steps).toBe(4)
+  const before = engine.stats().voices
+  const event = { type: 'shot', actor: 1, x: player.x + 2, z: player.z } as const
+  for (let i = 0; i < 50; i++) engine.play(event, player)
+  expect(engine.stats().voices).toBe(before + 1)
+  for (let i = 0; i < 50; i++) {
+    context.currentTime += 0.15
+    engine.play(event, player)
+  }
+  expect(engine.stats().voices).toBeLessThan(20)
+  engine.play({ ...event, actor: 0 }, player)
+  expect(engine.stats().voices).toBeLessThanOrEqual(20)
+  engine.setVolume(0.47)
+  engine.setMuted(true)
+  expect(engine.stats()).toMatchObject({ voices: 0, active: false, muted: true, volume: 0.47 })
+  expect(context.sources.every((s) => s.stop.mock.calls.length)).toBe(true)
+  engine.setMuted(false)
+  expect(engine.stats()).toMatchObject({ voices: 1, active: true, volume: 0.47 })
+  for (let i = 0; i < 3; i++) {
+    engine.stop()
+    engine.update(game)
+    engine.play(event, player)
+    expect(engine.stats().voices).toBe(0)
+    engine.start(game)
+    expect(engine.stats().voices).toBe(1)
+  }
+  engine.dispose()
+  expect(context.close).toHaveBeenCalledOnce()
+})
+
+it('keeps gameplay silent on devices without Web Audio', () => {
+  vi.stubGlobal('AudioContext', undefined)
+  const engine = new SoundEngine()
+  const game = new GameSimulation(11)
+  engine.unlock()
+  engine.start(game)
+  engine.update(game)
+  engine.draw(true)
+  engine.ui()
+  engine.play({ type: 'shot', actor: 0, x: 0, z: 0 }, game.actors[0])
+  engine.end(false)
+  expect(engine.stats()).toMatchObject({ state: 'off', voices: 0, active: false })
+  engine.dispose()
+})
+
+it('plays each incoming pass only once, skips player arrows and retains volume across mute', () => {
+  const context = new FakeContext()
+  vi.stubGlobal('AudioContext', function () {
+    return context
+  })
+  const engine = new SoundEngine()
+  const game = new GameSimulation(11)
+  const player = game.actors[0]
+  engine.unlock()
+  engine.start(game)
+  game.arrows.push({
+    id: 901,
+    owner: 0,
+    damage: 1,
+    age: STEP,
+    x: player.x,
+    y: 1,
+    z: player.z + 1,
+    velocity: { x: 0, y: 0, z: -48 },
+  })
+  engine.update(game)
+  expect(engine.stats().voices).toBe(1)
+  game.arrows.push({ ...game.arrows[0], id: 902, owner: 1 })
+  engine.update(game)
+  context.currentTime += 0.5
+  engine.update(game)
+  expect(engine.stats().voices).toBe(2)
+  engine.setVolume(-1)
+  expect(engine.stats()).toMatchObject({ volume: 0, active: false, voices: 0 })
+  engine.setMuted(true)
+  engine.setVolume(1.3)
+  engine.setVolume(NaN)
+  expect(engine.stats()).toMatchObject({ volume: 1, active: false, voices: 0 })
+  engine.setMuted(false)
+  expect(engine.stats()).toMatchObject({ volume: 1, active: true, voices: 1 })
+  engine.dispose()
+})
+
+it('reserves a separate audible slot for a close bow after distant or occluded shots', () => {
+  const context = new FakeContext()
+  vi.stubGlobal('AudioContext', function () {
+    return context
+  })
+  const engine = new SoundEngine()
+  const game = new GameSimulation(18)
+  const player = game.actors[0]
+  Object.assign(player, center(7 * SIZE + 7))
+  game.maze.walls.fill(0)
+  game.maze.walls[cell(player) + 1] = 1
+  engine.unlock()
+  engine.start(game)
+  const fire = (actor: number, dx: number) =>
+    engine.play(
+      {
+        actor,
+        type: 'shot',
+        x: player.x + dx,
+        z: player.z,
+      },
+      player,
+    )
+  fire(1, 5)
+  fire(2, -2)
+  fire(3, -3)
+  expect(engine.stats()).toMatchObject({ occluded: 1, voices: 3 })
+  // Keep all fake voices alive and saturate the distance budget.
+  for (let i = 0; i < 30; i++) {
+    context.currentTime += 0.2
+    fire(1, 9)
+  }
+  const before = engine.stats().voices
+  fire(2, -2)
+  fire(0, 0)
+  expect(engine.stats().voices).toBe(before + 2)
+  engine.dispose()
+})
+
+it('feeds both wall delays from the actual spatializer output and never from its input', () => {
+  const context = new FakeContext()
+  const spatial = new FakeNode()
+  const connections = vi.spyOn(spatial, 'connect')
+  const createDelay = vi.fn(() =>
+    Object.assign(new FakeNode(), { delayTime: { value: 0 }, channelCount: 2, channelCountMode: 'max' }),
+  )
+  Object.assign(context, {
+    createPanner: () => spatial,
+    createDelay,
+    createStereoPanner: () => Object.assign(new FakeNode(), { pan: { value: 0 } }),
+    createBiquadFilter: () => Object.assign(new FakeNode(), { Q: { value: 0 } }),
+  })
+  const { game, engine, listener, fire } = bowScene(context)
+  const tile = cell(listener)
+  game.maze.walls[tile - 1] = game.maze.walls[tile + 1] = 1
+  fire(1, 0, 3)
+  expect(spatial.panningModel).toBe('HRTF')
+  expect(createDelay).toHaveBeenCalledTimes(2)
+  for (const node of createDelay.mock.results.map(r => r.value)) {
+    expect(connections.mock.calls.some(([target]) => target === node)).toBe(true)
+    expect(node.channelCountMode).toBe('explicit')
+    expect(node.channelCount).toBe(1)
+    expect(node.delayTime.value).toBeGreaterThan(0)
+  }
+  // Changing to the wall-spill or distant bus must not add another tap.
+  fire(2, 5)
+  fire(3, 0, 12)
+  expect(createDelay).toHaveBeenCalledTimes(2)
+  engine.dispose()
+})

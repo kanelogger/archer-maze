@@ -1,0 +1,153 @@
+import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
+import { Texture } from '@babylonjs/core/Materials/Textures/texture'
+import { Vector3 } from '@babylonjs/core/Maths/math.vector'
+import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder'
+import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import type { Scene } from '@babylonjs/core/scene'
+import { media } from '../media'
+
+const radians = Math.PI / 180
+const elevation = 17 * radians
+const bearing = -17 * radians
+
+// Surveyed in horizon.webp. The front of the dome gets more texels per degree
+// so both the moon and the castle fit a normal over-the-shoulder field of view.
+const moonU = 992 / 2172
+const moonV = 405 / 724
+const frontScale = 2.64
+export const skyFrame = [moonU, moonV, frontScale, elevation] as const
+
+export function moonDirection(yaw: number) {
+  return new Vector3(
+    Math.sin(yaw + bearing) * Math.cos(elevation),
+    Math.sin(elevation),
+    Math.cos(yaw + bearing) * Math.cos(elevation),
+  )
+}
+
+export function castleBearing(yaw: number) {
+  const spireU = 1405 / 2172
+  return yaw + bearing + ((spireU - moonU) * 2 * Math.PI) / frontScale
+}
+
+const vertexSource = `
+precision highp float;
+attribute vec3 position;
+attribute vec2 uv;
+uniform mat4 world;
+uniform mat4 worldViewProjection;
+uniform float horizonV;
+varying vec4 panoramaUV;
+varying float rearMix;
+varying vec3 skyRay;
+
+void main() {
+  // Two fixed angular resolutions. V never varies with heading, keeping
+  // straight ridgelines and cloud bands free from lateral shearing.
+  const float front = ${frontScale};
+  const float back = 1.43;
+  float angle = abs(uv.x - 0.5);
+  float latitude = (1.0 - uv.y) * 0.25;
+  float rear = uv.x > 0.5 ? uv.x - 1.0 : uv.x;
+  panoramaUV = vec4(0.5 + (uv.x - 0.5) * front, horizonV - latitude * 3.0 * front,
+                    0.5 + rear * back, 0.839 - latitude * 4.94);
+  rearMix = smoothstep(0.16, 0.186, angle);
+  skyRay = (world * vec4(position, 0.0)).xyz;
+  gl_Position = worldViewProjection * vec4(position, 1.0);
+}
+`
+
+const fragmentSource = `
+precision highp float;
+uniform sampler2D panorama;
+uniform vec3 cameraPosition;
+uniform vec3 moon;
+uniform vec3 haze;
+uniform float elapsed;
+varying vec4 panoramaUV;
+varying float rearMix;
+varying vec3 skyRay;
+
+float randomCell(vec2 p) {
+  vec3 v = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  v += dot(v, v.yzx + 33.33);
+  return fract((v.x + v.y) * v.z);
+}
+
+float vapor(vec2 p) {
+  vec2 a = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(randomCell(a), randomCell(a + vec2(1,0)), f.x),
+             mix(randomCell(a + vec2(0,1)), randomCell(a + vec2(1,1)), f.x), f.y);
+}
+
+void main() {
+  vec3 ray = normalize(skyRay);
+  vec3 color = texture2D(panorama, panoramaUV.xy).rgb;
+  // Use only unlit mountain ranges on the opposite side. Crossfade the
+  // alpine valley over the area containing the moon and castle, so both
+  // landmarks appear once. The rear's central longitude is UV-continuous.
+  vec2 back = panoramaUV.zw;
+  float valley = smoothstep(0.343, 0.402, back.x) * (1.0 - smoothstep(0.706, 0.769, back.x));
+  vec2 ridge = vec2(0.359 - (back.x - 0.343) * 0.82, back.y - 0.034);
+  vec3 farSide = mix(texture2D(panorama, back).rgb, texture2D(panorama, ridge).rgb, valley);
+  color = mix(color, farSide * vec3(0.73, 0.81, 0.90), rearMix);
+  float v = mix(panoramaUV.y, back.y, rearMix);
+  float sky = smoothstep(0.0, 0.135, v) * (1.0 - smoothstep(0.84, 0.98, ray.y));
+  color = mix(vec3(0.011, 0.031, 0.071), color, sky);
+
+  // A second layer of thin cirrus moves through world space at 320 m.
+  // Intersect the ray with that plane instead of scrolling the mountains.
+  vec2 field = cameraPosition.xz + ray.xz * ((320.0 - cameraPosition.y) / max(0.1, ray.y));
+  vec2 p = (field - vec2(5.0, 1.8) * elapsed) * vec2(0.005, 0.008);
+  float density = 0.56 * vapor(p) + 0.29 * vapor(p * 2.5) + 0.15 * vapor(p * 6.5);
+  float veil = smoothstep(0.40, 0.82, density) * smoothstep(0.11, 0.34, ray.y);
+  float silver = exp2(-25.0 * (1.0 - dot(ray, moon)));
+  color = mix(color, vec3(0.24, 0.36, 0.53) + silver * 0.34, veil * 0.17);
+
+  // Long paths close to the horizon converge on the maze's fog color.
+  float air = exp2(-24.0 * max(0.0, ray.y));
+  gl_FragColor = vec4(mix(color, haze, 0.82 * air), 1.0);
+}
+`
+
+export function createSky(scene: Scene, yaw = 0) {
+  const sky = new ShaderMaterial(
+    'moonlit horizon',
+    scene,
+    { vertexSource, fragmentSource },
+    {
+      attributes: ['position', 'uv'],
+      uniforms: ['world', 'worldViewProjection', 'horizonV', 'cameraPosition', 'elapsed', 'moon', 'haze'],
+      samplers: ['panorama'],
+    },
+  )
+  const image = new Texture(media('/art/horizon.webp'), scene, false, false, Texture.TRILINEAR_SAMPLINGMODE)
+  image.wrapU = image.wrapV = Texture.CLAMP_ADDRESSMODE
+  sky.setTexture('panorama', image)
+  sky.setVector3('moon', moonDirection(yaw))
+  sky.setColor3('haze', scene.fogColor)
+  sky.setFloat('horizonV', moonV + (elevation * 3 * frontScale) / (2 * Math.PI))
+  sky.disableDepthWrite = true
+  sky.fogEnabled = false
+
+  const dome = CreateSphere(
+    'sky',
+    { diameter: 300, slice: 0.5, sideOrientation: Mesh.BACKSIDE, segments: 80 },
+    scene,
+  )
+  dome.material = sky
+  // Babylon sphere U=0.75 points along +Z. Only the camera translation
+  // follows the player. Turning never rotates the mountains or the light.
+  dome.rotation.y = yaw + bearing + (0.25 - (moonU - 0.5) / frontScale) * 2 * Math.PI
+  dome.infiniteDistance = true
+  dome.applyFog = false
+  dome.isPickable = false
+  let elapsed = 0
+  scene.onBeforeRenderObservable.add(() => {
+    elapsed += Math.min(scene.getEngine().getDeltaTime(), 80) * 0.001
+    sky.setFloat('elapsed', elapsed)
+  })
+  return image
+}

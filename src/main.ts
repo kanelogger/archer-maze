@@ -1,0 +1,169 @@
+import { Engine } from '@babylonjs/core/Engines/engine'
+import { SoundEngine } from './audio/SoundEngine'
+import { Controls } from './scene/Controls'
+import { holdForRematch, warmArt } from './scene/WarmArt'
+import { MatchSession } from './scene/MatchSession'
+import { FirstMatch } from './scene/FirstMatch'
+import { primeGloves } from './scene/ViewBow'
+import { Screens } from './ui/Screens'
+
+const canvas = document.querySelector<HTMLCanvasElement>('#world')!
+const loading = document.querySelector<HTMLElement>('#loading')!
+const sound = new SoundEngine()
+const controls = new Controls(canvas, pause)
+const settings = { muted: false, sensitivity: 1, volume: 0.8 }
+const screens = new Screens(settings, handle)
+void primeGloves()
+void sound.prime()
+let engine: Engine | undefined
+let match: MatchSession | undefined
+let state: 'home' | 'playing' | 'paused' | 'results' = 'home'
+let previous = 0
+const graphics = () => (engine ??= new Engine(canvas, true, { stencil: true, audioEngine: false }))
+function newSession() {
+  // The optional repeatable seed exists only in the development bundle.
+  const fixed = import.meta.env.DEV && new URLSearchParams(location.search).get('seed')
+  const seed =
+    fixed && /^\d{1,10}$/.test(fixed) && Number(fixed) <= 0xffffffff
+      ? Number(fixed)
+      : crypto.getRandomValues(new Uint32Array(1))[0]
+  return new MatchSession(seed, graphics(), controls, sound, true)
+}
+const first = new FirstMatch(newSession)
+const art = warmArt(graphics, () => first.begin())
+let releasePreviousArt: (() => void) | undefined
+
+function releaseArt() {
+  art.release()
+  releasePreviousArt?.()
+  releasePreviousArt = undefined
+}
+
+function frame() {
+  if (!match || state !== 'playing') return
+  const now = performance.now()
+  if (!match.ready) {
+    try {
+      match.warmUp()
+      loading.hidden = match.ready
+      if (match.ready) releaseArt()
+    } catch (error) {
+      console.error(error)
+      exitMatch()
+      screens.fail()
+    }
+    previous = performance.now()
+    return
+  }
+  match.frame(Math.min(0.1, (now - previous) / 1000))
+  previous = now
+  if (match.game.done) {
+    state = 'results'
+    match.stop()
+    engine?.stopRenderLoop(frame)
+    const ranks = match.game.rankings()
+    sound.end(!ranks[0].id)
+    screens.results(ranks, match.game.history)
+  }
+}
+
+function pause() {
+  if (state !== 'playing' || !match) return
+  state = 'paused'
+  loading.hidden = true
+  match.stop()
+  engine?.stopRenderLoop(frame)
+  screens.pause()
+}
+
+function resume() {
+  if (!match || !engine) return
+  state = 'playing'
+  screens.playing()
+  loading.hidden = match.ready
+  engine.resize()
+  match.start()
+  previous = performance.now()
+  engine.runRenderLoop(frame)
+}
+
+function start() {
+  if (state === 'playing') return
+  try {
+    if (match && engine && state === 'results') releasePreviousArt = holdForRematch(engine)
+    match?.dispose()
+    match = undefined
+    match = first.take() ?? newSession()
+    resume()
+  } catch (error) {
+    console.error(error)
+    exitMatch()
+    screens.fail()
+  }
+}
+
+function exitMatch() {
+  state = 'home'
+  loading.hidden = true
+  engine?.stopRenderLoop(frame)
+  releaseArt()
+  match?.dispose()
+  match = undefined
+  screens.showHome()
+}
+
+function handle(key: string) {
+  sound.unlock()
+  switch (key) {
+    case 'play':
+      start()
+      break
+    case 'resume':
+      if (state === 'paused') resume()
+      break
+    case 'sound':
+      settings.muted = !settings.muted
+      sound.setMuted(settings.muted)
+      screens.refresh()
+      break
+    case 'sensitivity':
+      controls.sensitivity = settings.sensitivity
+      return
+    case 'volume':
+      sound.setVolume(settings.volume)
+      return
+    case 'exit':
+      exitMatch()
+      break
+  }
+  sound.ui()
+}
+
+window.addEventListener('resize', () => {
+  if (state === 'playing') engine?.resize()
+})
+
+if (import.meta.env.DEV) {
+  Object.assign(window, {
+    __debug: {
+      stats: () => ({
+        state,
+        preflight: first.status,
+        warmedImages: art.count(),
+        warmedAudio: match ? [] : sound.stats().preparedRates,
+        ...match?.stats(),
+      }),
+      get game() {
+        return match?.game
+      },
+    },
+  })
+  import.meta.hot?.dispose(() => {
+    first.dispose()
+    releaseArt()
+    match?.dispose()
+    controls.dispose()
+    sound.dispose()
+    engine?.dispose()
+  })
+}

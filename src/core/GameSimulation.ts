@@ -1,0 +1,394 @@
+import { BotController } from '../ai/BotController'
+import { MatchHistory } from './MatchHistory'
+import {
+  ARROW_CAP, ARROW_TTL, CELL, CRYSTALS, DROP_DELAY, GRAVITY, LEVELS,
+  MAGNET, MATCH_TIME, ORBS, POWERS, SIZE, STEP, WALL_HEIGHT,
+} from '../config/balance'
+import { aim, hasLineOfSight, moveCircle, muzzle, sweep } from './collision'
+import {
+  advanceTimers, applyPower, cancelDraw, createActor, damage,
+  die, moveSpeed, respawn, updateBow,
+} from './combat'
+import { distanceSq, forward, rng } from './math'
+import { cell, center, createMaze, neighbors, spawnPoint } from './maze'
+import { compareRank, dropValue, splitDrop, statsFor } from './progression'
+import type { Actor, Arrow, Command, Crystal, GameEvent, Maze, Orb, Power, Rng, Vec2, Vec3 } from './types'
+
+const names = ['你', '夜鸮', '燃石', '苍苔', '岚', '青栎', '泡芙', '青柠']
+const directions = [SIZE, 1, -SIZE, -1]
+const powers = Object.keys(POWERS) as Power[]
+const zero = { x: 0, z: 0 }
+const playerPitch = -0.15
+
+// Orient each spawn down its longest open lane, with room behind the initial camera.
+function lane(maze: Maze, i: number) {
+  let length = 0, yaw = 0, delta = 0
+  for (let d = 0; d < directions.length; d++) {
+    const step = directions[d]
+    let count = 0
+    while (!maze.walls[i + (count + 1) * step]) count++
+    if (count > length) {
+      length = count
+      delta = step
+      yaw = d * Math.PI / 2
+    }
+  }
+  return { i, length, yaw, delta }
+}
+
+export class GameSimulation {
+  readonly maze: Maze
+  readonly actors: Actor[] = []
+  readonly crystals: Crystal[] = []
+  readonly orbs: Orb[] = []
+  readonly arrows: Arrow[] = []
+  readonly events: GameEvent[] = []
+  readonly history = new MatchHistory(names.length)
+  readonly ledger = {
+    initial: names.length * LEVELS[0], natural: 0, converted: 0, minted: 0,
+    lost: 0, expired: 0, overWall: 0,
+  }
+  tick = 0
+  get time() { return this.tick * STEP }
+  get done() { return this.time >= MATCH_TIME }
+
+  private readonly bots: BotController
+  private readonly spawnRng: Rng
+  private readonly crystalRng: Rng
+  private readonly orbRng: Rng
+  private readonly dropRng: Rng
+  private readonly lastSpawns = new Map<number, number>()
+  private readonly hotspots: number[]
+  private readonly magnets = Array.from({ length: SIZE * SIZE }, (): Actor[] => [])
+  private readonly activeBuckets: Actor[][] = []
+  private readonly sprays = new Map<number, { start: Vec2; delta: Vec2 }>()
+  private nextOrbTime = 0
+  private nextId = 1
+
+  constructor(seed: number, readonly allBots = false) {
+    this.maze = createMaze(rng(seed))
+    this.bots = new BotController(rng(seed ^ 0x8e75))
+    this.spawnRng = rng(seed ^ 0x4304)
+    this.crystalRng = rng(seed ^ 0x52de)
+    this.orbRng = rng(seed ^ 0x91c0)
+    this.dropRng = rng(seed ^ 0x95aa)
+    this.hotspots = this.maze.open.filter(i => neighbors(this.maze, i).length === 4)
+
+    const start = this.startLane()
+    this.actors.push(createActor(0, names[0], center(start.i), start.yaw))
+    if (!allBots) this.actors[0].pitch = playerPitch
+    this.lastSpawns.set(start.i, 0)
+    for (let i = 1; i < names.length; i++) {
+      const pos = this.spawn()
+      this.actors.push(createActor(i, names[i], pos, lane(this.maze, cell(pos)).yaw))
+    }
+
+    for (const i of this.maze.plazas) this.placeOrb(i)
+    this.scheduleOrb()
+    // Two of the initial crystals lead the player towards the first plaza.
+    const ahead = forward(start.yaw)
+    const player = this.actors[0]
+    for (const [steps, offset] of [[1, 0.7], [2, -0.55]]) {
+      this.addNatural({
+        x: player.x + ahead.x * steps * CELL + ahead.z * offset,
+        z: player.z + ahead.z * steps * CELL - ahead.x * offset,
+      })
+    }
+    this.refill(CRYSTALS.initial - this.crystals.length)
+  }
+
+  private startLane() {
+    const options = this.maze.open.map(i => lane(this.maze, i)).filter(l => l.length >= 3)
+    const nearPlaza = options.filter(({ i, delta }) => {
+      if (this.maze.walls[i - delta]) return false
+      const dest = center(i + delta * 3)
+      return this.maze.plazas.some(p => distanceSq(center(p), dest) <= CELL * CELL)
+    })
+    const pool = nearPlaza.length ? nearPlaza : options
+    return pool[Math.floor(this.spawnRng() * pool.length)]
+  }
+
+  private spawn() {
+    for (const [i, time] of this.lastSpawns) {
+      if (this.time - time >= 5) this.lastSpawns.delete(i)
+    }
+    const alive = this.actors.filter(a => a.hp > 0)
+    const pos = spawnPoint(this.maze, alive, new Set(this.lastSpawns.keys()), this.spawnRng)
+    this.lastSpawns.set(cell(pos), this.time)
+    return pos
+  }
+
+  rankings(): Actor[] {
+    return [...this.actors].sort(compareRank)
+  }
+
+  cancelDraw() {
+    cancelDraw(this.actors[0])
+  }
+
+  step(input?: Command): void {
+    this.events.length = 0
+    if (this.done) return
+    this.tick++
+    for (const actor of this.actors) advanceTimers(actor)
+    const commands = this.bots.update(this)
+    if (!this.allBots && input) commands.set(0, input)
+    for (const actor of this.actors) {
+      if (actor.hp) this.control(actor, commands.get(actor.id))
+    }
+    this.separate()
+    this.collectOrbs()
+    this.collectCrystals()
+    this.flyArrows()
+    // Keep the respawn frame free of stale commands and pickups at the spawn point.
+    for (const actor of this.actors) {
+      if (actor.hp || actor.respawn) continue
+      const pos = this.spawn()
+      respawn(actor, pos, lane(this.maze, cell(pos)).yaw)
+      if (!this.allBots && !actor.id) actor.pitch = playerPitch
+      this.events.push({ type: 'respawn', actor: actor.id, ...pos })
+    }
+    if (this.tick % Math.round(CRYSTALS.interval / STEP) === 0) this.refill(CRYSTALS.batch)
+    if (this.time >= this.nextOrbTime) {
+      if (this.orbs.length < ORBS.cap) this.refillOrb()
+      this.scheduleOrb()
+    }
+    this.history.update(this.tick,this.actors,this.events)
+  }
+
+  private control(actor: Actor, command?: Command) {
+    if (!command) {
+      actor.vx = actor.vz = 0
+      return
+    }
+    actor.yaw = command.yaw
+    actor.pitch = command.pitch
+    const charge = updateBow(actor, command)
+    const { x, z } = command.move
+    const stride = moveSpeed(actor) * STEP / Math.max(1, Math.sqrt(x * x + z * z))
+    const pos = moveCircle(this.maze, actor, { x: x * stride, z: z * stride }, actor.radius)
+    actor.vx = (pos.x - actor.x) / STEP
+    actor.vz = (pos.z - actor.z) / STEP
+    actor.x = pos.x
+    actor.z = pos.z
+    if (charge === null) return
+    const start = muzzle(actor)
+    const { velocity } = aim(this.maze, actor, this.actors, charge, command.camera?.(actor))
+    if (this.arrows.length >= ARROW_CAP) this.arrows.shift()
+    this.arrows.push({
+      id: this.nextId++, owner: actor.id, damage: actor.claw ? 2 : 1,
+      ...start, velocity, age: 0,
+    })
+    this.events.push({ type: 'shot', actor: actor.id, ...start })
+  }
+
+  private separate() {
+    for (const a of this.actors) {
+      if (a.hp <= 0) continue
+      for (let i = a.id + 1; i < this.actors.length; i++) {
+        const b = this.actors[i]
+        if (b.hp <= 0) continue
+        const d2 = distanceSq(a, b), min = a.radius + b.radius
+        if (d2 >= min * min) continue
+        const d = Math.sqrt(d2)
+        const force = (min - d) * 0.4
+        const x = d ? (a.x - b.x) / d * force : force
+        const z = d ? (a.z - b.z) / d * force : 0
+        Object.assign(a, moveCircle(this.maze, a, { x, z }, a.radius))
+        Object.assign(b, moveCircle(this.maze, b, { x: -x, z: -z }, b.radius))
+      }
+    }
+  }
+
+  private flyArrows() {
+    let count = 0
+    for (const arrow of this.arrows) {
+      const v = arrow.velocity
+      const next = {
+        x: arrow.x + v.x * STEP,
+        y: arrow.y + v.y * STEP - GRAVITY * STEP * STEP / 2,
+        z: arrow.z + v.z * STEP,
+      }
+      arrow.age += STEP
+      v.y -= GRAVITY * STEP
+      if (next.y >= WALL_HEIGHT) {
+        this.ledger.overWall++
+        continue
+      }
+      const hit = sweep(this.maze, arrow, next, this.actors, arrow.owner)
+      if (hit) {
+        if (hit.actor) this.hit(arrow, hit.actor, hit.point)
+        else this.events.push({ type: 'impact', actor: arrow.owner, ...hit.point })
+      } else if (arrow.age < ARROW_TTL - 1e-9) {
+        Object.assign(arrow, next)
+        this.arrows[count++] = arrow
+      }
+    }
+    this.arrows.length = count
+  }
+
+  private hit(arrow: Arrow, victim: Actor, hit: Vec3) {
+    const armor = victim.armor
+    const dealt = damage(victim, arrow.damage)
+    if (!dealt) return
+    const { id, x, z, xp } = victim
+    const target = { actor: id, source: arrow.owner, value: dealt, x, z }
+    this.events.push({ type: 'hurt', ...target, hit, armorLost: armor-victim.armor, armorBroken: !!armor && !victim.armor })
+    if (victim.hp > 0) return
+    this.actors[arrow.owner].kills++
+    this.events.push({ type: 'kill', ...target })
+    const total = dropValue(xp)
+    // Death destroys the non-dropped part of earned XP. Only a kill at base XP mints XP.
+    const balance = LEVELS[0] + total - xp
+    this.ledger.minted += Math.max(balance, 0)
+    this.ledger.lost += Math.max(-balance, 0)
+    for (const value of splitDrop(total)) {
+      const angle = this.dropRng() * Math.PI * 2
+      const radius = Math.sqrt(this.dropRng()) * 1.5
+      const delta = { x: Math.sin(angle) * radius, z: Math.cos(angle) * radius }
+      const shard = { x, z, value, id: this.nextId++, natural: false, age: 0 }
+      this.sprays.set(shard.id, { start: { x, z }, delta })
+      this.crystals.push(shard)
+    }
+    die(victim, this.time)
+  }
+
+  private credit(actor: Actor, value: number) {
+    const oldLevel = actor.level
+    Object.assign(actor, statsFor(actor.xp + value))
+    actor.scoreTime = this.time
+    const event = { actor: actor.id, x: actor.x, z: actor.z, value }
+    this.events.push({ type: 'xp', ...event })
+    if (actor.level > oldLevel) {
+      Object.assign(actor, moveCircle(this.maze, actor, zero, actor.radius))
+      this.events.push({ type: 'level', ...event, value: actor.level })
+    }
+  }
+
+  private addNatural(pos: Vec2) {
+    this.crystals.push({ ...pos, id: this.nextId++, value: 1, natural: true, age: 0 })
+    this.ledger.natural++
+  }
+
+  private refill(batch: number) {
+    const occupied = new Set<number>()
+    let natural = 0
+    for (const c of this.crystals) {
+      if (c.natural) natural++
+      occupied.add(cell(c))
+    }
+    for (const o of this.orbs) occupied.add(cell(o))
+    for (const a of this.actors) occupied.add(cell(a))
+    const free = this.maze.open.filter(i => !occupied.has(i))
+    const count = Math.min(batch, CRYSTALS.cap - natural, free.length)
+    for (let n = 0; n < count; n++) {
+      const idx = Math.floor(this.crystalRng() * free.length)
+      const pos = center(free[idx])
+      free[idx] = free[free.length - 1]
+      free.pop()
+      pos.x += (this.crystalRng() - 0.5) * CELL * 0.6
+      pos.z += (this.crystalRng() - 0.5) * CELL * 0.6
+      this.addNatural(pos)
+    }
+  }
+
+  // Hash the smaller set (living actors) into every cell touched by its pickup disk.
+  // Each moving crystal then needs only its own cell, with exact distance and LOS checks.
+  private indexMagnets() {
+    for (const bucket of this.activeBuckets) bucket.length = 0
+    this.activeBuckets.length = 0
+    for (const a of this.actors) {
+      if (!a.hp) continue
+      const x1 = Math.floor((a.x + MAGNET) / CELL)
+      const z1 = Math.floor((a.z + MAGNET) / CELL)
+      for (let z = Math.floor((a.z - MAGNET) / CELL); z <= z1; z++) {
+        for (let x = Math.floor((a.x - MAGNET) / CELL); x <= x1; x++) {
+          const bucket = this.magnets[z * SIZE + x]
+          if (!bucket.length) this.activeBuckets.push(bucket)
+          bucket.push(a)
+        }
+      }
+    }
+  }
+
+  private collectCrystals() {
+    this.indexMagnets()
+    let count = 0
+    for (const c of this.crystals) {
+      c.age += STEP
+      if (!c.natural && c.age >= CRYSTALS.ttl - 1e-9) {
+        this.ledger.expired += c.value
+        continue
+      }
+      if (!c.natural && c.age < DROP_DELAY + STEP / 2) {
+        const spray = this.sprays.get(c.id)
+        if (spray) {
+          const t = Math.min(c.age / DROP_DELAY, 1)
+          const delta = { x: spray.delta.x * t, z: spray.delta.z * t }
+          Object.assign(c, moveCircle(this.maze, spray.start, delta, 0.12))
+        }
+        if (c.age < DROP_DELAY - 1e-9) {
+          this.crystals[count++] = c
+          continue
+        }
+        this.sprays.delete(c.id)
+      }
+      let owner: Actor | undefined
+      let closest = MAGNET * MAGNET
+      for (const actor of this.magnets[cell(c)]) {
+        const d2 = distanceSq(c, actor)
+        if (d2 > closest || !hasLineOfSight(this.maze, c, actor)) continue
+        owner = actor
+        closest = d2
+      }
+      if (owner) {
+        const dist = Math.sqrt(closest)
+        const step = STEP * CRYSTALS.speed
+        if (dist - step < 0.5) {
+          this.credit(owner, c.value)
+          continue
+        }
+        c.x += (owner.x - c.x) * step / dist
+        c.z += (owner.z - c.z) * step / dist
+      }
+      this.crystals[count++] = c
+    }
+    this.crystals.length = count
+  }
+
+  private placeOrb(index: number) {
+    let roll = this.orbRng()
+    const kind = powers.find(k => (roll -= POWERS[k].weight) <= 0) ?? 'leopard'
+    this.orbs.push({ id: this.nextId++, kind, ...center(index) })
+  }
+
+  private scheduleOrb() {
+    this.nextOrbTime = this.time + ORBS.min + this.orbRng() * (ORBS.max - ORBS.min)
+  }
+
+  private refillOrb() {
+    const occupied = new Set(this.orbs.map(cell))
+    for (const cells of [this.maze.plazas, this.hotspots, this.maze.open]) {
+      const free = cells.filter(i => !occupied.has(i))
+      if (!free.length) continue
+      this.placeOrb(free[Math.floor(this.orbRng() * free.length)])
+      return
+    }
+  }
+
+  private collectOrbs() {
+    for (let i = this.orbs.length - 1; i >= 0; i--) {
+      const orb = this.orbs[i]
+      const actor = this.actors.find(a => a.hp > 0 &&
+        distanceSq(a, orb) <= (a.radius + 0.55) ** 2 && hasLineOfSight(this.maze, a, orb))
+      if (!actor) continue
+      const value = applyPower(actor, orb.kind)
+      this.events.push({ type: 'power', actor: actor.id, x: orb.x, z: orb.z, power: orb.kind, value })
+      if (value) {
+        this.ledger.converted += value
+        this.credit(actor, value)
+      }
+      this.orbs.splice(i, 1)
+    }
+  }
+}

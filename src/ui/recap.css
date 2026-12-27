@@ -1,0 +1,100 @@
+#panel .swap {
+  color: var(--cyan);
+  font-size: clamp(13px, 1.75vh, 17px);
+  margin: 1.7vh auto 0;
+  border-bottom: 1px solid currentColor;
+  padding: 0.2em;
+}
+#panel .recap {
+  color: #d3e6f1;
+  font-size: clamp(13px, 1.8vh, 17px);
+  font-variant-numeric: tabular-nums;
+}
+.recap .metrics,
+.recap .legend {
+  display: flex;
+  justify-content: space-around;
+  text-align: center;
+}
+.recap .metrics strong {
+  display: block;
+  font-size: 1.45em;
+  margin-top: 0.21em;
+  color: white;
+}
+.recap .metrics small {
+  color: #afc4d8;
+}
+.recap .calculation {
+  text-align: center;
+  margin: 1.7vh 0 2vh;
+  padding: 0.62em 0.4em;
+  border-block: 1px solid #9bbad93d;
+  line-height: 1.65;
+}
+.recap .calculation b,
+.recap .legend b:first-child {
+  color: var(--gold);
+}
+.recap .legend {
+  font-size: 0.85em;
+}
+.recap .legend b {
+  color: var(--cyan);
+}
+.recap .legend span {
+  color: #ff9e96;
+}
+.recap .legend span::before,
+.recap .legend b::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  width: 1em;
+  margin-right: 0.4em;
+  border-top: 2px solid currentColor;
+}
+.recap .legend span::before {
+  border-top-style: dotted;
+}
+.recap .curve {
+  height: clamp(86px, 16vh, 168px);
+  margin: 1.2vh 9px 0;
+  position: relative;
+  background: repeating-linear-gradient(to bottom, #8caec82b 0 1px, transparent 1px 25%);
+}
+.recap .curve::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 var(--cursor);
+  border-right: 1px dashed #ffffff8a;
+}
+.recap .curve svg {
+  width: 100%;
+  height: 100%;
+}
+.recap .curve path {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 2;
+}
+.recap .curve .loss {
+  stroke: #ff8779a6;
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+.recap .curve .rival {
+  stroke: var(--cyan);
+}
+.recap .curve .score-line {
+  stroke: var(--gold);
+}
+.recap input {
+  margin: 4px 0;
+  accent-color: var(--gold);
+}
+.recap output {
+  display: block;
+  text-align: center;
+  color: white;
+  font-size: 0.95em;
+}

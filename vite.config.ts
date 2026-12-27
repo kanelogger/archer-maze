@@ -1,0 +1,17 @@
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  // The same static build can run at the domain root or under a Pages project.
+  base: './',
+  build: {
+    chunkSizeWarningLimit: 3500,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('@babylonjs/core/')) return 'babylon'
+        },
+      },
+    },
+  },
+  test: { testTimeout: 60_000 },
+})

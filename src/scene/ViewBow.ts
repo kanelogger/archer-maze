@@ -1,0 +1,826 @@
+import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
+import { Texture } from '@babylonjs/core/Materials/Textures/texture'
+import { Matrix, Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
+import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
+import type { Scene } from '@babylonjs/core/scene'
+import { COOLDOWN, MAX_CHARGE } from '../config/balance'
+import { clamp, distanceSq, rng } from '../core/math'
+import type { Actor } from '../core/types'
+import type { Lighting } from './Lighting'
+import { media } from '../media'
+import { gloveInput, gloveSurface, type Glove } from './GloveSurface'
+import { HandPattern, linenFold, type HandPiece, type Section as Row } from './ViewHands'
+
+// A dedicated view model. Preserve its perspective and self-occlusion, but
+// reserve a thin slice of depth just beyond the camera near plane for it.
+const vertexSource = `
+precision highp float;
+attribute vec3 position, normal, drawnNormal;
+attribute vec3 tailoring;
+attribute vec4 color, flex;
+attribute vec2 uv;
+uniform mat4 projection, pose;
+uniform vec3 grip;
+uniform float pull, handPull, raised, recoil, loaded;
+varying vec3 point, surface;
+varying vec4 dye;
+varying vec2 grain;
+varying float hand;
+varying vec3 glove, hidePos, planeWeight;
+void main(){
+  float part = floor(flex.w * .1);
+  float flexion = part > 1.5 ? handPull : pull;
+  if(tailoring.y>.5) flexion=clamp(flexion,0.,1.);
+  vec3 p = position + flexion * flex.xyz;
+  // The string springs forward independently while the drawing hand
+  // stays at the cheek, then returns with a fresh arrow.
+  if(part > 1.5) {
+    p += vec3(.14, -.21, -.20) * recoil;
+    // The protected fingertips uncurl while the palm stays close to the cheek.
+    p += tailoring.z * vec3(-.021, .002, .027) * recoil;
+  }
+  if(part > .5 && part < 1.5) p += vec3(.135, -.70, -.18) * (1. - loaded);
+  point = grip + mat3(pose) * p;
+  surface = mat3(pose) * mix(normal, drawnNormal, flexion);
+  grain = uv;
+  dye = vec4(color.rgb, flex.w - 10. * part);
+  hand = step(1.5, part);
+  glove = vec3(tailoring.xy, color.a);
+  hidePos = position * 8.3;
+  vec3 w = abs(normal);
+  w *= w;
+  planeWeight = w / max(.00001,w.x+w.y+w.z);
+  float invAspect = projection[0].x / projection[1].y;
+  vec2 xy = point.xy * vec2(invAspect,1.) * (1.34 + .09 * raised);
+  gl_Position = vec4(xy, -.84 * point.z - .016, point.z);
+  if(loaded < .001 && part > .5 && part < 1.5) gl_Position = vec4(2.,0.,0.,1.);
+}
+`
+
+const fragmentSource = `
+precision highp float;
+varying vec3 point, surface;
+varying vec4 dye;
+varying vec2 grain;
+varying float hand;
+varying vec3 glove, hidePos, planeWeight;
+uniform mat4 view;
+uniform vec3 moon;
+uniform vec4 beacons[3];
+uniform sampler2D hideTex, clothTex;
+uniform float claw, pull;
+float sat(float v) { return clamp(v,0.,1.); }
+float sq(float v) { return v*v; }
+float stripeAt(float dist, float radius) {
+  float pixel = max(.000001, .65 * fwidth(dist));
+  return 1. - smoothstep(radius - pixel, radius + pixel, abs(dist));
+}
+vec3 hideSample(vec3 p) {
+  return planeWeight.x*texture2D(hideTex,p.zy).rgb +
+         planeWeight.y*texture2D(hideTex,p.xz).rgb +
+         planeWeight.z*texture2D(hideTex,p.xy).rgb;
+}
+// Filter the ends of the stitches as they recede towards the bow hand.
+float waxedThread(float along) {
+  float dash = smoothstep(-.64,.35,cos(along*6.28318));
+  return mix(dash,.56,smoothstep(.19,.52,fwidth(along)));
+}
+// Uneven pigmentation along the vane. Fade each octave independently as
+// individual barbules fall below a pixel during a draw.
+float barbs(float u) {
+  vec2 f=fract((floor(u)+vec2(0.,1.))*.1031);
+  f*=f+33.33;
+  vec2 tone=fract(f*f*2.);
+  float value=mix(tone.x,tone.y,smoothstep(.08,.9,fract(u)));
+  return (value-.5)*(1.-smoothstep(.36,1.,fwidth(u)));
+}
+// Same microfacet model and film response as the world materials. The
+// geometric normal variance broadens highlights on subpixel gilt edges.
+vec3 response(vec3 L, vec3 V, vec3 N, vec3 base, float rough, float metal) {
+  float nl = sat(dot(N,L)), nv = max(.05, dot(N,V));
+  vec3 H = normalize(L+V);
+  float nh = sat(dot(N,H)), a2 = sq(sq(rough));
+  float D = a2 / (3.14159 * sq(nh*nh*(a2-1.)+1.));
+  float k = sq(rough+1.)*.125;
+  float masking = .25/(mix(nl,1.,k)*mix(nv,1.,k));
+  vec3 f0 = mix(vec3(.045),base,metal);
+  vec3 fresnel = f0+(1.-f0)*pow(1.-sat(dot(V,H)),5.);
+  float spec = D*masking;
+  return nl*((1.-metal)*(1.-fresnel)*base/3.14159 + (spec/(1.+.25*spec))*fresnel);
+}
+void main(){
+  vec3 v = normalize(-point);
+  vec3 n = normalize(surface);
+  if(dot(v,n)<0.) n=-n;
+  float detail = texture2D(hideTex,grain).g;
+  float scuff = texture2D(hideTex,2.36*grain+vec2(.26,.14)).r;
+  float cleft=0., tuck=0., ridge=0., stitches=0., compression=0.;
+  float nap=0., patina=0.;
+  if(glove.y > .5) {
+    // Rest-space triplanar grain continues across the finger webs. A finer
+    // projection brings up pores in grazing light without a second texture.
+    vec3 hide=hideSample(hidePos);
+    detail=hide.g;
+    scuff=hide.r;
+    nap=hideSample(hidePos*3.73+vec3(.41,.83,.24)).g-.24;
+    patina=hideSample(hidePos*.52+vec3(.71,.38,.92)).g-.24;
+    float load=sat(pull);
+    // The glove UVs measure offsets across a digit and length along the
+    // flexed bone. Fade the pattern where those charts meet on the palm.
+    float panel=smoothstep(.36,.94,glove.z)*smoothstep(.18,.29,grain.y);
+    panel*=1.-smoothstep(.029,.088,max(fwidth(grain.x),.42*fwidth(grain.y)));
+    float along=grain.y+.027*sin(grain.x*31.+.4)+.019*(scuff-.43);
+    float joint=min(abs(along-mix(.59,.456,hand)),abs(along-mix(.95,.897,hand)));
+    float fold=stripeAt(joint-.048,.009)+.57*stripeAt(joint-.082,.005);
+    float edge=abs(grain.x)-.042+.0037*sin(21.*grain.y)+.005*nap;
+    cleft=.64*panel*stripeAt(edge,.0076);
+    stitches=.87*panel*stripeAt(edge,.0028)*waxedThread(grain.y*22.3+edge*21.);
+    // Stretched leather over the knuckle, gathered ridges on either side.
+    compression=panel*(.57+.43*load)*stripeAt(joint,.071);
+    tuck=panel*fold*(.4+.42*load);
+    ridge=panel*(.71*stripeAt(joint-.031,.011)+.54*stripeAt(joint-.068,.006)
+        +.38*stripeAt(abs(edge)-.011,.004));
+  } else if(dye.w>6.5 && dye.w<8.5) {
+    nap=texture2D(hideTex,grain*vec2(3.,3.7)+vec2(.17,.63)).g-.24;
+    patina=texture2D(hideTex,grain*vec2(1.,.49)+vec2(.38,.26)).g-.24;
+    if(dye.w<7.5) {
+      // The turned edge lies over the heel of the glove. A shallow groove
+      // and opposing raised lips continue beneath the crossed lacing.
+      float hem=grain.y-.069-.0049*sin(grain.x*12.566);
+      cleft=stripeAt(hem,.0063);
+      stitches=stripeAt(hem,.0019)*waxedThread(grain.x*33.);
+      ridge=.56*stripeAt(abs(hem)-.009,.003);
+      float seam=abs(grain.x-.33925)*6.28318;
+      float bound=hand*smoothstep(.24,.287,grain.y)*(1.-smoothstep(.755,.81,grain.y));
+      cleft+=bound*stripeAt(seam,.047);
+      ridge+=bound*stripeAt(seam-.073,.028);
+      compression=bound*stripeAt(seam,.364);
+      float stud=(grain.y-.2924)/.0918;
+      float eyelet=length(vec2(seam-.31,(fract(stud+.5)-.5)*.56));
+      tuck=bound*stripeAt(eyelet,.083);
+    } else {
+      cleft=.6*stripeAt(abs(abs(grain.y-.0578)-.0374)-.009,.0028);
+    }
+  }
+  float weave = texture2D(clothTex,grain).g;
+  float height = dye.w < .5 ? weave : .75*detail+.25*scuff;
+  height += .76*nap + .21*ridge + .26*stitches - .36*cleft - .34*tuck;
+  // Surface-gradient bump mapping on both sides of the leather and sleeve.
+  vec3 a = dFdx(point), b = dFdy(point);
+  vec3 c = cross(b,n), d = cross(n,a);
+  float det = dot(a,c);
+  float relief = dye.w < 1.5 || dye.w > 6.5 ? .00063 : .00011;
+  relief += .00035 * glove.y;
+  vec3 slope = dFdx(height) * c + dFdy(height) * d;
+  n = normalize(max(abs(det),.00000001)*n - sign(det)*slope*relief);
+  mat3 cameraBasis = mat3(view);
+  vec3 light = cameraBasis * moon;
+  float diffuse = max(dot(n,light),0.);
+  float glint = max(0.,dot(normalize(light+v),n));
+  float grazing = pow(1.-clamp(dot(n,v),0.,1.),3.);
+  vec3 base = dye.rgb;
+  float metal = 0., rough=.49, goldLine=0.;
+  if(dye.w < .5) {
+    base *= .48 + 1.53 * weave;
+    // Raised ribs at the pressure fold where the linen disappears into leather.
+    base *= 1. - .23*stripeAt(grain.y-.122,.0045) - .14*stripeAt(grain.y-.143,.003);
+    rough = .89;
+  } else if(dye.w < 1.5 || (dye.w > 6.5 && dye.w < 8.5)) {
+    float wear = smoothstep(.26,.52,scuff);
+    base *= .46 + 1.81 * detail + .17*wear;
+    base *= clamp(.98+.82*patina+.59*nap+.084*ridge-.35*cleft-.228*tuck,.43,1.29);
+    base = mix(base,vec3(.493,.322,.178)*(.89+.28*wear),.84*stitches);
+    // Polished pressure points and dry, open-grained areas have distinct
+    // highlights. Leave the seam dull even in the nearest lantern pool.
+    rough = clamp(mix(.744,.461,wear)-.093*compression+.14*cleft+.09*tuck-.54*nap,.36,.92);
+    if(dye.w > 7.5) {
+      // The gold welts are filtered in cuff space instead of tiny geometry.
+      goldLine = stripeAt(abs(grain.y-.0578)-.0374,.0061);
+    } else if(dye.w > 6.5 && hand < .5) {
+      float angle = abs(fract(grain.x+.5)-.5)*6.28318;
+      float axial = abs(grain.y/3.4-.147);
+      float motif = (angle/.51 + axial/.068)*.028;
+      goldLine = stripeAt(motif-.028,.00165)+stripeAt(motif-.015,.0007);
+    }
+  } else if(dye.w < 2.5 || dye.w > 8.5) {
+    float knot = texture2D(hideTex,grain*vec2(1.,.23)).r;
+    float rings = sin(171.*grain.x + 13.*knot + 2.3*sin(grain.y*4.)) * (1.-smoothstep(.014,.031,fwidth(grain.x)));
+    base *= .43 + 1.39 * knot + .095*rings;
+    rough = .67;
+    if (dye.w > 8.5) {
+      float crossGrain = abs(sin(6.28318*grain.x));
+      goldLine = stripeAt(crossGrain-.81,.044);
+      base *= 1.-.31*smoothstep(1.81,1.865,grain.y);
+    }
+  } else if(dye.w < 3.5) {
+    goldLine = 1.;
+  }
+  goldLine=sat(goldLine);
+  vec3 goldTint = dye.w > 6.5 ? vec3(.88,.59,.21) : dye.rgb;
+  base = mix(base,goldTint*(.62+1.27*detail),goldLine);
+  metal = .77*goldLine;
+  rough = mix(rough,.25+detail*.34,goldLine);
+  rough = min(.98,rough+.23*sat(length(fwidth(n))));
+  base = pow(clamp(base,0.,1.),vec3(2.2));
+  float up = .5 + .5*dot(n,cameraBasis[1]);
+  vec3 sky = mix(vec3(.135,.164,.224),vec3(.365,.57,.92),up);
+  vec3 lit = base * (.8 * sky + mix(vec3(.18,.12,.08),vec3(.36,.43,.55),up));
+  lit += vec3(1.55,2.01,2.73)*response(light,v,n,base,rough,metal);
+  vec3 bounce = cameraBasis*normalize(vec3(-.3,.72,-.53));
+  lit += .53*vec3(.69,.85,1.)*response(bounce,v,n,base,rough,metal);
+  lit += sky * (.16*grazing+.21*metal*base+.015)*sq(1.-rough);
+  if(dye.w < .5) lit += vec3(.11,.21,.32)*grazing*(.19+.58*up);
+  for(int i=0; i<3; ++i){
+    if(beacons[i].w <= 0.) continue;
+    vec3 offset = (view*vec4(beacons[i].xyz,1.)).xyz-point;
+    float d2 = max(.001,dot(offset,offset));
+    float falloff = sq(sat(1.-d2/21.16))/(.76+d2);
+    vec3 source = beacons[i].w * falloff * vec3(10.,3.32,.66);
+    lit += source * (response(offset*inversesqrt(d2),v,n,base,rough,metal)+.019*base);
+  }
+  lit *= 1.23*glove.x;
+  lit *= (1.-.29*cleft-.16*tuck+.18*stitches)*(1.-.17*compression*(1.-glove.y));
+  lit = pow(clamp((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14),0.,1.),vec3(.454545));
+  if(dye.w > 3.5 && dye.w < 4.5) lit = mix(dye.rgb,lit,.36) * (.65 + .34*diffuse + .055*sin(255.*grain.y));
+  if(dye.w > 4.5 && dye.w < 5.5) {
+    vec3 crystal = mix(vec3(.22,.87,1.), vec3(1.,.17,.055), claw);
+    lit = crystal*(.62+.17*pull+.19*diffuse) + vec3(.39)*pow(glint,5.) + .16*grazing;
+  }
+  if(dye.w > 5.5 && dye.w < 6.5) {
+    // The sweep is already in the mesh. Let the fine fibres fan slightly
+    // away from the quill and keep one soft, mottled mark near the binding.
+    float v=grain.y;
+    float root=grain.x+v*v*(.011*grain.x-.006)+.002*(detail-.2);
+    float streak=.22*barbs(root*126.)+.14*barbs(root*263.+7.);
+    float stain=root+.031*barbs(root*37.)+.018*(detail-.2);
+    float marking=1.-smoothstep(.035,.108,abs(stain-.23));
+    vec3 vane=mix(lit,dye.rgb,.62);
+    vane*=mix(vec3(1.),vec3(.60,.55,.50),marking*(.84-.29*v));
+    float fade=.53+.47*smoothstep(.0,.21,v);
+    float sheen=.11*grazing+.16*abs(dot(n,light));
+    lit=vane*fade*(.68+sheen+streak+.155*v);
+  }
+  gl_FragColor = vec4(lit,1.);
+}
+`
+
+const fabric = 0,
+  hide = 1,
+  yew = 2,
+  brass = 3,
+  thread = 4,
+  crystal = 5,
+  feather = 6,
+  vambrace = 7,
+  cuff = 8,
+  inlaidYew = 9
+const leather = 0x633827,
+  darker = 0x3c201a,
+  gold = 0xe9ad50,
+  copper = 0xb57534
+const nockZ = -0.234,
+  drawZ = -0.437
+const restX = 0.031,
+  restY = 0.074
+const still = V.Zero()
+const row = (p: V, width: number, depth = width, motion = still): Row => ({ p, width, depth, motion })
+
+function makeHand(draw: boolean) {
+  const origin = draw ? new V(restX, restY, nockZ) : still
+  return { origin, pattern: new HandPattern(draw, origin, draw ? new V(0, 0, drawZ) : still) }
+}
+
+// While the menu is visible, move iso-surface extraction off the UI thread.
+// A very early start can use either hand already delivered. No match waits
+// on a worker, and a blocked Worker URL still gives identical geometry.
+const prepared = new Map<boolean, Glove>()
+let finishPrime: ((completed: boolean) => void) | undefined
+let cachedBow: ReturnType<BowGeometry['buffers']> | undefined
+
+export function primeGloves(): Promise<boolean> {
+  if (cachedBow || finishPrime || typeof Worker === 'undefined') return Promise.resolve(false)
+  return new Promise((resolve) => {
+    let worker: Worker
+    try {
+      worker = new Worker(new URL('./GloveWorker.ts', import.meta.url), { type: 'module' })
+    } catch {
+      resolve(false)
+      return
+    }
+    const finish = (completed: boolean) => {
+      if (finishPrime !== finish) return
+      finishPrime = undefined
+      worker.terminate()
+      resolve(completed)
+    }
+    finishPrime = finish
+    worker.onerror = (event) => {
+      event.preventDefault()
+      finish(false)
+    }
+    worker.onmessageerror = () => finish(false)
+    worker.onmessage = ({ data }: MessageEvent<{ draw: boolean; skin: Glove }>) => {
+      if (finishPrime !== finish) return
+      prepared.set(data.draw, data.skin)
+      if (prepared.size === 2) finish(true)
+    }
+    try {
+      for (const draw of [false, true]) {
+        const { pattern, origin } = makeHand(draw)
+        worker.postMessage(gloveInput(pattern, origin))
+      }
+    } catch {
+      finish(false)
+    }
+  })
+}
+
+if (import.meta.hot) import.meta.hot.dispose(() => finishPrime?.(false))
+
+// All parts share one immutable vertex stream. Each section records its
+// relaxed and fully drawn pose, including the nock, fingers and both strings.
+class BowGeometry {
+  private gloves: {
+    skin: Glove
+    origin: V
+    draw: boolean
+    shade: ReturnType<HandPattern['contactShade']>
+  }[] = []
+  private points: number[] = []
+  private indices: number[] = []
+  private flex: number[] = []
+  private colors: number[] = []
+  private tailoring: number[] = []
+  private uv: number[] = []
+  private seams: number[] = []
+
+  private tube(
+    path: Row[],
+    color: number,
+    finish: number,
+    sides = 12,
+    hint = V.Right(),
+    pattern?: HandPattern,
+    piece?: HandPiece,
+  ) {
+    let x = hint,
+      length = 0
+    const first = this.points.length / 3
+    for (let i = 0; i < path.length; i++) {
+      const { p, width, depth, motion } = path[i]
+      if (i) length += V.Distance(p, path[i - 1].p)
+      const direction = path[Math.min(path.length - 1, i + 1)].p
+        .subtract(path[Math.max(0, i - 1)].p)
+        .normalize()
+      if (Math.abs(V.Dot(x, direction)) > 0.995) x = Math.abs(direction.y) < 0.8 ? V.Up() : V.Forward()
+      const z = V.Cross(direction, x).normalize()
+      x = V.Cross(z, direction).normalize()
+      const start = this.points.length / 3
+      this.seams.push(start, start + sides)
+      for (let j = 0; j <= sides; j++) {
+        const angle = (Math.PI * 2 * j) / sides
+        const sleeve = piece?.profile === 'linen'
+        const buckle = sleeve ? linenFold(angle, length, pattern?.draw ? 1 : -1) : 0
+        const sin = Math.sin(angle),
+          cos = Math.cos(angle)
+        const u = sin * width * (1 + buckle)
+        const v = cos * depth * (1 + buckle)
+        const px = p.x + u * x.x + v * z.x,
+          py = p.y + u * x.y + v * z.y,
+          pz = p.z + u * x.z + v * z.z
+        this.points.push(px, py, pz)
+        this.flex.push(motion.x, motion.y, motion.z, finish)
+        this.uv.push(j / sides, length * 3.4)
+        let ambient = 1
+        if (sleeve) {
+          ambient = clamp(0.89 + 1.85 * buckle - 0.26 * Math.exp(-(((length - 0.034) / 0.013) ** 2)), 0.42, 1)
+        } else if (piece?.profile === 'arm') {
+          const distance = Math.min(Math.abs(length - 0.055), Math.abs(length - 0.247))
+          ambient = 0.6 + 0.4 * clamp((distance - 0.017) / 0.012, 0, 1)
+        }
+        this.tailoring.push(ambient, 0, 0)
+        const gain = clamp(1 + 1.35 * buckle, 0.7, 1.056) / 255
+        this.colors.push((color >> 16) * gain, ((color >> 8) & 255) * gain, (color & 255) * gain, 1)
+        if (i && j) {
+          const n = start + j
+          this.indices.push(n - sides - 2, n - sides - 1, n - 1, n - sides - 1, n, n - 1)
+        }
+      }
+    }
+    // Close the exposed ends of the bracer, bindings and rivets.
+    if (!piece || piece.profile === 'linen') return
+    for (const end of [0, path.length - 1]) {
+      const ring = first + end * (sides + 1)
+      const index = this.points.length / 3
+      const { p, motion } = path[end]
+      this.points.push(p.x, p.y, p.z)
+      this.flex.push(motion.x, motion.y, motion.z, finish)
+      this.uv.push(0.5, this.uv[ring * 2 + 1])
+      this.colors.push((color >> 16) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255, 1)
+      this.tailoring.push(0.72, this.tailoring[ring * 3 + 1], this.tailoring[ring * 3 + 2])
+      for (let j = 0; j < sides; j++) {
+        const edge = ring + j
+        if (end) this.indices.push(index, edge, edge + 1)
+        else this.indices.push(index, edge + 1, edge)
+      }
+    }
+  }
+
+  private bow() {
+    // Leather wrapping spirals up the handle. Reinforced bronze nocks
+    // follow the recurved limbs when the string bends them towards the eye.
+    this.tube([row(new V(0, -0.107, 0), 0.017), row(new V(0, 0.107, 0), 0.017)], darker, hide)
+    const wrapping: Row[] = []
+    for (let i = 0; i <= 176; i++) {
+      const theta = (i * Math.PI) / 8
+      wrapping.push(row(new V(0.021 * Math.sin(theta), -0.108 + i * 0.0011, 0.021 * Math.cos(theta)), 0.004))
+    }
+    this.tube(wrapping, leather, hide, 6, V.Up())
+    for (const side of [-1, 1]) {
+      const rim = (t: number, width: number) => row(new V(0, side * t, 0), width)
+      this.tube([rim(0.083, 0.023), rim(0.086, 0.026), rim(0.11, 0.026), rim(0.115, 0.018)], darker, hide, 20)
+      this.tube(
+        [rim(0.087, 0.026), rim(0.089, 0.027), rim(0.094, 0.027), rim(0.096, 0.026)],
+        copper,
+        brass,
+        20,
+      )
+      const rail = (u: number, scale = 1, x = 0, z = 0) => {
+        const y = 0.102 + 0.541 * u
+        const bend = 0.3 * u * u - 0.237 * u ** 8 - 0.046 * Math.sin(u * Math.PI)
+        const taper = 1 - 0.86 * clamp((u - 0.963) / 0.037, 0, 1)
+        const width = (0.023 - 0.013 * u + 0.003 * u ** 10) * scale * taper
+        const motion = new V(0, -side * 0.062 * u, -0.136 * u * u)
+        return row(new V(x, side * y, z - bend), width * 0.78, width, motion)
+      }
+      const limb: Row[] = []
+      for (let i = 0; i <= 60; i++) {
+        limb.push(rail(i / 60))
+      }
+      this.tube(limb, 0x995626, inlaidYew, 24)
+      // Same lozenge, chased pin and narrow horn bindings as the world bow.
+      const fillet = (u: number, side: number, r: number, lift = 0) => {
+        const ring = rail(u)
+        const p = ring.p.add(new V(ring.width * side, 0, -ring.depth * Math.sqrt(1 - side * side) - lift))
+        return row(p, r, r, ring.motion)
+      }
+      for (const edge of [-1, 1]) {
+        const line: Row[] = []
+        for (let j = 0; j <= 12; j++)
+          line.push(fillet(0.086 + (0.147 * j) / 12, edge * 0.81 * (1 - Math.abs(j - 6) / 6), 0.0016))
+        this.tube(line, gold, brass, 8)
+      }
+      this.tube(
+        [fillet(0.155, 0, 0.006), fillet(0.155, 0, 0.006, 0.003), fillet(0.155, 0, 0.002, 0.006)],
+        gold,
+        brass,
+        12,
+      )
+      for (const [a, b] of [
+        [0.025, 0.062],
+        [0.078, 0.101],
+        [0.755, 0.79],
+        [0.901, 0.919],
+        [0.953, 0.989],
+      ]) {
+        const collar: Row[] = []
+        for (let j = 0; j <= 6; j++)
+          collar.push(rail(a + ((b - a) * j) / 6, j === 0 || j === 6 ? 0.98 : 1.23))
+        this.tube(collar, a > 0.9 ? copper : gold, brass, 20)
+      }
+      const end = rail(0.934)
+      this.tube(
+        [
+          row(end.p, 0.00121, 0.00121, end.motion),
+          row(new V(restX, restY, nockZ), 0.00121, 0.00121, new V(0, 0, drawZ)),
+        ],
+        0xd8cbad,
+        thread,
+        6,
+      )
+    }
+  }
+
+  private arrow() {
+    const shaft = (z: number, r: number, w = r, x = 0, y = 0) =>
+      row(new V(restX + x, restY + y, nockZ + z), r, w, new V(0, 0, drawZ))
+    this.tube([shaft(0, 0.0051), shaft(0.897, 0.0051)], 0xbb8143, 10 + yew)
+    for (const offset of [0.024, 0.032, 0.18, 0.188, 0.824, 0.832]) {
+      this.tube(
+        [shaft(offset, 0.0053), shaft(offset + 0.002, 0.006), shaft(offset + 0.005, 0.0053)],
+        darker,
+        10 + hide,
+      )
+    }
+    this.tube(
+      [shaft(0.852, 0.008), shaft(0.865, 0.012), shaft(0.88, 0.012), shaft(0.89, 0.008)],
+      gold,
+      10 + brass,
+    )
+    this.tube([shaft(0.874, 0.011), shaft(0.89, 0.018, 0.029), shaft(0.954, 0.0001)], white, 10 + crystal, 4)
+    for (const j of [-1, 1]) {
+      this.tube(
+        [
+          shaft(0.865, 0.003, 0.003, 0, j * 0.036),
+          shaft(0.89, 0.004, 0.004, 0, j * 0.027),
+          shaft(0.95, 0.002),
+        ],
+        0xbde7ed,
+        10 + brass,
+        6,
+      )
+    }
+    for (let vane = 0; vane < 3; vane++) this.flight(vane)
+  }
+
+  private flight(vane: number) {
+    // Each flight has a fixed, distinct cut. The quill stays buried in the
+    // shaft while the filaments bow back towards the nock and curl outwards.
+    const sample = rng(0xb4771 + vane)
+    const rows = [0, 0.36, 0.72, 0.91, 1]
+    const count = 68
+    let previous: number[] = []
+    const tint = vane === 0 ? [0.87, 0.78, 0.65] : [0.83, 0.804, 0.752]
+    for (let i = 0; i <= count; i++) {
+      const u = i === 0 || i === count ? i / count : (i + 0.44 * (sample() - 0.5)) / count
+      const height = 0.00036 + 0.0146 * Math.sin(Math.PI * u) ** 0.57 * (1.38 - 0.82 * u)
+      const lean = 0.019 * (1 - Math.exp(-5 * u)) * (1 - u ** 3)
+      const curl = 0.13 + 0.035 * Math.cos(13 * u + vane)
+      const fray = (sample() - 0.53) * 0.075
+      const value = 0.941 + sample() * 0.088
+      const split = i > 2 && i < count - 2 && sample() < 0.185
+      const root = split ? 0.36 + sample() * 0.53 : 1
+      const gap = 0.00023 + sample() * 0.00094
+      const tip = (v: number, side: number) => {
+        const free = v > root ? (v - root) / (1 - root) : 0
+        const angle = (vane * 2 * Math.PI) / 3 + 0.12 + 0.19 * u + v * v * curl + side * free * 0.017
+        const reach = v * (1 + v * v * fray - free * (side < 0 ? 0.071 : 0.022))
+        const r = 0.00456 + height * reach
+        const z = 0.04 + 0.136 * u - lean * reach * (0.86 + 0.14 * reach) + side * gap * free * 0.55
+        const index = this.points.length / 3
+        this.points.push(restX + r * Math.sin(angle), restY + r * Math.cos(angle), nockZ + z)
+        this.uv.push(u, v)
+        this.flex.push(0, 0, drawZ, 10 + feather)
+        this.tailoring.push(1, 0, 0)
+        this.colors.push(tint[0] * value, tint[1] * value, tint[2] * value, 1)
+        return index
+      }
+      // The two banks of an opening share vertices below the split. Thin
+      // slits follow the barbs without removing a wedge of the whole vane.
+      const bank = rows.map((v) => tip(v, -1))
+      if (i) {
+        for (let j = 1; j < rows.length; j++) {
+          this.indices.push(previous[j - 1], bank[j - 1], bank[j], previous[j - 1], bank[j], previous[j])
+        }
+      }
+      previous = rows.map((v, j) => (v > root ? tip(v, 1) : bank[j]))
+    }
+  }
+
+  private hand(draw: boolean) {
+    const { origin, pattern } = makeHand(draw)
+    const finishes = { fabric, hide, brass, vambrace, cuff }
+    const skin = prepared.get(draw) ?? gloveSurface(gloveInput(pattern, origin))
+    this.gloves.push({ skin, origin, draw, shade: pattern.contactShade() })
+    for (const piece of pattern.pieces) {
+      if (piece.profile === 'finger' || piece.profile === 'palm') continue
+      this.tube(
+        piece.rings,
+        piece.tint,
+        finishes[piece.finish] + (draw ? 20 : 0),
+        piece.sides,
+        piece.hint,
+        pattern,
+        piece,
+      )
+    }
+  }
+
+  buffers() {
+    this.bow()
+    this.arrow()
+    this.hand(false)
+    this.hand(true)
+    const normals = (points: number[]) => {
+      const out: number[] = []
+      VertexData.ComputeNormals(points, this.indices, out)
+      for (let i = 0; i < this.seams.length; i += 2) {
+        const a = this.seams[i] * 3,
+          b = this.seams[i + 1] * 3
+        for (let k = 0; k < 3; k++) out[a + k] = out[b + k] = (out[a + k] + out[b + k]) * 0.5
+      }
+      return out
+    }
+    const drawn = this.points.map((v, i) => v + this.flex[Math.floor(i / 3) * 4 + (i % 3)])
+    const restNormals = normals(this.points)
+    const drawNormals = normals(drawn)
+    const vertices = this.gloves.reduce((n, g) => n + g.skin.positions.length / 3, this.points.length / 3)
+    const triangles = this.gloves.reduce((n, g) => n + g.skin.indices.length, this.indices.length)
+    const positions = new Float32Array(vertices * 3)
+    const indices = vertices < 65536 ? new Uint16Array(triangles) : new Uint32Array(triangles)
+    const normal = new Float32Array(vertices * 3)
+    const drawnNormal = new Float32Array(vertices * 3)
+    const colors = new Float32Array(vertices * 4)
+    const uvs = new Float32Array(vertices * 2)
+    const flex = new Float32Array(vertices * 4)
+    const tailoring = new Float32Array(vertices * 3)
+    positions.set(this.points)
+    indices.set(this.indices)
+    normal.set(restNormals)
+    drawnNormal.set(drawNormals)
+    colors.set(this.colors)
+    uvs.set(this.uv)
+    flex.set(this.flex)
+    tailoring.set(this.tailoring)
+    let start = this.points.length / 3,
+      next = this.indices.length
+    // Add the pressure offsets to the nock travel. The same pull weight
+    // interpolates the pressure-corrected normals in the vertex shader.
+    for (const { skin, origin, draw, shade } of this.gloves) {
+      for (let i = 0; i < skin.indices.length; i++) indices[next++] = start + skin.indices[i]
+      normal.set(skin.normals, start * 3)
+      drawnNormal.set(skin.loadedNormals, start * 3)
+      uvs.set(skin.uv, start * 2)
+      tailoring.set(skin.traits, start * 3)
+      for (let i = 0; i < skin.positions.length / 3; i++) {
+        const k = 3 * i,
+          weight = skin.traits[k + 1],
+          j = 3 * (start + i),
+          m = 4 * (start + i)
+        positions[j] = skin.positions[k] + origin.x
+        positions[j + 1] = skin.positions[k + 1] + origin.y
+        positions[j + 2] = skin.positions[k + 2] + origin.z
+        flex[m] = skin.pressure[k]
+        flex[m + 1] = skin.pressure[k + 1]
+        flex[m + 2] = (draw ? drawZ : 0) + skin.pressure[k + 2]
+        flex[m + 3] = draw ? 20 + hide : hide
+        colors[m] = 0.307 + 0.064 * weight
+        colors[m + 1] = 0.166 + 0.04 * weight
+        colors[m + 2] = 0.123 + 0.021 * weight
+        colors[m + 3] = weight
+        tailoring[j] *= shade(skin.positions[k], skin.positions[k + 1], skin.positions[k + 2])
+        tailoring[j + 1] = 1
+      }
+      start += skin.positions.length / 3
+    }
+    return { positions, indices, normals: normal, colors, uvs, drawnNormal, flex, tailoring }
+  }
+
+  static mesh(scene: Scene) {
+    finishPrime?.(false)
+    cachedBow ??= new BowGeometry().buffers()
+    prepared.clear()
+    // Only CPU arrays survive a rematch. Each scene owns fresh GPU buffers.
+    const { drawnNormal, flex, tailoring, ...attributes } = cachedBow
+    const data = Object.assign(new VertexData(), attributes)
+    const mesh = new Mesh('first person recurve', scene)
+    data.applyToMesh(mesh)
+    mesh.setVerticesData('drawnNormal', drawnNormal, false, 3)
+    mesh.setVerticesData('flex', flex, false, 4)
+    mesh.setVerticesData('tailoring', tailoring, false, 3)
+    return mesh
+  }
+}
+const white = 0xffffff
+
+export class ViewBow {
+  private mesh: Mesh
+  private material: ShaderMaterial
+  private owned: Texture[] = []
+  private matrix = Matrix.Identity()
+  private grip = new V()
+  private previous = -1
+  private raised = 0
+  private previousCharge = 0
+  private releaseCharge = 0
+  private readonly beacons = new Array<number>(12).fill(0)
+  private readonly nearest = new Array<number>(3)
+
+  constructor(
+    scene: Scene,
+    private readonly light: Lighting,
+  ) {
+    this.mesh = BowGeometry.mesh(scene)
+    this.mesh.alwaysSelectAsActiveMesh = true
+    this.mesh.isPickable = false
+    this.mesh.applyFog = false
+    this.mesh.setEnabled(false)
+    this.material = new ShaderMaterial(
+      'bow in hand',
+      scene,
+      { vertexSource, fragmentSource },
+      {
+        attributes: ['position', 'normal', 'drawnNormal', 'color', 'uv', 'flex', 'tailoring'],
+        uniforms: [
+          'projection',
+          'view',
+          'moon',
+          'beacons',
+          'pose',
+          'grip',
+          'pull',
+          'handPull',
+          'raised',
+          'recoil',
+          'loaded',
+          'claw',
+        ],
+        samplers: ['hideTex', 'clothTex'],
+      },
+    )
+    const texture = (name: string) => {
+      const path = media('/art/' + name + '.webp')
+      const found = scene.getTextureByName(path)
+      if (found) return found
+      const map = new Texture(path, scene)
+      this.owned.push(map)
+      return map
+    }
+    this.material.setTexture('hideTex', texture('leather'))
+    this.material.setTexture('clothTex', texture('weave'))
+    this.material.setVector3('moon', light.moon)
+    this.material.backFaceCulling = false
+    this.mesh.material = this.material
+  }
+
+  private illuminate(actor: Actor, time: number) {
+    // Keep the nearest lamp positions in world coordinates. The shader
+    // converts them with the same view matrix used to render the scene.
+    const ranks = this.nearest,
+      data = this.beacons
+    ranks.fill(36)
+    data.fill(0)
+    for (const lamp of this.light.lamps) {
+      const d = distanceSq(actor, lamp)
+      if (d >= ranks[2]) continue
+      let i = 2
+      while (i > 0 && d < ranks[i - 1]) {
+        ranks[i] = ranks[i - 1]
+        data.copyWithin(i * 4, (i - 1) * 4, i * 4)
+        i--
+      }
+      ranks[i] = d
+      const k = 4 * i
+      data[k] = lamp.x
+      data[k + 1] = lamp.y
+      data[k + 2] = lamp.z
+      data[k + 3] =
+        (1 - d / 196) * (1 + 0.045 * Math.sin(time * 11 + lamp.z) + 0.025 * Math.cos(time * 17 + lamp.x))
+    }
+    this.material.setArray4('beacons', data)
+  }
+
+  render(actor: Actor, time: number, mix: number) {
+    const visible = mix > 0 && actor.hp > 0
+    this.mesh.setEnabled(visible)
+    const dt = clamp(time - this.previous, 0, 0.1)
+    this.previous = time
+    const charge = clamp(actor.charge / MAX_CHARGE, 0, 1)
+    const age = COOLDOWN - actor.cooldown
+    if (!actor.cooldown) this.releaseCharge = 0
+    else if (this.previousCharge > 0) this.releaseCharge = this.previousCharge
+    this.previousCharge = charge
+    this.raised += ((actor.charging || age < 0.11 ? 1 : 0) - this.raised) * (1 - Math.exp(-dt * 19))
+    if (!visible) return
+    this.illuminate(actor, time)
+
+    const motion = clamp(Math.hypot(actor.vx, actor.vz) / actor.speed, 0, 1)
+    const relax = actor.cooldown > 0 ? this.releaseCharge * Math.exp(-30 * age) * Math.cos(77 * age) : 0
+    const recoil = actor.cooldown > 0 ? Math.sin((Math.PI * age) / COOLDOWN) : 0
+    const recover = clamp(1 - actor.cooldown / 0.115, 0, 1)
+    const loaded = recover * recover * (3 - 2 * recover)
+    const raised = this.raised
+    // Keep the grip, arrow and release motion visible when drawing through
+    // a fast turn. Use the existing arm lift so re-aiming stays continuous.
+    const lower = Math.min(1 - clamp(mix, 0, 1), 0.75 - 0.33 * raised) ** 2
+    this.grip.set(
+      -0.31 + 0.128 * raised + 0.014 * Math.sin(time * 8) * motion - 0.18 * lower,
+      -0.24 +
+        0.081 * raised +
+        0.009 * motion * Math.sin(time * 16) +
+        0.003 * Math.cos(time * 3) -
+        1.22 * lower,
+      0.916 + 0.009 * raised + 0.024 * recoil,
+    )
+    Quaternion.RotationYawPitchRoll(
+      0.04 + 0.028 * raised,
+      0.15 - 0.2 * raised - 0.11 * recoil,
+      -0.36 + 0.27 * raised - 0.25 * lower,
+    ).toRotationMatrix(this.matrix)
+    this.material.setMatrix('pose', this.matrix)
+    this.material.setVector3('grip', this.grip)
+    this.material.setFloat('raised', raised)
+    this.material.setFloat('pull', charge + relax)
+    this.material.setFloat('handPull', charge + this.releaseCharge * (1 - loaded))
+    this.material.setFloat('recoil', recoil)
+    this.material.setFloat('loaded', loaded)
+    this.material.setFloat('claw', Number(actor.claw))
+  }
+
+  dispose() {
+    this.mesh.dispose()
+    this.material.dispose()
+    for (const map of this.owned) map.dispose()
+  }
+}

@@ -1,0 +1,266 @@
+#hud {
+  --pad: clamp(14px, 2.3vmin, 28px);
+  --map: clamp(164px, min(18vw, 25vh), 258px);
+  --mint: #56f5c7;
+  pointer-events: none;
+  font-size: clamp(13px, min(1.1vw, 1.83vh), 18px);
+  font-variant-numeric: tabular-nums;
+}
+#hud .hud-paint { position: absolute; width: 0; height: 0 }
+#hud .glass {
+  background: linear-gradient(165deg, #4660783b, transparent 46%),
+    linear-gradient(125deg,#0b1d30ed,#051021d6);
+  border: 1px solid #a7c5d858;
+  border-top-color: #d4eaff87;
+  box-shadow: inset 0 1px 0 #eff9ff19, inset 0 -1px 0 #030e1fb5, 0 4px 14px #01091947;
+  border-radius: .7em;
+}
+#hud .vitals, #hud .score, #hud .intel { position: absolute; top: var(--pad) }
+
+/* Health and active powers */
+#hud .vitals { left: var(--pad); display: grid; justify-items: start; gap: .56em }
+#hud .goal-tip { display:flex; align-items:center; max-width:29vw; gap:.5em; padding:.55em .85em; color:#e0edfd; font-size:.93em }
+#hud .goal-tip img { width:1.45em }
+#hud .hearts { display: flex; gap: .27em; padding: .6em .85em; align-items: center }
+#hud .hearts i { display: flex; font-size: 1.4em }
+#hud .hearts svg { fill: #0e1d34; stroke: #426383; stroke-width: 1.45; filter: drop-shadow(0 2px #0308158c) }
+#hud .hearts .filled svg { fill: url(#hp-red); stroke: #ffb2ad }
+#hud .hearts.flinch { animation: hud-flinch .22s ease-out }
+@keyframes hud-flinch { from { transform: translateX(-3px); border-color: #ff635c; box-shadow: 0 0 18px #dc294b66 } }
+#hud .buffs { display: flex; flex-wrap: wrap; gap: .38em; max-width: 32vw }
+#hud .buffs>div {
+  position: relative; display: flex; align-items: center; gap: .12em;
+  height: 2.4em; padding: .22em .55em; border-radius: .56em; overflow: hidden;
+}
+#hud .buffs b { margin-left: .36em; font-size: .88em; color: white }
+#hud .buffs i { position: absolute; inset: auto 0 0; height: 3px; background: currentColor; transform-origin: left }
+#hud .feed { display: grid; gap: .35em; justify-items: start; font-size: .92em }
+#hud .feed div {
+  display: flex; align-items: center; gap: .7em; padding: .3em 1.5em .3em .7em;
+  background: linear-gradient(90deg,#05192fc9, #05192fad 85%, transparent);
+  border-left: 2px solid #e7c687;
+  animation: hud-entry .2s ease-out;
+}
+@keyframes hud-entry { from { opacity: 0; transform: translateX(-.7em) } }
+#hud .feed svg { color: #ff7d72; transform: rotate(45deg) }
+#hud .feed strong { color: var(--cyan) }
+
+/* Clock and level */
+#hud .score {
+  left: 50%; transform: translateX(-50%); width: 13.7em;
+  padding: .48em 1em .74em; border-radius: 1em;
+}
+#hud .clock { display: flex; align-items: center; justify-content: center; gap: .24em; font-size: 2em; line-height: 1.12 }
+#hud .clock svg { width: .82em; height: .82em; color: var(--cyan) }
+#hud .clock b { font-weight: 850; letter-spacing: .03em; text-shadow: 0 2px 4px #001125 }
+#hud .clock.urgent, #hud .clock.urgent svg { color: #ff7769 }
+#hud .clock.urgent svg { animation: hud-shield .5s alternate infinite }
+#hud .level { display: flex; justify-content: space-between; margin: .23em 0; font-size: .89em }
+#hud .level strong { color: var(--gold); font-weight: 850 }
+#hud .level span { color: var(--cyan) }
+#hud .xp-track { height: .39em; background: #2e485f; border-radius: 1em; overflow: hidden }
+#hud .xp-track i {
+  display: block; height: 100%; background: linear-gradient(90deg,#158fae,#70e6ff 76%,#f6ffff);
+  border-radius: 1em; transform-origin: left; transition: transform .16s;
+}
+
+/* Map and live ranking */
+#hud .intel { right: var(--pad); width: var(--map); display: grid; gap: .62em }
+#hud .radar { position: relative; padding: .35em; border-color: #9edfff95 }
+#hud .radar canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: .5em }
+#hud .map-key {
+  display: flex; align-items: center; justify-content: space-between;
+  color: #b7cde3; padding: .38em .22em .04em; font-size: .79em; line-height: 1.35;
+}
+#hud .map-key b {font-family: system-ui, sans-serif}
+#hud .map-key span {display: flex; align-items: center; gap:.3em; color:var(--gold)}
+#hud .map-key svg {fill:currentColor; width:1.14em; height:1.14em}
+#hud .map-key em {font-style:normal}
+#hud .map-key kbd {padding:0 .33em; border:1px solid #8196b1; border-radius:.27em; font:inherit}
+#hud .intel.expanded { width: min(calc(50vw - var(--pad) - 7.55em),76vh,640px) }
+#hud .intel.expanded .standings {display: none}
+#hud .intel.expanded .map-key {font-size:1em}
+#hud .intel.expanded kbd::after {content:" 松开还原"}
+#hud .standings {
+  padding: .35em; font-size: .93em;
+  background: #06162be0;
+  /* Reserve the normal grid row. Do not slide text through a target. */
+  transform: translateY(var(--drop, 0px));
+  transition: background-color .18s, border-color .18s, box-shadow .18s;
+}
+#hud .standings.clear {
+  background-color: #06162b40; border-color: #a7c5d82b;
+  box-shadow: none;
+  text-shadow: 0 1px 2px #010611, 0 0 3px #010611, 0 0 6px #010611;
+  transition-duration: .075s;
+}
+#hud .standings.clear .rank.own {background: #0651665e}
+#hud .board-title, #hud .rank {
+  display: grid; align-items: center; grid-template-columns: 17% 33% 27% 23%;
+  text-align: right; padding: 0 .5em 0 .1em;
+}
+#hud .board-title {
+  font-size: .82em; color: #a7c6e6; margin-bottom: .23em;
+  padding-block: .35em .46em; border-bottom: 1px solid #8dc4ff38;
+}
+#hud .board-title strong { grid-column: span 2; text-align: left; padding-left: .5em; letter-spacing: .06em }
+#hud .rank { height: 1.77em; border-radius: .35em }
+#hud .rank b { color: #b5cee7; text-align: center; font-size: .87em }
+#hud .rank b svg, #hud .enemy svg { color: var(--gold); fill: currentColor; vertical-align: middle }
+#hud .rank span { padding-left: .48em; text-align: left }
+#hud .rank small { color: #bdd4ec; font-size: .84em }
+#hud .rank strong { font-weight: 800 }
+#hud .rank:first-child { color: var(--gold) }
+#hud .rank.own {
+  color: #a8f7ff; background: linear-gradient(90deg,#167a9d88,#26cbf22b);
+  box-shadow: inset 2px 0 0 var(--cyan);
+}
+#hud .own small, #hud .own b { color: inherit }
+
+/* In-world tags */
+#hud .enemy {
+  /* Dimensions correspond to layoutPlates(). Keep motion at exact projection speed. */
+  position: absolute; left: 0; top: 0; width: 6.25em; height: 2.35em;
+  text-align: center; line-height: 1; white-space: nowrap;
+  text-shadow: 0 1px 2px #000b16, 0 0 3px #021122;
+  color: #f5fbff;
+  --accent: #bacdde;
+  contain: layout style;
+}
+#hud .enemy div {
+  display: flex; justify-content: center; align-items: center; gap: .28em;
+  height: 1.42em;
+  background: linear-gradient(90deg,transparent,#041121bd 20% 80%,transparent);
+}
+#hud .enemy b { font-weight: 750 }
+#hud .enemy svg { display: none; width: .98em; height: .98em }
+#hud .enemy.leader { --accent: #ffdc80; color: #ffebba }
+#hud .enemy.through:not(.leader) { --accent: var(--cyan) }
+#hud .enemy.through div {
+  border-radius: .35em .35em 0 0;
+  background: linear-gradient(90deg, #07172696, #061527e0 50%, #07172696);
+}
+#hud .enemy.leader svg { display: inline }
+#hud .enemy small { color: var(--accent); font-weight: 700; font-size: .8em }
+#hud .enemy em {
+  position: absolute; left: var(--pin); top: 100%; height: var(--stem); width: 1px;
+  background: linear-gradient(#bbcfe164,var(--accent));
+  transform-origin: 50% 0; transform: translateX(-50%) rotate(var(--tilt));
+  filter: drop-shadow(0 1px 1px #020c18);
+}
+#hud .enemy em::after {
+  content: ''; position: absolute; left: 50%; top: 100%;
+  width: 0; height: 0;
+  border-left: .23em solid transparent; border-right: .23em solid transparent;
+  border-top: .24em solid var(--accent); transform: translateX(-50%);
+}
+#hud .enemy i {
+  position: relative; display: block; height: .42em; border-radius: 2px;
+  background: #080f1bee; box-shadow: 0 0 0 1px #050b16e0, 0 1px 3px #0008;
+  overflow: hidden;
+}
+#hud .enemy i::before,
+#hud .enemy i::after {
+  content: ''; position: absolute; inset: 0; transform-origin: left;
+  transform: scaleX(var(--hp));
+}
+#hud .enemy i::before {
+  background: #ffda9d;
+  transition: transform .32s .08s ease-out;
+}
+#hud .enemy i::after {
+  /* The mask stays in screen space while the damage echo trails the fill. */
+  background: linear-gradient(#ff9691, #f44855 55%, #cd2e42);
+  transition: transform .075s ease-out;
+}
+#hud .enemy i:first-of-type {
+  mask-image: repeating-linear-gradient(90deg,black 0 calc(var(--segment) - 1px),#0004 calc(var(--segment) - 1px) var(--segment));
+}
+#hud .enemy i+i { height: .2em; margin-top: .12em; visibility: hidden }
+#hud .enemy.armored i+i { visibility: visible }
+#hud .enemy i+i::before, #hud .enemy i+i::after { transform: scaleX(var(--armor)) }
+#hud .enemy i+i::after { background: var(--mint) }
+#hud .enemy.protected { --accent: #9affed }
+#hud .enemy.protected i {
+  box-shadow: 0 0 0 1.5px var(--cyan), 0 0 8px var(--cyan);
+  animation: hud-shield .5s alternate infinite;
+}
+@keyframes hud-shield { to { opacity: .58 } }
+
+/* Reticle, incoming direction and combat feedback */
+#hud .crosshair, #hud .damage-arc {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
+  display: grid; justify-items: center; color: white;
+}
+#hud .crosshair svg { width: 4.2em; height: 4.2em; filter: drop-shadow(0 1px 2px #00142f) drop-shadow(0 0 1px #021326) }
+#hud .point { stroke: none; fill: currentColor }
+#hud .ticks, #hud .hit { transform-box: fill-box; transform-origin: center }
+#hud .ticks { transform: scale(calc(1 - .54 * var(--charge))); stroke-width: 2.6 }
+#hud .charge { stroke-dasharray: var(--charge) 1; stroke-linecap: butt; stroke-width: 2.5; color: var(--cyan) }
+#hud .full, #hud .full .charge { color: var(--gold) }
+#hud .full .charge { filter: drop-shadow(0 0 4px #ffe349aa) }
+#hud .crosshair span {
+  display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%,200%); white-space: nowrap; font-size: .88em;
+  background: #0a152cb5; border-radius: .38em; padding: .13em .55em; color: #c4cbd9;
+}
+#hud .short span { display: block }
+#hud .short .ticks, #hud .short .point { color: #bcc4cd }
+#hud .hit, #hud .obstacle, #hud .blocked .point { display: none }
+#hud .blocked .obstacle { display: block; color: #ff535d; stroke-width: 3 }
+#hud .confirmed .hit, #hud .kill .hit { display: block; color: white; stroke-width: 3.1; animation: hud-hit .17s ease-out }
+#hud .kill .hit { color: #ff364e; transform: scale(1.4) }
+#hud .kill .ticks, #hud .confirmed .ticks { opacity: .34 }
+@keyframes hud-hit { from { transform: scale(1.92); stroke-width: 3.8 } }
+#hud .damage-edge { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse,transparent 49%,#f5224166) }
+#hud .damage-arc svg { width: 27vmin; height: 27vmin; fill: #ff2945; stroke: #ff5865; stroke-width: .7; filter: drop-shadow(0 0 4px #cf1222) }
+#hud .notices, #hud .life-status, #hud .fallback {
+  position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap;
+}
+#hud .notices {
+  top: max(20%, calc(var(--pad) + 5.7em)); display: grid; justify-items: center; gap: .16em;
+  text-align: center; color: #98f3ff; font-size: 1.12em; font-weight: 800;
+  text-shadow: 0 1px 3px #001125,0 0 5px #001125;
+}
+#hud .notices div {
+  background: linear-gradient(90deg,transparent,#071424bc 22% 78%,transparent);
+  padding: .02em 1.6em; animation: hud-lift .21s ease-out;
+}
+#hud .notices span { display: contents }
+#hud .verdict div {
+  display: flex; align-items: center; gap: .48em;
+  color: #97ffeb; letter-spacing: .02em; padding-block: .1em;
+  background: linear-gradient(90deg,transparent,#061829dc 21% 79%,transparent);
+}
+#hud .verdict svg { width: 1em; height: 1em; color: var(--mint) }
+#hud .verdict .finisher { color: #ffefbd }
+#hud .finisher svg { color: var(--gold) }
+#hud .gains div { font-size: .93em }
+@keyframes hud-lift { from { opacity: .6; transform: translateY(.35em) } }
+#hud .life-status:not(:empty) {
+  bottom: max(13%, calc(var(--pad) + 3.3em)); display: flex; align-items: center; gap: .6em;
+  color: var(--cyan); border-radius: .6em; padding: .5em 1em; font-size: 1.08em;
+  background: linear-gradient(155deg,#18314de8,#030e1ce6);
+  border: 1px solid #b4d5e564;
+  box-shadow: 0 2px 12px #02112255;
+}
+#hud .life-status strong { color: #ffbdb7; padding-right: .6em; border-right: 1px solid #d6eaff54 }
+#hud .fallback { bottom: var(--pad); padding: .4em .96em; font-size: .88em; color: #daf2ff }
+
+@media(max-height: 540px) {
+  #hud { --map: 146px; --pad: 8px; font-size: 12px }
+  #hud .rank { height: 1.55em }
+}
+@media(max-width: 630px) {
+  #hud .intel.expanded {width:min(86vw,70vh); z-index:2}
+  #hud .map-key b {display:none}
+  #hud { font-size: 11px; --map: min(31vw, 132px); --pad: 8px }
+  #hud .hearts { font-size: .8em; padding: .5em }
+  #hud .score { width: 10em; padding-inline: .75em }
+  #hud .standings { padding: .15em }
+  #hud .clock { font-size: 1.7em }
+}
+@media(max-width: 380px) {
+  #hud .score { left: var(--pad); top: 5em; transform: none }
+  #hud .vitals { top: 0; margin-top: var(--pad) }
+  #hud .buffs { margin-top: 7em }
+}

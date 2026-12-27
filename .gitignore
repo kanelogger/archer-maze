@@ -1,0 +1,8 @@
+node_modules/
+dist/
+output/
+.impeccable/
+.env
+.env.*
+!.env.example
+.DS_Store

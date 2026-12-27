@@ -1,0 +1,211 @@
+import { Scene } from '@babylonjs/core/scene'
+import type { Engine } from '@babylonjs/core/Engines/engine'
+import { SceneInstrumentation } from '@babylonjs/core/Instrumentation/sceneInstrumentation'
+import { GameSimulation } from '../core/GameSimulation'
+import { STEP } from '../config/balance'
+import { aim } from '../core/collision'
+import { ShoulderCamera } from './ShoulderCamera'
+import { WorldScene } from './WorldScene'
+import { Presentation } from './Presentation'
+import { HudOverlay } from '../ui/HudOverlay'
+import type { Controls } from './Controls'
+import type { SoundEngine } from '../audio/SoundEngine'
+
+export class MatchSession {
+  readonly game: GameSimulation
+  private readonly scene: Scene
+  private readonly meter: SceneInstrumentation
+  private readonly view: ShoulderCamera
+  private readonly world: WorldScene
+  private readonly motion: Presentation
+  private hud?: HudOverlay
+  private constructed: boolean
+  private prepared: boolean
+  private nextShader = -1
+  private shaderWait?: number
+  private accumulator = 0
+  private loadStarted = 0
+  private primed = false
+  ready = false
+
+  constructor(
+    readonly seed: number,
+    engine: Engine,
+    private controls: Controls,
+    private sound: SoundEngine,
+    staged = false,
+  ) {
+    this.constructed = !staged
+    this.prepared = !staged
+    this.game = new GameSimulation(seed)
+    this.motion = new Presentation(this.game.actors)
+    this.scene = new Scene(engine)
+    // Only Controls handles mouse input. Babylon's default pointer capture suppresses
+    // the mouse events used for simultaneous right-drag and left-button charging.
+    this.scene.detachControl()
+    this.meter = new SceneInstrumentation(this.scene)
+    try {
+      this.view = new ShoulderCamera(this.scene, this.game.maze)
+      this.view.update(this.game.actors[0], 0)
+      this.world = new WorldScene(this.scene, this.game, seed, staged)
+    } catch (error) {
+      this.meter.dispose()
+      this.scene.dispose()
+      throw error
+    }
+  }
+
+  start() {
+    this.hud ??= new HudOverlay(this.game)
+    this.motion.save()
+    this.loadStarted = performance.now()
+    this.controls.start(this.game.actors[0])
+    this.sound.start(this.game)
+  }
+
+  /** CPU assembly and shader submission only. Before the click there is no
+   * HUD, input capture, running clock, audio playback or rendered frame. */
+  prepare(budgetMs: number): boolean {
+    if (this.prepared) return true
+    const deadline = performance.now() + budgetMs
+    if (!this.constructed) {
+      this.constructed = this.world.prepare(deadline)
+      if (!this.constructed || performance.now() >= deadline) return false
+    }
+    if (this.scene.isLoading) return false
+    // Populate the actual instance buffers first, so Babylon selects the
+    // same shader variants as the first render rather than unused fallbacks.
+    if (this.nextShader < 0) {
+      this.view.present(this.game.actors[0])
+      this.world.render(0, this.view.distance, this.motion.sample(0), 0, this.view.weaponMix, true)
+      this.nextShader = 0
+    }
+    while (this.nextShader < this.scene.meshes.length) {
+      if (performance.now() >= deadline) return false
+      const mesh = this.scene.meshes[this.nextShader++]
+      if (mesh.isEnabled()) mesh.isReady(true)
+    }
+    // Check only active variants. Inactive particle and view meshes can
+    // switch defines before their first use; compiling those here is wasted.
+    this.shaderWait ??= performance.now()
+    if (performance.now() - this.shaderWait < 150 && !this.activeShadersReady()) return false
+    this.prepared = true
+    return true
+  }
+
+  private activeShadersReady() {
+    return this.scene.meshes.every((m) => !m.isEnabled() || m.isReady(true))
+  }
+
+  // Don't charge a player any match time for downloading textures, filling
+  // the first frame's vertex buffers or compiling the initial shader variants.
+  warmUp() {
+    if (this.ready) return
+    const elapsed = performance.now() - this.loadStarted
+    if (elapsed > 15000) throw new Error('Battlefield failed to initialize')
+    if (!this.prepared) {
+      this.prepare(7)
+      return
+    }
+    if (this.scene.isLoading) return
+    // Prime the first-person shader behind the overlay, then spend the next
+    // animation frame presenting the real camera. Never render both in one frame.
+    this.ready = this.primed
+    // Locking needs the original click. Clear the input accumulated behind
+    // the loading overlay without releasing that lock or requesting it twice.
+    if (this.ready) this.controls.reset(this.game.actors[0])
+    this.frame(0)
+    if (!this.primed) {
+      this.primed = this.activeShadersReady()
+    }
+  }
+
+  stop() {
+    this.controls.stop()
+    this.game.cancelDraw()
+    this.sound.stop()
+    this.accumulator = 0
+  }
+
+  frame(delta: number) {
+    const { game, controls, view, world, hud, sound } = this
+    if (!hud) throw Error('The session must be started before rendering')
+    const player = game.actors[0]
+    this.accumulator = Math.min(this.accumulator + delta, 5 * STEP)
+    while (this.accumulator >= STEP && !game.done) {
+      this.accumulator -= STEP
+      const command = player.hp ? controls.read(view.shotOrigin) : undefined
+      this.motion.save()
+      game.step(command)
+      sound.update(game)
+      for (const e of game.events) {
+        if (!e.actor && (e.type === 'kill' || e.type === 'respawn')) {
+          // Preserve the held map and right drag across spectator time.
+          // Movement, shots and the old heading never enter the next life.
+          controls.reset(player, { keepView: true })
+        }
+        world.event(e)
+        hud.event(e)
+        sound.play(e, player)
+      }
+      view.update(player, STEP)
+      world.step()
+    }
+    sound.draw(player.charging)
+    const alpha = this.accumulator / STEP
+    const pose = this.motion.sample(alpha)
+    view.present(pose[0])
+    world.render(delta, view.distance, pose, alpha, view.weaponMix, !this.ready)
+    this.scene.render()
+    hud.render(
+      aim(game.maze, player, game.actors, player.charge, view.camera.position),
+      controls.fallback,
+      view.project,
+      view.weaponMix ? 0 : view.distance,
+      controls.mapExpanded,
+    )
+  }
+
+  stats() {
+    const scene = this.scene,
+      engine = scene.getEngine()
+    const observers = [engine, scene, this.view.camera].reduce(
+      (count, source) =>
+        count +
+        Object.entries(source).reduce(
+          (n, [key, obj]) => (key.endsWith('Observable') && obj?.observers ? n + obj.observers.length : n),
+          0,
+        ),
+      0,
+    )
+    return {
+      meshes: scene.meshes.length,
+      materials: scene.materials.length,
+      textures: scene.textures.length,
+      observers,
+      scenes: engine.scenes.length,
+      drawCalls: this.meter.drawCallsCounter.current,
+      fps: Math.round(engine.getFps()),
+      width: engine.getRenderWidth(),
+      height: engine.getRenderHeight(),
+      camera: this.view.camera.position.asArray(),
+      fov: this.view.camera.fov,
+      arm: this.view.distance,
+      closeMix: this.view.closeMix,
+      time: this.game.time,
+      ready: this.ready,
+      audio: this.sound.stats(),
+      seed: this.seed,
+      fallback: this.controls.fallback,
+    }
+  }
+
+  dispose() {
+    if (this.hud) {
+      this.stop()
+      this.hud.dispose()
+    }
+    this.meter.dispose()
+    this.scene.dispose()
+  }
+}

@@ -216,6 +216,24 @@ const effects = {
     ['noise', 468, 243, 0.39, 0.212, 0.014],
     ['noise', 1593, 509, 0.17, 0.254, 0.031, 0.032],
   ],
+  // Crisp dual-dagger slash: tight air slice followed by a brisk wind shear
+  // and a subtle high steel edge so it reads as a blade cut, not a bowstring.
+  slash: [
+    ['noise', 4620, 980, 0.44, 0.145, 0, 0.008],
+    ['noise', 2480, 560, 0.31, 0.175, 0.01, 0.012],
+    ['tone', 2960, 2640, 0.048, 0.115, 0.003, 0.003],
+    ['tone', 4420, 4120, 0.028, 0.088, 0.006, 0.002],
+    ['noise', 1540, 410, 0.18, 0.155, 0.032, 0.014],
+  ],
+  // Sharp dagger impact accent: faster metallic entry transient and steel
+  // edge bite atop a tighter low thump to distinguish melee hits from arrows.
+  cleave: [
+    ['noise', 4480, 1180, 0.49, 0.078, 0, 0.0015],
+    ['tone', 2160, 1510, 0.092, 0.115, 0.001, 0.0015],
+    ['tone', 3460, 2740, 0.046, 0.082, 0.002, 0.001],
+    ['tone', 184, 59, 0.34, 0.175, 0, 0.002],
+    ['noise', 940, 215, 0.42, 0.195, 0.004, 0.003],
+  ],
 } satisfies Record<string, Layer[]>
 export type Cue = keyof typeof effects
 export const cues = Object.keys(effects) as Cue[]

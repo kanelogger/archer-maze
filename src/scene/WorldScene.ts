@@ -5,7 +5,7 @@ import { Color3, Color4 } from '@babylonjs/core/Maths/math.color'
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight'
 import { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import type { GameSimulation } from '../core/GameSimulation'
-import type { Actor, GameEvent } from '../core/types'
+import type { Actor, GameEvent, Role } from '../core/types'
 import { STEP } from '../config/balance'
 import { atelier, type Parts } from './Atelier'
 import { StickmanRig } from './StickmanRig'
@@ -19,6 +19,7 @@ import { Air } from './Air'
 import { GroundCover } from './GroundCover'
 import { Wards } from './Wards'
 import { ViewBow } from './ViewBow'
+import { ViewDaggers } from './ViewDaggers'
 import { Scarf } from './Scarf'
 import { Relics } from './Relics'
 
@@ -34,13 +35,15 @@ const emissive: Record<string, [number, number, number]> = {
 }
 
 interface Assets {
+  readonly scene: Scene
   readonly rigs: StickmanRig[]
   readonly parts: Parts
   readonly light: Lighting
   readonly effects: Effects
   readonly limbs: Limbs
   readonly wards: Wards
-  readonly weapon: ViewBow
+  bow?: ViewBow
+  daggers?: ViewDaggers
   readonly coat: Coattails
   readonly air: Air
   readonly ground: GroundCover
@@ -50,7 +53,12 @@ interface Assets {
 
 // All stages use a single seed and remain owned by the same Babylon scene.
 // Yield at expensive boundaries so a click can claim a partially built world.
-function* assemble(scene: Scene, game: GameSimulation, seed: number): Generator<void, Assets> {
+function* assemble(
+  scene: Scene,
+  game: GameSimulation,
+  seed: number,
+  getRole: () => Role,
+): Generator<void, Assets> {
   scene.clearColor = new Color4(0.034, 0.079, 0.137, 1)
   scene.fogMode = 2
   scene.fogDensity = 0.037
@@ -71,7 +79,9 @@ function* assemble(scene: Scene, game: GameSimulation, seed: number): Generator<
   const rigs = game.actors.map((a) => new StickmanRig(a, game.maze))
   const wards = new Wards(scene, game)
   yield
-  const weapon = new ViewBow(scene, light)
+  const role = getRole()
+  const bow = role === 'archer' ? new ViewBow(scene, light) : undefined
+  const daggers = role === 'assassin' ? new ViewDaggers(scene, light) : undefined
   yield
   const limbs = new Limbs(scene, light, glow, game)
   yield
@@ -91,12 +101,13 @@ function* assemble(scene: Scene, game: GameSimulation, seed: number): Generator<
     if (color) out.set(color[0], color[1], color[2], 1)
     else out.set(0, 0, 0, 1)
   }
-  return { rigs, parts, light, effects, limbs, wards, weapon, coat, air, ground, scarf, relics }
+  return { scene, rigs, parts, light, effects, limbs, wards, bow, daggers, coat, air, ground, scarf, relics }
 }
 
 export class WorldScene {
   private readonly stages: Generator<void, Assets>
   private loaded?: Assets
+  private playerRole: Role
 
   constructor(
     scene: Scene,
@@ -104,8 +115,32 @@ export class WorldScene {
     seed: number,
     staged = false,
   ) {
-    this.stages = assemble(scene, game, seed)
+    this.playerRole = game.actors[0].role
+    this.stages = assemble(scene, game, seed, () => this.playerRole)
     if (!staged) this.prepare(Infinity)
+  }
+
+  /** Safe both before assemble() completes (stores desired role only) and after. */
+  setPlayerRole(role: Role): void {
+    this.playerRole = role
+    if (!this.loaded) return
+    if (role === 'assassin') {
+      this.ensureDaggers(this.loaded)
+      this.loaded.bow?.render(this.game.actors[0], this.game.time, 0)
+    } else {
+      this.ensureBow(this.loaded)
+      this.loaded.daggers?.render(this.game.actors[0], this.game.time, 0)
+    }
+  }
+
+  private ensureBow(assets: Assets): ViewBow {
+    assets.bow ??= new ViewBow(assets.scene, assets.light)
+    return assets.bow
+  }
+
+  private ensureDaggers(assets: Assets): ViewDaggers {
+    assets.daggers ??= new ViewDaggers(assets.scene, assets.light)
+    return assets.daggers
   }
 
   /** Finish at least one stage. Only fully built resources enter render(). */
@@ -127,8 +162,16 @@ export class WorldScene {
   }
 
   event(e: GameEvent) {
-    const { rigs, effects, wards, light } = this.assets
+    const assets = this.assets
+    const { rigs, effects, wards, light } = assets
     if (e.type === 'shot') rigs[e.actor].shot = this.game.time
+    if (e.type === 'slash') {
+      const side = e.side ?? 1
+      rigs[e.actor].slash(this.game.time, side)
+      if (e.actor === 0 && (this.playerRole === 'assassin' || this.game.actors[0].role === 'assassin')) {
+        this.ensureDaggers(assets).slash(this.game.time, side)
+      }
+    }
     if (e.type === 'hurt') rigs[e.actor].hurt = this.game.time
     effects.event(e, rigs[e.actor].arrowTip)
     wards.event(e)
@@ -142,14 +185,23 @@ export class WorldScene {
   }
 
   render(dt: number, distance: number, pose: Actor[], alpha: number, closeMix: number, warming = false) {
-    const { rigs, ground, parts, scarf, limbs, coat, weapon, air, wards, effects, relics, light } =
-      this.assets
+    const assets = this.assets
+    const { rigs, ground, parts, scarf, limbs, coat, air, wards, effects, relics, light } = assets
     limbs.begin()
     coat.begin()
     const time = Math.max(0, this.game.time - STEP * (1 - alpha))
+    const activeRole = pose[0].role
+    this.playerRole = activeRole
     for (const a of pose) rigs[a.id].render(parts, time, dt, distance, scarf, limbs, coat, a, alpha, closeMix)
     light.update(pose, rigs[0].arrowTip)
-    weapon.render(pose[0], time, warming ? 1 : closeMix)
+    const weaponMix = warming ? 1 : closeMix
+    if (activeRole === 'assassin') {
+      assets.bow?.render(pose[0], time, 0)
+      this.ensureDaggers(assets).render(pose[0], time, weaponMix)
+    } else {
+      this.ensureBow(assets).render(pose[0], time, weaponMix)
+      assets.daggers?.render(pose[0], time, 0)
+    }
     scarf.flush()
     limbs.flush()
     coat.flush()
@@ -157,7 +209,7 @@ export class WorldScene {
     ground.render(pose[0], alpha)
     wards.render(pose)
     for (const batch of Object.values(parts)) batch.flush()
-    effects.render(dt, rigs[0].arrowTip, alpha)
+    effects.render(dt, rigs[0].arrowTip, alpha, closeMix)
     relics.render()
   }
 }

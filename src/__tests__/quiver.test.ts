@@ -156,7 +156,7 @@ it('distinguishes headwear silhouettes with the existing instanced meshes', () =
     profiles.add(bounds.map((v) => Math.round(v / 0.025)).join('/'))
   }
   expect(profiles.size).toBeGreaterThanOrEqual(6)
-  expect(scene.meshes).toHaveLength(19)
+  expect(scene.meshes).toHaveLength(20)
 })
 
 it('keeps vane roots inside the shafts and the fine cut edges facing consistently', () => {

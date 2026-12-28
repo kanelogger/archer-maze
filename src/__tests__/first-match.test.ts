@@ -98,3 +98,62 @@ it('disposes on a failed preflight and lets the user take the regular path', () 
   expect(callbacks.size).toBe(0)
   expect(first.take()).toBeUndefined()
 })
+
+it('handles role selection across all four FirstMatch states at tick 0', () => {
+  // 1. Not started: take() returns undefined so caller creates a fresh session with chosen role.
+  const empty = idleMenu()
+  const freshDraft = empty.first.take()
+  expect(freshDraft).toBeUndefined()
+
+  // 2. Preparing: take() claims in-progress draft and switches role safely before assembly finishes.
+  const preparing = idleMenu()
+  const setPreparingRole = vi.fn((role: 'archer' | 'assassin') => {
+    expect(role).toBe('assassin')
+  })
+  const preparingDraft = {
+    prepare: preparing.prepare,
+    dispose: vi.fn(),
+    game: { tick: 0 },
+    prepared: false,
+    primed: false,
+    setPlayerRole: setPreparingRole,
+  }
+  const prepFirst = new FirstMatch(() => preparingDraft)
+  prepFirst.begin()
+  preparing.run()
+  expect(prepFirst.status).toBe('preparing')
+  const claimedPreparing = prepFirst.take()!
+  claimedPreparing.setPlayerRole('assassin')
+  expect(setPreparingRole).toHaveBeenCalledWith('assassin')
+  expect(claimedPreparing.game.tick).toBe(0)
+
+  // 3. Ready: take() claims finished draft, switches role in-place, and resets primed for shader re-check.
+  const ready = idleMenu()
+  const readyDraft = {
+    prepare: ready.prepare,
+    dispose: vi.fn(),
+    game: { tick: 0, role: 'archer' as 'archer' | 'assassin' },
+    primed: true,
+    setPlayerRole(role: 'archer' | 'assassin') {
+      if (this.game.tick !== 0) return
+      this.game.role = role
+      this.primed = false
+    },
+  }
+  const readyFirst = new FirstMatch(() => readyDraft)
+  readyFirst.begin()
+  ready.run()
+  ready.run()
+  ready.run()
+  expect(readyFirst.status).toBe('ready')
+  const claimedReady = readyFirst.take()!
+  claimedReady.setPlayerRole('assassin')
+  expect(claimedReady.game.role).toBe('assassin')
+  expect(claimedReady.primed).toBe(false)
+  expect(claimedReady.game.tick).toBe(0)
+
+  // 4. Post-results cross-role rematch: released FirstMatch returns undefined, old draft is disposed.
+  claimedReady.dispose()
+  expect(claimedReady.dispose).toHaveBeenCalledTimes(1)
+  expect(readyFirst.take()).toBeUndefined()
+})

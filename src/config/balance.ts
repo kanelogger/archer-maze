@@ -25,6 +25,7 @@ export const AIM_RANGE = 120,
   ARROW_CAP = 128
 export const BASE_HP = 5,
   CLAW_DAMAGE = 2,
+  CLAW_BONUS = 1,
   GROWTH_HP = 1,
   CONVERSION_XP = 2,
   ARMOR = 3,
@@ -37,6 +38,13 @@ export const RESPAWN = 2,
   MAGNET = 2.25
 export const LEVELS = [10, 20, 35, 55, 80, 110]
 export const SPEEDS = [7.2, 6.98, 6.77, 6.55, 6.34, 6.12]
+export const ASSASSIN_SPEEDS = [9.36, 9.64, 9.92, 10.2, 10.48, 10.76]
+export const ASSASSIN_DAMAGE = 2,
+  ASSASSIN_COOLDOWN = 0.4,
+  ASSASSIN_RANGE = 2.6,
+  ASSASSIN_ARC = Math.PI / 2,
+  ASSASSIN_CLOSE_ARC = (150 * Math.PI) / 180,
+  ASSASSIN_CLOSE_PADDING = 0.35
 // Calibrated against the ten full matches in simulation.test.ts.
 export const CRYSTALS = { initial: 45, cap: 60, interval: 1.7, batch: 3, ttl: 45, speed: 14 }
 // The weighted pool and each scheduled supply have independent limits.

@@ -15,6 +15,19 @@ export async function measureStarts(page) {
     if (!ref) throw Error('Missing button ' + name)
     await page.click(ref)
   }
+  const pickRole = async (role = 'archer') => {
+    await page.waitForFunction(
+      (r) => !!document.querySelector(`#role-select[open] [data-action="pick-role"][data-role="${r}"]`),
+      role,
+      { timeout: 5000 },
+    )
+    const label = role === 'assassin' ? '刺客' : '弓箭手'
+    const pattern = new RegExp(`button\\[name="[^"]*${label}`)
+    const line = (await page.snapshot()).split('\n').find((r) => pattern.test(r))
+    const ref = line?.match(/@\d+/)?.[0]
+    if (!ref) throw Error('Missing role button ' + role)
+    await page.click(ref)
+  }
   const results = []
   const watch = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
     source: `(()=>{
@@ -40,14 +53,14 @@ export async function measureStarts(page) {
     }
     requestAnimationFrame(observe)
     addEventListener('click',e=>{
-      if(!e.target.closest('[data-action=play]'))return
+      if(!e.target.closest('[data-action=pick-role]'))return
       trace.stamp=performance.now()
       trace.before=window.__debug.stats()
       trace.hiddenHud=document.querySelector('#hud').hidden
       trace.hiddenGame=!window.__debug.game
     },true)
     addEventListener('click',e=>{
-      if(e.target.closest('[data-action=play]'))trace.handler=performance.now()-trace.stamp
+      if(e.target.closest('[data-action=pick-role]'))trace.handler=performance.now()-trace.stamp
     })
   })()`,
   })
@@ -76,6 +89,7 @@ export async function measureStarts(page) {
           timeout: 9000,
         })
       await click('开始游戏')
+      await pickRole('archer')
       let stoppedAt = null,
         resumedAt = null
       if (mode === 'interrupt') {

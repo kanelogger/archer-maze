@@ -18,12 +18,17 @@ export function recap(history: MatchHistory, ranks: Actor[]) {
   const max = Math.max(10, history.peak, ...comparison)
   const y = (xp: number) => Math.round((1 - xp / max) * 86 + 5)
   const start = history.series[0][0]
-  const accuracy = history.shots ? Math.round((history.hits / history.shots) * 100) + '%' : '—'
+  const isAssassin = history.role === 'assassin'
+  const attempts = isAssassin ? history.slashes : history.shots
+  const accuracy = attempts ? Math.round((history.hits / attempts) * 100) + '%' : '—'
+  const detail = isAssassin
+    ? `${history.hits} / ${history.slashes} 刀 · 命中 ${history.hitTargets} 人次`
+    : `${history.hits} / ${history.shots} 箭`
   return `
     <section class="recap" hidden>
       <div class="metrics">
         <div>本局峰值<strong>${history.peak} XP</strong></div>
-        <div>命中率<strong>${accuracy}</strong><small>${history.hits} / ${history.shots} 箭</small></div>
+        <div>命中率<strong>${accuracy}</strong><small>${detail}</small></div>
         <div>拾取能力球<strong>${history.powers} 个</strong></div>
       </div>
       <p class="calculation">初始 ${start}　＋ 获得 ${history.earned}　− 阵亡损失 ${history.lost}　＝ <b>${player[MATCH_TIME]} XP</b></p>

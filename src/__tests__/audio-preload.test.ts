@@ -91,7 +91,7 @@ it.each([44100, 48000])('transfers every worker channel unchanged to a %i Hz dev
   const prepared = channels.splice(0)
   const immediate = new SoundEngine()
   immediate.unlock()
-  expect(prepared).toHaveLength(44)
+  expect(prepared).toHaveLength(46)
   expect(channels).toHaveLength(prepared.length)
   prepared.forEach((track, i) => {
     const a = new Uint32Array(track.buffer),
@@ -120,7 +120,7 @@ it.each([
     expect(stop).toHaveBeenCalledOnce()
     expect(await task).toBe(ready === 2)
     expect(sound.stats()).toMatchObject({ preparedRates: [], usedPreparedRate: used })
-    expect(channels).toHaveLength(44)
+    expect(channels).toHaveLength(46)
     expect(channels.at(-1)).toHaveLength(Math.ceil(device * 0.49))
     expect(channels.at(-3)).toHaveLength(Math.ceil(device * 3.9))
     sound.dispose()
@@ -146,7 +146,7 @@ it('falls back when workers are unavailable, blocked or supply an incomplete ban
   expect(await sound.prime()).toBe(false)
   sound.unlock()
   expect(sound.stats().usedPreparedRate).toBe(0)
-  expect(channels).toHaveLength(44)
+  expect(channels).toHaveLength(46)
   sound.dispose()
 })
 

@@ -60,3 +60,12 @@ it('reads the paused player without refreshing buffs and clears broken or lost e
   die(a, 2)
   expect(powerGuide(a)).toEqual(powerGuide())
 })
+
+it('describes claw as a unified +1 attack damage bonus for both roles', () => {
+  const guide = powerGuide()
+  expect(guide).toContain('攻击伤害 +1')
+  expect(guide).toContain('弓箭手 1→2')
+  expect(guide).toContain('刺客 2→3')
+  expect(powerText('claw')).toContain('攻击伤害 +1')
+  expect(powerSummary()).toContain('攻击伤害 +1')
+})

@@ -198,3 +198,117 @@ it('layers impact, armor, pickup, charge and release effects with a fixed set of
     engine.dispose()
   }
 })
+
+it('renders alternating 3D glowing slash arcs that tint crimson with claw and fade within 0.18s', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const game = new GameSimulation(1, false, 'assassin')
+    const effects = new Effects(scene, game, new GlowLayer('test', scene))
+    const resources = () => [scene.meshes.length, scene.materials.length, scene.textures.length]
+    const baseline = resources()
+    const p = game.actors[0]
+    const active = (name: string) => {
+      const mesh = scene.getMeshByName('fx-' + name) as Mesh
+      return mesh.isEnabled() ? mesh.thinInstanceCount : 0
+    }
+    effects.event({ type: 'slash', actor: 0, x: p.x, z: p.z, y: 1.24, yaw: 0, side: 1 })
+    game.tick += 4
+    effects.render(STEP)
+    const iceRight = active('ice')
+    expect(iceRight).toBeGreaterThan(10)
+    expect(active('red')).toBe(0)
+    const iceMesh = scene.getMeshByName('fx-ice') as Mesh
+    const iceMatrices = iceMesh.getVertexBuffer('world0')!.getData() as Float32Array
+    const rightX = iceMatrices[12]
+    const rightY = iceMatrices[13]
+
+    // Fade cleanly past 0.18s.
+    game.tick += 10
+    effects.render(STEP)
+    expect(active('ice')).toBe(0)
+
+    // Opposite side mirrors horizontally while matching vertical height (true X-slash).
+    effects.event({ type: 'slash', actor: 0, x: p.x, z: p.z, y: 1.24, yaw: 0, side: -1 })
+    game.tick += 4
+    effects.render(STEP)
+    expect(iceMatrices[12] - p.x).toBeCloseTo(-(rightX - p.x), 3)
+    expect(iceMatrices[13]).toBeCloseTo(rightY, 3)
+
+    // Claw shifts the slash crescent to crimson (red batch).
+    game.tick += 10
+    p.claw = true
+    effects.event({ type: 'slash', actor: 0, x: p.x, z: p.z, y: 1.24, yaw: 0, side: 1 })
+    game.tick += 4
+    effects.render(STEP)
+    expect(active('red')).toBeGreaterThan(10)
+    expect(active('ice')).toBe(0)
+    expect(resources()).toEqual(baseline)
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})
+
+it('tracks living attacker horizontal sprint on slash arcs, stops following after death, and steepens tilt in 1P close view', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const game = new GameSimulation(1, false, 'assassin')
+    const effects = new Effects(scene, game, new GlowLayer('test', scene))
+    const p = game.actors[0]
+    const originX = p.x
+    const originZ = p.z
+    const iceMesh = scene.getMeshByName('fx-ice') as Mesh
+    let data: Float32Array
+    const sampleArc = () => {
+      const count = iceMesh.isEnabled() ? iceMesh.thinInstanceCount : 0
+      data ??= iceMesh.getVertexBuffer('world0')!.getData() as Float32Array
+      let minY = Infinity,
+        maxY = -Infinity,
+        sumX = 0,
+        maxWidth = 0
+      for (let i = 0; i < count; i++) {
+        const m = data.subarray(i * 16, i * 16 + 16)
+        const x = m[12]
+        const y = m[13]
+        const sx = Math.hypot(m[0], m[1], m[2])
+        const sy = Math.hypot(m[4], m[5], m[6])
+        sumX += x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+        maxWidth = Math.max(maxWidth, sx, sy)
+      }
+      return { count, avgX: sumX / count, spanY: maxY - minY, maxWidth }
+    }
+
+    // 3rd-person slash at spawn origin.
+    effects.event({ type: 'slash', actor: 0, x: originX, z: originZ, y: 1.24, yaw: 0, side: 1 })
+    game.tick += 4
+    effects.render(STEP, undefined, 1, 0)
+    const base = sampleArc()
+    expect(base.count).toBeGreaterThan(10)
+
+    // Sprint 1.0 m along +X while alive: arc follows ~90% horizontally.
+    p.x = originX + 1.0
+    effects.render(STEP, undefined, 1, 0)
+    const sprinting = sampleArc()
+    expect(sprinting.avgX - base.avgX).toBeCloseTo(0.9, 2)
+
+    // 1P close view (closeMix > 0.5) steepens diagonal pitch & thickens bands.
+    effects.render(STEP, undefined, 1, 1)
+    const closeView = sampleArc()
+    expect(closeView.spanY).toBeGreaterThan(sprinting.spanY * 1.4)
+    expect(closeView.maxWidth).toBeGreaterThan(sprinting.maxWidth)
+
+    // Dead actor teleporting to respawn must NOT drag the slash arc across the map.
+    p.hp = 0
+    p.x = originX + 20
+    effects.render(STEP, undefined, 1, 0)
+    const afterDeath = sampleArc()
+    expect(afterDeath.avgX).toBeCloseTo(base.avgX, 2)
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})

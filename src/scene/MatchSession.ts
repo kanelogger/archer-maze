@@ -10,6 +10,7 @@ import { Presentation } from './Presentation'
 import { HudOverlay } from '../ui/HudOverlay'
 import type { Controls } from './Controls'
 import type { SoundEngine } from '../audio/SoundEngine'
+import type { Role } from '../core/types'
 
 export class MatchSession {
   readonly game: GameSimulation
@@ -34,10 +35,11 @@ export class MatchSession {
     private controls: Controls,
     private sound: SoundEngine,
     staged = false,
+    playerRole: Role = 'archer',
   ) {
     this.constructed = !staged
     this.prepared = !staged
-    this.game = new GameSimulation(seed)
+    this.game = new GameSimulation(seed, false, playerRole)
     this.motion = new Presentation(this.game.actors)
     this.scene = new Scene(engine)
     // Only Controls handles mouse input. Babylon's default pointer capture suppresses
@@ -52,6 +54,20 @@ export class MatchSession {
       this.meter.dispose()
       this.scene.dispose()
       throw error
+    }
+  }
+
+  setPlayerRole(role: Role): void {
+    if (this.game.tick !== 0) return
+    this.game.setPlayerRole(role)
+    this.world.setPlayerRole(role)
+    this.view.update(this.game.actors[0], 0)
+    this.motion.save()
+    this.primed = false
+    this.ready = false
+    if (this.nextShader >= 0) {
+      this.nextShader = 0
+      this.shaderWait = undefined
     }
   }
 
@@ -151,7 +167,7 @@ export class MatchSession {
       view.update(player, STEP)
       world.step()
     }
-    sound.draw(player.charging)
+    if (player.role === 'archer') sound.draw(player.charging)
     const alpha = this.accumulator / STEP
     const pose = this.motion.sample(alpha)
     view.present(pose[0])
@@ -194,6 +210,7 @@ export class MatchSession {
       closeMix: this.view.closeMix,
       time: this.game.time,
       ready: this.ready,
+      role: this.game.actors[0].role,
       audio: this.sound.stats(),
       seed: this.seed,
       fallback: this.controls.fallback,

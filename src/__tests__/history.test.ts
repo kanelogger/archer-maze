@@ -43,3 +43,40 @@ it('records exactly 301 snapshots and reconciles damage, deaths, shots and score
   expect(h.peak).toBeGreaterThanOrEqual(Math.max(...h.series[0]))
   expect(recap(h, g.rankings())).not.toMatch(/NaN|Infinity|undefined/)
 })
+
+it('deduplicates multi-target assassin cleaves per slash and tracks hitTargets separately', () => {
+  const h = new MatchHistory(4)
+  h.setRole('assassin')
+  const a = createActor(0, 'player', { x: 0, z: 0 }, 0, 'assassin')
+  // Stray hurt before any slash never inflates hits above slashes.
+  h.update(1, [a], [{ actor: 1, source: 0, x: 1, z: 0, type: 'hurt', value: 2 }])
+  expect(h).toMatchObject({ slashes: 0, hits: 0, hitTargets: 1 })
+  // Single slash hitting 2 targets counts as 1 hit slash and 2 hitTargets.
+  h.update(
+    2,
+    [a],
+    [
+      { actor: 0, x: 0, z: 0, type: 'slash', yaw: 0, side: 1 },
+      { actor: 1, source: 0, x: 1, z: 0, type: 'hurt', value: 2 },
+      { actor: 2, source: 0, x: -1, z: 0, type: 'hurt', value: 2 },
+    ],
+  )
+  expect(h).toMatchObject({ slashes: 1, hits: 1, hitTargets: 3 })
+  // Whiff slash increments slashes only.
+  h.update(3, [a], [{ actor: 0, x: 0, z: 0, type: 'slash', yaw: 0, side: -1 }])
+  expect(h).toMatchObject({ slashes: 2, hits: 1, hitTargets: 3 })
+  // Two slashes in the same tick reset deduplication independently.
+  h.update(
+    4,
+    [a],
+    [
+      { actor: 0, x: 0, z: 0, type: 'slash', yaw: 0, side: 1 },
+      { actor: 1, source: 0, x: 1, z: 0, type: 'hurt', value: 2 },
+      { actor: 0, x: 0, z: 0, type: 'slash', yaw: 0, side: -1 },
+      { actor: 2, source: 0, x: -1, z: 0, type: 'hurt', value: 2 },
+      { actor: 3, source: 0, x: 0, z: 1, type: 'hurt', value: 2 },
+    ],
+  )
+  expect(h).toMatchObject({ slashes: 4, hits: 3, hitTargets: 6 })
+  expect(h.hits).toBeLessThanOrEqual(h.slashes)
+})

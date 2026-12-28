@@ -1,9 +1,12 @@
-import { HEIGHT, LEVELS, RADIUS, SPEEDS } from '../config/balance'
-import type { Actor } from './types'
+import { ASSASSIN_SPEEDS, HEIGHT, LEVELS, RADIUS, SPEEDS } from '../config/balance'
+import type { Actor, Role } from './types'
 
-export function statsFor(xp: number) {
+export function statsFor(xp: number, role: Role = 'archer') {
   let level = 1
   while (level < LEVELS.length && xp >= LEVELS[level]) level++
+  if (role === 'assassin') {
+    return { xp, level, scale: 1, radius: RADIUS, height: HEIGHT, speed: ASSASSIN_SPEEDS[level - 1] }
+  }
   const scale = 1 + (level - 1) / 10
   return { xp, level, scale, radius: RADIUS * scale, height: HEIGHT * scale, speed: SPEEDS[level - 1] }
 }

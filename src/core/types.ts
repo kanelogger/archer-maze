@@ -6,10 +6,12 @@ export interface Maze {
   open: number[]
   plazas: number[] // center cell indices
 }
+export type Role = 'archer' | 'assassin'
 export type Power = 'claw' | 'growth' | 'armor' | 'speed' | 'heal' | 'leopard'
 export interface Actor extends Vec2 {
   id: number
   name: string
+  role: Role
   vx: number
   vz: number
   yaw: number
@@ -56,13 +58,15 @@ export interface Command {
   yaw: number
   pitch: number
   draw: boolean
+  pressed?: boolean
+  held?: boolean
   cancel?: boolean
   release: boolean // tap supports draw + release same frame
   camera?: (shooter: Actor) => Vec3 // resolve after this tick's turn and movement
 }
 export interface GameEvent extends Vec2 {
-  type: 'shot' | 'impact' | 'hurt' | 'kill' | 'respawn' | 'xp' | 'level' | 'power'
-  actor: number // victim for hurt and kill, owner for shot and impact
+  type: 'shot' | 'slash' | 'impact' | 'hurt' | 'kill' | 'respawn' | 'xp' | 'level' | 'power'
+  actor: number // victim for hurt and kill, owner for shot, slash and impact
   source?: number // attacker
   value?: number // XP gained or damage
   power?: Power
@@ -70,4 +74,6 @@ export interface GameEvent extends Vec2 {
   armorLost?: number
   armorBroken?: boolean
   y?: number
+  yaw?: number
+  side?: -1 | 1
 }

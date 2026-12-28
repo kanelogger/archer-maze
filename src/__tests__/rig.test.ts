@@ -31,6 +31,7 @@ import { Scarf } from '../scene/Scarf'
 import { ShoulderCamera } from '../scene/ShoulderCamera'
 import { StickmanRig } from '../scene/StickmanRig'
 import { ViewBow } from '../scene/ViewBow'
+import { ViewDaggers } from '../scene/ViewDaggers'
 
 let engine: NullEngine
 afterEach(() => {
@@ -364,4 +365,75 @@ it('keeps the dark skull inside the hood when viewed from behind', () => {
     checked++
   }
   expect(checked).toBeGreaterThan(0)
+})
+
+it('renders third-person assassin with dual daggers, hides quiver/bow, and animates alternating slashes', () => {
+  const { game, player, rigs, frame, parts } = arena(true)
+  Object.assign(player, statsFor(LEVELS[0], 'assassin'), { role: 'assassin', claw: false, yaw: 0 })
+  frame()
+  expect(rigs[0].arrowTip).toBeUndefined()
+  expect(parts.quiver.mesh.isEnabled()).toBe(false)
+  expect(parts.recurve.mesh.isEnabled()).toBe(false)
+  expect(parts.blade.mesh.isEnabled()).toBe(true)
+  expect(parts.blade.mesh.thinInstanceCount).toBe(2)
+  expect(parts.glints.mesh.isEnabled()).toBe(false)
+
+  const bladeData = parts.blade.mesh.getVertexBuffer('world0')!.getData() as Float32Array
+  const idleR = Array.from(bladeData.slice(16, 32))
+
+  // Right slash moves the right blade distinctly.
+  rigs[0].slash(game.time, 1)
+  game.tick += 5
+  frame()
+  const rightSlashR = Array.from(bladeData.slice(16, 32))
+  expect(rightSlashR.every(Number.isFinite)).toBe(true)
+  expect(Math.hypot(rightSlashR[12] - idleR[12], rightSlashR[13] - idleR[13], rightSlashR[14] - idleR[14])).toBeGreaterThan(0.05)
+
+  // Left slash moves the left blade distinctly and claw adds edge glints.
+  player.claw = true
+  rigs[0].slash(game.time, -1)
+  game.tick += 5
+  frame()
+  expect(parts.glints.mesh.isEnabled()).toBe(true)
+  expect(parts.glints.mesh.thinInstanceCount).toBeGreaterThanOrEqual(4)
+  const leftSlashL = Array.from(bladeData.slice(0, 16))
+  expect(leftSlashL.every(Number.isFinite)).toBe(true)
+})
+
+it('builds anchored Bezier sleeves on ViewDaggers with smooth circumference and valid lighting uniforms', () => {
+  const { scene, game, player } = arena(true)
+  const light = { moon: Vector3.Up(), lamps: [] } as unknown as Lighting
+  const daggers = new ViewDaggers(scene, light)
+  const mesh = scene.getMeshByName('first person daggers')!
+  const partInfo = mesh.getVerticesData('partInfo')!
+  const uvs = mesh.getVerticesData('uv')!
+  let sleeveVerts = 0
+  let cuffVerts = 0
+  let shoulderVerts = 0
+  const maxSides = new Set<number>()
+  for (let i = 0; i < mesh.getTotalVertices(); i++) {
+    const w = partInfo[i * 4 + 3]
+    if (w > 0) {
+      sleeveVerts++
+      if (w <= 0.002) cuffVerts++
+      if (w >= 0.999) shoulderVerts++
+      maxSides.add(Math.round(uvs[i * 2] * 16))
+    }
+  }
+  expect(sleeveVerts).toBe(2 * 13 * 17)
+  expect(cuffVerts).toBe(2 * 17)
+  expect(shoulderVerts).toBe(2 * 17)
+  expect(maxSides.size).toBe(17)
+
+  Object.assign(player, statsFor(LEVELS[0], 'assassin'), { role: 'assassin', claw: true })
+  daggers.slash(game.time, 1)
+  daggers.render(player, game.time + 0.08, 1)
+  const { matrices, vectors3, floats } = mesh.material!.serialize()
+  expect(matrices.poseL.every(Number.isFinite)).toBe(true)
+  expect(matrices.poseR.every(Number.isFinite)).toBe(true)
+  expect(vectors3.gripL.every(Number.isFinite)).toBe(true)
+  expect(vectors3.gripR.every(Number.isFinite)).toBe(true)
+  expect(floats.claw).toBe(1)
+  expect(floats.slashGlow).toBeGreaterThan(0)
+  daggers.dispose()
 })

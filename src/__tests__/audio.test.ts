@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { bowBodies, resonate } from '../audio/BowBody'
 import { resonate as experimentalAttack } from '../../scripts/qa/alternate-bows'
 import { SoundEngine, acoustics, cues, layerContact, reflections, synthesize } from '../audio/SoundEngine'
-import { CELL, SIZE, STEP, VISION } from '../config/balance'
+import { acceptsBank, synthesizeBank } from '../audio/Synthesis'
+import { ASSASSIN_SPEEDS, BOOST, CELL, SIZE, SPEEDS, STEP, VISION } from '../config/balance'
 import { createActor } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
 import { cell, center } from '../core/maze'
@@ -634,4 +635,149 @@ it('feeds both wall delays from the actual spatializer output and never from its
   fire(3, 0, 12)
   expect(createDelay).toHaveBeenCalledTimes(2)
   engine.dispose()
+})
+
+it('includes slash and cleave in the synthesized sample bank and rejects banks missing them', () => {
+  expect(cues).toContain('slash')
+  expect(cues).toContain('cleave')
+  const bank = synthesizeBank(48000)
+  expect(acceptsBank(bank, 48000)).toBe(true)
+  expect(acceptsBank({ ...bank, mono: { ...bank.mono, slash: new Float32Array(0) } }, 48000)).toBe(false)
+  expect(acceptsBank({ ...bank, mono: { ...bank.mono, cleave: new Float32Array(0) } }, 48000)).toBe(false)
+  const slash = contactProfile(bank.mono.slash, 48000, 1)
+  const cleave = contactProfile(bank.mono.cleave, 48000, 1)
+  const hurt = contactProfile(bank.mono.hurt, 48000, 1)
+  // Slash is airy/crisp; cleave carries a tighter sharper attack than arrow hurt.
+  expect(bank.mono.slash.length / 48000).toBeLessThan(0.25)
+  expect(slash.body).toBeLessThan(hurt.body * 0.5)
+  expect(cleave.body).toBeLessThan(hurt.body)
+})
+
+it('routes slash events through spatial acoustics, occlusion, wall reflections, cooldowns and claw pitch', () => {
+  const context = new FakeContext()
+  const createDelay = vi.fn(() =>
+    Object.assign(new FakeNode(), { delayTime: { value: 0 }, channelCount: 2, channelCountMode: 'max' }),
+  )
+  Object.assign(context, {
+    createDelay,
+    createStereoPanner: () => Object.assign(new FakeNode(), { pan: { value: 0 } }),
+    createBiquadFilter: () => Object.assign(new FakeNode(), { Q: { value: 0 } }),
+  })
+  const { game, engine, listener } = bowScene(context)
+  game.setPlayerRole('assassin')
+  const tile = cell(listener)
+  game.maze.walls[tile - 1] = game.maze.walls[tile + 1] = 1
+
+  const playSlash = (actor: number, dx: number, dz = 0, side: -1 | 1 = 1) => {
+    const startSource = context.sources.length
+    const startNode = context.nodes.length
+    engine.play({ type: 'slash', actor, x: listener.x + dx, z: listener.z + dz, yaw: 0, side }, listener)
+    const source = context.sources[startSource]
+    const nodes = context.nodes.slice(startNode)
+    const panner = nodes.find((n) => n.panningModel)
+    return { source, level: nodes[0]?.gain, panner }
+  }
+
+  // Local slash plays, alternates side pitch, reflects off adjacent stone walls and respects cooldown.
+  const left = playSlash(0, 0, 0, -1)
+  expect(left.source).toBeDefined()
+  expect(left.panner).toBeUndefined()
+  expect(createDelay).toHaveBeenCalledTimes(2)
+  const beforeSpam = context.sources.length
+  for (let i = 0; i < 10; i++) playSlash(0, 0, 0, 1)
+  expect(context.sources.length).toBe(beforeSpam)
+
+  context.currentTime += 0.4
+  const right = playSlash(0, 0, 0, 1)
+  expect(right.source.buffer).toBe(left.source.buffer)
+  expect(right.source.playbackRate.value).toBeGreaterThan(left.source.playbackRate.value * 0.99)
+
+  // Claw buffs volume slightly and lowers pitch for heavier blade feel.
+  listener.claw = true
+  context.currentTime += 0.4
+  const clawed = playSlash(0, 0, 0, 1)
+  expect(clawed.level.value).toBeGreaterThan(right.level.value)
+  expect(clawed.source.playbackRate.value).toBeLessThan(right.source.playbackRate.value * 1.05)
+
+  // Nearby unoccluded remote slash uses HRTF panning and reflects off the room walls.
+  const delaysBeforeNear = createDelay.mock.calls.length
+  const near = playSlash(1, 0, 3, 1)
+  expect(near.panner?.panningModel).toBe('HRTF')
+  expect(createDelay.mock.calls.length).toBe(delaysBeforeNear + 2)
+
+  // Wall-occluded remote slash muffles through equalpower, centers bearing, and skips reflections.
+  const delaysBeforeBlocked = createDelay.mock.calls.length
+  const blocked = playSlash(2, 5, 0, 1)
+  expect(blocked.panner?.panningModel).toBe('equalpower')
+  expect(blocked.panner?.positionX.setValueAtTime.mock.calls[0][0]).toBe(0)
+  expect(blocked.level.value).toBeLessThan(near.level.value * 0.4)
+  expect(createDelay.mock.calls.length).toBe(delaysBeforeBlocked)
+  engine.dispose()
+})
+
+it('uses cleave accent for unarmored assassin melee hits while preserving arrow hurt and armor break cues', () => {
+  const { context, game, listener, engine } = bowScene()
+  game.setPlayerRole('assassin')
+  const triggerHurt = (source: number, changes: Partial<GameEvent> = {}) => {
+    context.currentTime += 0.25
+    const before = context.sources.length
+    engine.play(
+      { type: 'hurt', actor: 1, source, value: 2, x: listener.x + 2, z: listener.z, ...changes },
+      listener,
+    )
+    expect(context.sources.length).toBe(before + (source === 0 ? 2 : 1))
+    return context.sources.at(-1)?.buffer
+  }
+  const arrowHit = triggerHurt(2, { value: 1 })
+  const meleeHit = triggerHurt(0, { value: 2 })
+  const armorHit = triggerHurt(0, { value: 2, armorLost: 2 })
+  const armorBreak = triggerHurt(0, { value: 2, armorLost: 1, armorBroken: true })
+  expect(meleeHit).toBeDefined()
+  expect(meleeHit).not.toBe(arrowHit)
+  expect(armorHit).not.toBe(meleeHit)
+  expect(armorBreak).not.toBe(meleeHit)
+  expect(armorBreak).not.toBe(armorHit)
+  engine.dispose()
+})
+
+it('scales footstep cadence against SPEEDS[0] with clamped gain so leveling and buffed assassins step faster', () => {
+  const runSeconds = (role: 'archer' | 'assassin', vx: number, seconds = 1) => {
+    const context = new FakeContext()
+    vi.stubGlobal('AudioContext', function () {
+      return context
+    })
+    const engine = new SoundEngine()
+    const game = new GameSimulation(100, false, role)
+    const player = game.actors[0]
+    engine.unlock()
+    engine.start(game)
+    player.vx = vx
+    const gains: number[] = []
+    const ticks = Math.round(seconds / STEP)
+    for (let i = 0; i < ticks; i++) {
+      const nodeStart = context.nodes.length
+      game.tick++
+      context.currentTime += STEP
+      engine.update(game)
+      if (context.nodes.length > nodeStart) gains.push(context.nodes[nodeStart].gain.value)
+    }
+    const steps = engine.stats().steps
+    engine.dispose()
+    return { steps, maxGain: Math.max(...gains) }
+  }
+
+  const archer = runSeconds('archer', SPEEDS[0], 1)
+  const sinLv1 = runSeconds('assassin', ASSASSIN_SPEEDS[0], 1)
+  const sinLv6 = runSeconds('assassin', ASSASSIN_SPEEDS[5], 1)
+  const sinBuff = runSeconds('assassin', ASSASSIN_SPEEDS[5] * BOOST, 1)
+  const sinClamp = runSeconds('assassin', 25, 1)
+
+  expect(archer.steps).toBe(4)
+  expect(sinLv1.steps).toBeGreaterThan(archer.steps)
+  expect(sinLv6.steps).toBeGreaterThanOrEqual(sinLv1.steps)
+  expect(sinBuff.steps).toBeGreaterThan(sinLv6.steps)
+  // Extreme speeds stay clamped to 2.0x cadence and bounded contact gain.
+  expect(sinClamp.steps).toBe(sinBuff.steps)
+  expect(sinBuff.maxGain).toBeLessThanOrEqual(0.92 * 0.32 * 1.08 + 1e-6)
+  expect(sinClamp.maxGain).toBeLessThanOrEqual(0.92 * 0.32 * 1.08 + 1e-6)
 })

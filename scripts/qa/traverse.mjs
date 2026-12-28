@@ -26,6 +26,18 @@ export async function traverse(page, onTarget = true) {
   }
 
   await click('开始游戏')
+  await page.waitForFunction(
+    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
+    undefined,
+    { timeout: 5000 },
+  )
+  {
+    const snap = await page.snapshot()
+    const row = snap.split('\n').find((r) => /button\[name="[^"]*弓箭手/.test(r))
+    const ref = row?.match(/@\d+/)?.[0]
+    if (!ref) throw new Error(snap)
+    await page.click(ref)
+  }
   await page.waitForFunction(() => __debug.stats().time > 1.0, undefined, { timeout: 8000 })
 
   await page.keyboard.press('Escape')

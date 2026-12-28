@@ -1,19 +1,19 @@
 import { BotController } from '../ai/BotController'
 import { MatchHistory } from './MatchHistory'
 import {
-  ARROW_CAP, ARROW_TTL, CELL, CLAW_DAMAGE, CRYSTALS, DROP_DELAY, GRAVITY, isHealing, isScheduled,
+  ARROW_CAP, ARROW_TTL, CELL, CRYSTALS, DROP_DELAY, GRAVITY, isHealing, isScheduled,
   LEVELS, MAGNET, MATCH_TIME, ORBS, POWERS, POWER_WEIGHT_TOTAL, SCHEDULED_KINDS, SCHEDULED_ORBS,
   type ScheduledPower, SIZE, STEP, WALL_HEIGHT, WEIGHTED_KINDS,
 } from '../config/balance'
 import { aim, hasLineOfSight, moveCircle, muzzle, sweep } from './collision'
 import {
-  advanceTimers, applyPower, cancelDraw, createActor, damage,
-  die, moveSpeed, respawn, updateBow,
+  advanceTimers, applyPower, attackDamage, cancelDraw, createActor, damage,
+  die, meleeTargets, moveSpeed, respawn, updateBow, updateMelee,
 } from './combat'
 import { distanceSq, forward, rng } from './math'
 import { cell, center, createMaze, distances, neighbors, onRing, spawnPoint } from './maze'
 import { compareRank, dropValue, splitDrop, statsFor } from './progression'
-import type { Actor, Arrow, Command, Crystal, GameEvent, Maze, Orb, Rng, Vec2, Vec3 } from './types'
+import type { Actor, Arrow, Command, Crystal, GameEvent, Maze, Orb, Rng, Role, Vec2, Vec3 } from './types'
 
 const names = ['你', '夜鸮', '燃石', '苍苔', '岚', '青栎', '泡芙', '青柠']
 const directions = [SIZE, 1, -SIZE, -1]
@@ -65,10 +65,12 @@ export class GameSimulation {
   private readonly magnets = Array.from({ length: SIZE * SIZE }, (): Actor[] => [])
   private readonly activeBuckets: Actor[][] = []
   private readonly sprays = new Map<number, { start: Vec2; delta: Vec2 }>()
+  private readonly pendingSlashes: Array<{ attackerId: number; yaw: number; side: -1 | 1 }> = []
+  private readonly nextSlashSide = new Int8Array(names.length).fill(1)
   private nextWeightedTime = 0
   private nextId = 1
 
-  constructor(seed: number, readonly allBots = false) {
+  constructor(seed: number, readonly allBots = false, playerRole: Role = 'archer') {
     this.maze = createMaze(rng(seed))
     this.bots = new BotController(rng(seed ^ 0x8e75))
     this.spawnRng = rng(seed ^ 0x4304)
@@ -84,7 +86,8 @@ export class GameSimulation {
     for (const i of plazas) this.placeWeightedOrb(i)
 
     const start = this.startLane()
-    this.actors.push(createActor(0, names[0], center(start.i), start.yaw))
+    this.actors.push(createActor(0, names[0], center(start.i), start.yaw, playerRole))
+    this.history.setRole(playerRole)
     if (!allBots) this.actors[0].pitch = playerPitch
     this.lastSpawns.set(start.i, 0)
     for (let i = 1; i < names.length; i++) {
@@ -138,8 +141,18 @@ export class GameSimulation {
     cancelDraw(this.actors[0])
   }
 
+  setPlayerRole(role: Role): void {
+    if (this.tick !== 0) return
+    const player = this.actors[0]
+    cancelDraw(player)
+    player.role = role
+    Object.assign(player, statsFor(player.xp, role))
+    this.history.setRole(role)
+  }
+
   step(input?: Command): void {
     this.events.length = 0
+    this.pendingSlashes.length = 0
     if (this.done) return
     this.tick++
     for (const actor of this.actors) advanceTimers(actor)
@@ -150,6 +163,7 @@ export class GameSimulation {
     }
     this.separate()
     this.collectOrbs()
+    this.resolveSlashes()
     this.collectCrystals()
     this.flyArrows()
     // Keep the respawn frame free of stale commands and pickups at the spawn point.
@@ -177,7 +191,9 @@ export class GameSimulation {
     }
     actor.yaw = command.yaw
     actor.pitch = command.pitch
-    const charge = updateBow(actor, command)
+    const isAssassin = actor.role === 'assassin'
+    const slashed = isAssassin ? updateMelee(actor, command) : false
+    const charge = isAssassin ? null : updateBow(actor, command)
     const { x, z } = command.move
     const stride = moveSpeed(actor) * STEP / Math.max(1, Math.sqrt(x * x + z * z))
     const pos = moveCircle(this.maze, actor, { x: x * stride, z: z * stride }, actor.radius)
@@ -185,15 +201,37 @@ export class GameSimulation {
     actor.vz = (pos.z - actor.z) / STEP
     actor.x = pos.x
     actor.z = pos.z
+    if (slashed) {
+      const side = this.nextSlashSide[actor.id] as -1 | 1
+      this.nextSlashSide[actor.id] = -side
+      this.pendingSlashes.push({ attackerId: actor.id, yaw: actor.yaw, side })
+      return
+    }
     if (charge === null) return
     const start = muzzle(actor)
     const { velocity } = aim(this.maze, actor, this.actors, charge, command.camera?.(actor))
     if (this.arrows.length >= ARROW_CAP) this.arrows.shift()
     this.arrows.push({
-      id: this.nextId++, owner: actor.id, damage: actor.claw ? CLAW_DAMAGE : 1,
+      id: this.nextId++, owner: actor.id, damage: attackDamage(actor),
       ...start, velocity, age: 0,
     })
     this.events.push({ type: 'shot', actor: actor.id, ...start })
+  }
+
+  private resolveSlashes() {
+    for (const slash of this.pendingSlashes) {
+      const attacker = this.actors[slash.attackerId]
+      if (attacker.hp <= 0) continue
+      this.events.push({
+        type: 'slash', actor: attacker.id, x: attacker.x, z: attacker.z, yaw: slash.yaw, side: slash.side,
+      })
+      const targets = meleeTargets(this.maze, attacker, this.actors)
+      const amount = attackDamage(attacker)
+      for (const victim of targets) {
+        this.applyHit(attacker.id, amount, victim, { x: victim.x, y: victim.height * 0.55, z: victim.z })
+      }
+    }
+    this.pendingSlashes.length = 0
   }
 
   private separate() {
@@ -231,7 +269,7 @@ export class GameSimulation {
       }
       const hit = sweep(this.maze, arrow, next, this.actors, arrow.owner)
       if (hit) {
-        if (hit.actor) this.hit(arrow, hit.actor, hit.point)
+        if (hit.actor) this.applyHit(arrow.owner, arrow.damage, hit.actor, hit.point)
         else this.events.push({ type: 'impact', actor: arrow.owner, ...hit.point })
       } else if (arrow.age < ARROW_TTL - 1e-9) {
         Object.assign(arrow, next)
@@ -241,15 +279,15 @@ export class GameSimulation {
     this.arrows.length = count
   }
 
-  private hit(arrow: Arrow, victim: Actor, hit: Vec3) {
+  private applyHit(sourceId: number, amount: number, victim: Actor, hit: Vec3) {
     const armor = victim.armor
-    const dealt = damage(victim, arrow.damage)
+    const dealt = damage(victim, amount)
     if (!dealt) return
     const { id, x, z, xp } = victim
-    const target = { actor: id, source: arrow.owner, value: dealt, x, z }
-    this.events.push({ type: 'hurt', ...target, hit, armorLost: armor-victim.armor, armorBroken: !!armor && !victim.armor })
+    const target = { actor: id, source: sourceId, value: dealt, x, z }
+    this.events.push({ type: 'hurt', ...target, hit, armorLost: armor - victim.armor, armorBroken: !!armor && !victim.armor })
     if (victim.hp > 0) return
-    this.actors[arrow.owner].kills++
+    this.actors[sourceId].kills++
     this.events.push({ type: 'kill', ...target })
     const total = dropValue(xp)
     // Death destroys the non-dropped part of earned XP. Only a kill at base XP mints XP.
@@ -269,7 +307,7 @@ export class GameSimulation {
 
   private credit(actor: Actor, value: number) {
     const oldLevel = actor.level
-    Object.assign(actor, statsFor(actor.xp + value))
+    Object.assign(actor, statsFor(actor.xp + value, actor.role))
     actor.scoreTime = this.time
     const event = { actor: actor.id, x: actor.x, z: actor.z, value }
     this.events.push({ type: 'xp', ...event })
@@ -358,7 +396,8 @@ export class GameSimulation {
       }
       if (owner) {
         const dist = Math.sqrt(closest)
-        const step = STEP * CRYSTALS.speed
+        const speed = owner.role === 'assassin' ? Math.max(CRYSTALS.speed, moveSpeed(owner) + 4) : CRYSTALS.speed
+        const step = STEP * speed
         if (dist - step < 0.5) {
           this.credit(owner, c.value)
           continue

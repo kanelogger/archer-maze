@@ -325,3 +325,152 @@ it.each([LEVELS[0], LEVELS[5]])('keeps one bow through ten camera transitions at
     dispose()
   }
 })
+
+function checkDaggersReticle(mesh: Mesh) {
+  const { matrices, vectors3 } = mesh.material!.serialize()
+  const rest = mesh.getVerticesData('position')!
+  const partInfo = mesh.getVerticesData('partInfo')!
+  const indices = mesh.getIndices()!
+  const matL = Matrix.FromArray(matrices.poseL)
+  matL.setTranslation(Vector3.FromArray(vectors3.gripL))
+  const matR = Matrix.FromArray(matrices.poseR)
+  matR.setTranslation(Vector3.FromArray(vectors3.gripR))
+  const invL = Matrix.Invert(matL)
+  const invR = Matrix.Invert(matR)
+  const points = Array.from({ length: mesh.getTotalVertices() }, (_, i) => Vector3.FromArray(rest, i * 3))
+  expect(points.every((p) => Number.isFinite(p.x + p.y + p.z))).toBe(true)
+  for (const [x, y] of [
+    [0, 0],
+    [-0.03, 0],
+    [0.03, 0],
+    [0, -0.03],
+    [0, 0.03],
+  ]) {
+    const rayL = Ray.Transform(new Ray(Vector3.Zero(), new Vector3(x, y, 1).normalize()), invL)
+    const rayR = Ray.Transform(new Ray(Vector3.Zero(), new Vector3(x, y, 1).normalize()), invR)
+    for (let j = 0; j < indices.length; j += 3) {
+      const a = indices[j]
+      const ray = partInfo[a * 4 + 1] >= 0 ? rayR : rayL
+      if (ray.intersectsTriangle(points[a], points[indices[j + 1]], points[indices[j + 2]])) {
+        throw Error(`Dagger triangle ${j / 3} occludes reticle ray (${x}, ${y})`)
+      }
+    }
+  }
+}
+
+it('switches safely between bow and dual daggers before and after assembly with single weaponMix gating', () => {
+  stubTextureCanvas()
+  const engine = new NullEngine({
+    renderWidth: 1920,
+    renderHeight: 1080,
+    textureSize: 128,
+    deterministicLockstep: false,
+    lockstepMaxSteps: 4,
+  })
+  try {
+    const game = new GameSimulation(5, false, 'archer')
+    const p = game.actors[0]
+    game.actors.length = 1
+    const maze = game.maze
+    maze.walls.fill(1)
+    maze.plazas.length = maze.open.length = 0
+    for (let z = 2; z < 15; z++) {
+      const i = z * SIZE + 9
+      maze.walls[i] = 0
+      maze.open.push(i)
+    }
+    Object.assign(p, center(maze.open[1]), { yaw: 0, z: 3 * CELL })
+    const scene = new Scene(engine)
+    const view = new ShoulderCamera(scene, maze)
+    view.update(p, 0)
+    const world = new WorldScene(scene, game, 5, true)
+
+    // Safe to call BEFORE assemble() finishes (must not touch uninitialized assets).
+    expect(() => world.setPlayerRole('assassin')).not.toThrow()
+    game.setPlayerRole('assassin')
+    while (!world.prepare(0)) {
+      /* advance staged build */
+    }
+    view.present(p)
+    world.render(0, view.distance, game.actors, 1, view.weaponMix, true)
+    // Lazy ViewBow: launching/preparing as Assassin must NOT allocate ViewBow.
+    expect(scene.getMeshByName('first person recurve')).toBeNull()
+    const nearDaggers = scene.getMeshByName('first person daggers') as Mesh
+    const blade = scene.getMeshByName('dagger blade') as Mesh
+    expect(nearDaggers.isEnabled()).toBe(true)
+    checkDaggersReticle(nearDaggers)
+
+    // Outside wall: 3rd-person daggers visible, 1st-person daggers hidden.
+    world.render(STEP, view.distance, game.actors, 1, view.weaponMix, false)
+    expect(view.weaponMix).toBe(0)
+    expect(nearDaggers.isEnabled()).toBe(false)
+    expect(scene.getMeshByName('first person recurve')).toBeNull()
+    expect(blade.isEnabled()).toBe(true)
+    expect(blade.thinInstanceCount).toBe(2)
+
+    // Push against north wall: 1st-person daggers appear, 3rd-person body & blades vanish together.
+    for (let i = 0; i < 48; i++) {
+      game.step({ yaw: 0, pitch: 0, move: { x: 0, z: -1 }, draw: false, release: false })
+      view.update(p, STEP)
+      view.present(p)
+      world.step()
+      world.render(STEP, view.distance, game.actors, 1, view.weaponMix)
+      expect(scene.getMeshByName('first person recurve')).toBeNull()
+      expect(nearDaggers.isEnabled()).toBe(view.weaponMix > 0)
+      expect(blade.isEnabled()).toBe(view.weaponMix === 0)
+    }
+    expect(nearDaggers.isEnabled()).toBe(true)
+
+    // Trigger slash in 1st person and confirm finite matrices & slashGlow.
+    world.event({ type: 'slash', actor: 0, x: p.x, z: p.z, y: 1.24, yaw: 0, side: 1 })
+    game.tick += 5
+    world.render(STEP, view.distance, game.actors, 1, view.weaponMix)
+    const { matrices, floats } = nearDaggers.material!.serialize()
+    expect(matrices.poseL.every(Number.isFinite)).toBe(true)
+    expect(matrices.poseR.every(Number.isFinite)).toBe(true)
+    expect(floats.slashGlow).toBeGreaterThan(0)
+
+    // Switch back to archer after assembly: bow is lazily created and daggers disabled.
+    game.actors[0].role = 'archer'
+    world.setPlayerRole('archer')
+    world.render(STEP, view.distance, game.actors, 1, view.weaponMix)
+    const nearBow = scene.getMeshByName('first person recurve') as Mesh
+    expect(nearBow).toBeTruthy()
+    expect(nearDaggers.isEnabled()).toBe(false)
+    expect(nearBow.isEnabled()).toBe(true)
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('does not allocate ViewBow or ViewDaggers for the inactive role when launching directly', () => {
+  stubTextureCanvas()
+  const engine = new NullEngine({
+    renderWidth: 1920,
+    renderHeight: 1080,
+    textureSize: 128,
+    deterministicLockstep: false,
+    lockstepMaxSteps: 4,
+  })
+  try {
+    const assassinGame = new GameSimulation(5, false, 'assassin')
+    const assassinScene = new Scene(engine)
+    const assassinView = new ShoulderCamera(assassinScene, assassinGame.maze)
+    assassinView.update(assassinGame.actors[0], 0)
+    const assassinWorld = new WorldScene(assassinScene, assassinGame, 5)
+    assassinWorld.render(0, assassinView.distance, assassinGame.actors, 1, assassinView.weaponMix, true)
+    expect(assassinScene.getMeshByName('first person recurve')).toBeNull()
+    expect(assassinScene.getMeshByName('first person daggers')?.isEnabled()).toBe(true)
+
+    const archerGame = new GameSimulation(5, false, 'archer')
+    const archerScene = new Scene(engine)
+    const archerView = new ShoulderCamera(archerScene, archerGame.maze)
+    archerView.update(archerGame.actors[0], 0)
+    const archerWorld = new WorldScene(archerScene, archerGame, 5)
+    archerWorld.render(0, archerView.distance, archerGame.actors, 1, archerView.weaponMix, true)
+    expect(archerScene.getMeshByName('first person daggers')).toBeNull()
+    expect(archerScene.getMeshByName('first person recurve')?.isEnabled()).toBe(true)
+  } finally {
+    engine.dispose()
+  }
+})

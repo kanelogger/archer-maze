@@ -234,6 +234,58 @@ function quiverShell(scene: Scene) {
   return mesh
 }
 
+// Tapered diamond-section dagger blade along +Y from 0 (ricasso) to 1 (tip).
+// Broad edge lies on Z, spine ridge along X so moonlight catches each bevel.
+function daggerBlade(scene: Scene) {
+  const rows: [number, number, number, number][] = [
+    [0, 0.044, 0.011, 0.62],
+    [0.09, 0.047, 0.011, 0.86],
+    [0.28, 0.045, 0.01, 0.94],
+    [0.52, 0.039, 0.009, 0.98],
+    [0.74, 0.027, 0.007, 1.02],
+    [0.9, 0.013, 0.004, 1.08],
+    [1, 0.001, 0.001, 1.15],
+  ]
+  // Cross-section: front edge, right flat, back edge, left flat.
+  const positions: number[] = [],
+    uvs: number[] = [],
+    colors: number[] = [],
+    indices: number[] = []
+  for (let r = 0; r < rows.length; r++) {
+    const [y, width, thick, shade] = rows[r]
+    const curve = 0.014 * Math.sin(y * Math.PI)
+    const ring: [number, number, number, number][] = [
+      [0, y, width + curve, 1.06],
+      [thick, y, curve * 0.4, 0.72],
+      [0, y, -width * 0.84 + curve, 0.96],
+      [-thick, y, curve * 0.4, 0.72],
+    ]
+    const v = 0.1 + 0.8 * y
+    for (let j = 0; j < 4; j++) {
+      const [x, py, z, bevel] = ring[j]
+      positions.push(x, py, z)
+      uvs.push(j / 4, v)
+      const c = shade * bevel
+      colors.push(0.84 * c, 0.89 * c, 0.97 * c, 1)
+    }
+    if (r > 0) {
+      const base = r * 4,
+        prev = base - 4
+      for (let j = 0; j < 4; j++) {
+        const next = (j + 1) % 4
+        indices.push(prev + j, prev + next, base + j, prev + next, base + next, base + j)
+      }
+    }
+  }
+  const normals: number[] = []
+  VertexData.ComputeNormals(positions, indices, normals)
+  const mesh = new Mesh('dagger blade', scene)
+  const data = new VertexData()
+  Object.assign(data, { positions, indices, uvs, normals, colors })
+  data.applyToMesh(mesh)
+  return mesh
+}
+
 function shadows(scene: Scene) {
   const mat = material(scene, 'contact')
   const tex = new DynamicTexture('shadow falloff', 128, scene, true)
@@ -307,6 +359,7 @@ export function atelier(scene: Scene, light: Lighting, glow: GlowLayer) {
     quiver: make(quiverShell(scene), 'quiver'),
     brass: make(cyl('gilt'), 'brass'),
     iron: make(cyl('ironwork'), 'iron'),
+    blade: make(daggerBlade(scene), 'iron'),
     cut: make(CreateBox('buckle', {}, scene), 'brass'),
     timber: make(cyl('yew'), 'wood'),
     fletching: make(CreateBox('vane', {}, scene), 'cloth'),

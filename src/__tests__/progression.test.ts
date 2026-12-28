@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { HEIGHT, RADIUS } from '../config/balance'
 import { dropValue, splitDrop, statsFor } from '../core/progression'
 
 describe('death drops', () => {
@@ -39,4 +40,18 @@ it.each([
   expect(stats).toMatchObject({ xp, level, scale, speed })
   expect(stats.radius).toBeCloseTo(0.42 * scale)
   expect(stats.height).toBeCloseTo(1.84 * scale)
+})
+
+it.each([
+  [10, 1, 9.36],
+  [19, 1, 9.36],
+  [20, 2, 9.64],
+  [35, 3, 9.92],
+  [55, 4, 10.2],
+  [80, 5, 10.48],
+  [110, 6, 10.76],
+  [999, 6, 10.76],
+])('maps assassin %i XP to level %i, constant size and speed %d', (xp, level, speed) => {
+  const stats = statsFor(xp, 'assassin')
+  expect(stats).toMatchObject({ xp, level, scale: 1, radius: RADIUS, height: HEIGHT, speed })
 })

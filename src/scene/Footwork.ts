@@ -1,10 +1,12 @@
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
-import { STEP } from '../config/balance'
+import { SPEEDS, STEP } from '../config/balance'
 import { clamp } from '../core/math'
 import type { Actor } from '../core/types'
 
 export const STEP_RATE = 14
-export const strideSpeed = (a: Actor) => (a.hp ? clamp(Math.hypot(a.vx, a.vz) / a.speed, 0, 1) : 0)
+export const MAX_STRIDE_SCALE = 2
+export const strideSpeed = (a: Actor) =>
+  a.hp ? clamp(Math.hypot(a.vx, a.vz) / SPEEDS[0], 0, MAX_STRIDE_SCALE) : 0
 
 const TAU = 2 * Math.PI
 const flight = (t: number) => t * t * (3 - 2 * t)
@@ -32,7 +34,7 @@ export class Boot {
     const x = Math.sin(a.yaw),
       z = Math.cos(a.yaw)
     const progress = (phase + TAU + (this.side === 1 ? 0 : Math.PI) - Math.PI / 2) % TAU
-    const strideLength = a.speed / (STEP_RATE * scale)
+    const strideLength = SPEEDS[0] / (STEP_RATE * scale)
     const span = clamp(0.656 / strideLength, 0.68, Math.PI * 0.91)
     const contact = active && progress <= span
     const tangent = Math.hypot(a.vx, a.vz)

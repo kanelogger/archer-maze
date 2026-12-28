@@ -189,3 +189,50 @@ it('does not snap to the pivot while moving tangentially past a rounded corner',
     arm = pose.distance
   }
 })
+
+it('uses smooth speed-based FOV for assassin (68 -> 72 -> 75 deg) and preserves archer draw zoom', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const game = new GameSimulation(3172742380, false, 'assassin')
+    const player = game.actors[0]
+    Object.assign(player, center(game.maze.plazas[0]), { yaw: 0 })
+    const view = new ShoulderCamera(scene, game.maze)
+    const deg = () => (view.camera.fov * 180) / Math.PI
+
+    // Lv1 baseline is 68° and charging does not narrow FOV for assassin.
+    view.update(player, 0)
+    expect(deg()).toBeCloseTo(68, 4)
+    player.charge = 0.9
+    for (let i = 0; i < 60; i++) view.update(player, STEP)
+    expect(deg()).toBeCloseTo(68, 3)
+
+    // Lv6 expands smoothly to 72°.
+    Object.assign(player, statsFor(110, 'assassin'))
+    view.update(player, STEP)
+    const midLv6 = deg()
+    expect(midLv6).toBeGreaterThan(68)
+    expect(midLv6).toBeLessThan(72)
+    for (let i = 0; i < 120; i++) view.update(player, STEP)
+    expect(deg()).toBeCloseTo(72, 2)
+
+    // Speed buff (轻灵祝福) smoothly expands to 75°.
+    player.speedTime = 10
+    view.update(player, STEP)
+    expect(deg()).toBeGreaterThan(72)
+    expect(deg()).toBeLessThan(75)
+    for (let i = 0; i < 120; i++) view.update(player, STEP)
+    expect(deg()).toBeCloseTo(75, 2)
+
+    // Archer still zooms in from 68° toward 56° while charging.
+    player.role = 'archer'
+    player.speedTime = 0
+    player.charge = 0.9
+    view.update(player, 0)
+    for (let i = 0; i < 120; i++) view.update(player, STEP)
+    expect(deg()).toBeCloseTo(56, 2)
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})

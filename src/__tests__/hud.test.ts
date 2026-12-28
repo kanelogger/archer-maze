@@ -5,6 +5,7 @@ import { MAX_CHARGE, STEP } from '../config/balance'
 import { aim } from '../core/collision'
 import { applyPower, createActor, die } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
+import { MatchHistory } from '../core/MatchHistory'
 import { distance } from '../core/math'
 import { statsFor } from '../core/progression'
 import { ShoulderCamera } from '../scene/ShoulderCamera'
@@ -13,11 +14,16 @@ import {
   clearStandingsUntil,
   crossingTarget,
   healthMarkup,
+  killMarkup,
   layoutPlates,
+  levelNoticeText,
+  meleeInRange,
   playerSilhouette,
   rangeHint,
   StandingsDock,
 } from '../ui/HudOverlay'
+import { paths } from '../ui/icons'
+import { recap } from '../ui/Recap'
 
 it('shows hearts when they fit and an exact health count for long rows or small screens', () => {
   const wide = healthMarkup(3, 8, 1280)
@@ -363,4 +369,87 @@ it('keeps the sight leader off other archers and restores ordinary layout if bot
   ]
   const normal = layoutPlates(points, 1920, 1080, panels)
   expect(layoutPlates(points, 1920, 1080, panels, sight)).toEqual(normal)
+})
+
+it('shows assassin level-up speed notice and shares meleeTargets for crosshair highlight', () => {
+  expect(levelNoticeText(3, 'archer')).toBe('升级！ Lv.3 · 生命回满')
+  expect(levelNoticeText(3, 'assassin')).toBe('升级！ Lv.3 · 生命回满 · 移速提升')
+
+  const game = new GameSimulation(3172742380, false, 'assassin')
+  const [player, enemy] = game.actors
+  game.actors.length = 2
+  player.yaw = 0
+  player.invulnerable = 0
+  enemy.invulnerable = 0
+  enemy.x = player.x
+  enemy.z = player.z + 2.2
+  expect(meleeInRange(game, player)).toBe(true)
+
+  enemy.z = player.z + 3.0
+  expect(meleeInRange(game, player)).toBe(false)
+
+  enemy.z = player.z - 1.0
+  expect(meleeInRange(game, player)).toBe(false)
+
+  enemy.z = player.z + 1.5
+  player.role = 'archer'
+  expect(meleeInRange(game, player)).toBe(false)
+})
+
+it('formats recap accuracy separately for assassin cleave and archer bow shots', () => {
+  const game = new GameSimulation(1, false, 'assassin')
+  const ranks = game.rankings()
+  const assassinHistory = new MatchHistory(8)
+  assassinHistory.setRole('assassin')
+  expect(recap(assassinHistory, ranks)).toContain('—')
+  expect(recap(assassinHistory, ranks)).toContain('0 / 0 刀 · 命中 0 人次')
+
+  assassinHistory.slashes = 2
+  assassinHistory.hits = 1
+  assassinHistory.hitTargets = 2
+  const assassinMarkup = recap(assassinHistory, ranks)
+  expect(assassinMarkup).toContain('50%')
+  expect(assassinMarkup).toContain('1 / 2 刀 · 命中 2 人次')
+
+  const archerHistory = new MatchHistory(8)
+  archerHistory.shots = 4
+  archerHistory.hits = 3
+  const archerMarkup = recap(archerHistory, ranks)
+  expect(archerMarkup).toContain('75%')
+  expect(archerMarkup).toContain('3 / 4 箭')
+})
+
+it('uses arrow icon for archer kills and dagger icon for assassin kills in finisher banner and kill feed', () => {
+  const archerPlayer = createActor(0, '你', { x: 0, z: 0 }, 0, 'archer')
+  const assassinPlayer = createActor(0, '你', { x: 0, z: 0 }, 0, 'assassin')
+  const archerEnemy = createActor(1, '影羽', { x: 2, z: 0 }, 0, 'archer')
+  const assassinEnemy = createActor(2, '夜刃', { x: 3, z: 0 }, 0, 'assassin')
+
+  const archerKill = killMarkup(archerPlayer, assassinEnemy)
+  expect(archerKill.finisher).toContain('class="finisher"')
+  expect(archerKill.finisher).toContain(paths.arrow)
+  expect(archerKill.finisher).not.toContain(paths.dagger)
+  expect(archerKill.finisher).toContain('击败 夜刃')
+  expect(archerKill.feed).toContain(paths.arrow)
+  expect(archerKill.feed).not.toContain(paths.dagger)
+  expect(archerKill.feed).toContain('<strong>你</strong>')
+
+  const assassinKill = killMarkup(assassinPlayer, archerEnemy)
+  expect(assassinKill.finisher).toContain('class="finisher"')
+  expect(assassinKill.finisher).toContain(paths.dagger)
+  expect(assassinKill.finisher).not.toContain(paths.arrow)
+  expect(assassinKill.finisher).toContain('击败 影羽')
+  expect(assassinKill.feed).toContain(paths.dagger)
+  expect(assassinKill.feed).not.toContain(paths.arrow)
+  expect(assassinKill.feed).toContain('<strong>你</strong>')
+
+  const aiArcherKill = killMarkup(archerEnemy, assassinPlayer)
+  expect(aiArcherKill.feed).toContain(paths.arrow)
+  expect(aiArcherKill.feed).not.toContain(paths.dagger)
+
+  const aiAssassinKill = killMarkup(assassinEnemy, archerPlayer)
+  expect(aiAssassinKill.feed).toContain(paths.dagger)
+  expect(aiAssassinKill.feed).not.toContain(paths.arrow)
+  expect(aiAssassinKill.feed).toContain('夜刃')
+  expect(aiAssassinKill.feed).toContain('<strong>你</strong>')
 })

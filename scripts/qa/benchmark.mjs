@@ -73,7 +73,7 @@ export async function benchmark(page) {
     window.addEventListener(
       'click',
       (e) => {
-        if (e.target.closest('[data-action=play]')) tracker.loadedAt = performance.now()
+        if (e.target.closest('[data-action=pick-role]')) tracker.loadedAt = performance.now()
       },
       true,
     )
@@ -111,7 +111,22 @@ export async function benchmark(page) {
     }
     requestAnimationFrame(sample)
   })
+  const pickRole = async (role = 'archer') => {
+    await page.waitForFunction(
+      (r) => !!document.querySelector(`#role-select[open] [data-action="pick-role"][data-role="${r}"]`),
+      role,
+      { timeout: 5000 },
+    )
+    const label = role === 'assassin' ? '刺客' : '弓箭手'
+    const pattern = new RegExp(`button\\[name="[^"]*${label}`)
+    const snap = await page.snapshot()
+    const row = snap.split('\n').find((r) => pattern.test(r))
+    const ref = row?.match(/@\d+/)?.[0]
+    if (!ref) throw new Error(snap)
+    await page.click(ref)
+  }
   await click('开始游戏')
+  await pickRole('archer')
   await page.waitForFunction(() => window.perfRun.dt.length > 10, undefined, { timeout: 8000 })
 
   let left = false

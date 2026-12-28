@@ -3,7 +3,18 @@ import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { Quaternion } from '@babylonjs/core/Maths/math.vector'
 import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder'
 import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
-import { ARROW_RADIUS, CELL, GRAVITY, MAX_CHARGE, POWERS, RESPAWN, SIZE, STEP } from '../config/balance'
+import {
+  ARROW_RADIUS,
+  ASSASSIN_ARC,
+  ASSASSIN_RANGE,
+  CELL,
+  GRAVITY,
+  MAX_CHARGE,
+  POWERS,
+  RESPAWN,
+  SIZE,
+  STEP,
+} from '../config/balance'
 import { sweep } from '../core/collision'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
@@ -45,6 +56,18 @@ interface Flash {
   side: Vec3
   born: number
   lethal: boolean
+}
+
+interface SlashArc {
+  actor: number
+  origin: Vec3
+  yaw: number
+  pitch: number
+  side: -1 | 1
+  claw: boolean
+  born: number
+  life: number
+  radius: number
 }
 
 function offset(p: Vec3, v: Vec3, d: number) {
@@ -142,6 +165,7 @@ export class Effects {
   private readonly fragments: Fragment[] = []
   private readonly pulses: Pulse[] = []
   private readonly flashes: Flash[] = []
+  private readonly slashes: SlashArc[] = []
   private readonly liveScale: number[]
   private lastTime = 0
 
@@ -246,6 +270,24 @@ export class Effects {
       case 'respawn':
         this.pulse(floor, this.ice, ICE, 1.35, 0.6)
         break
+      case 'slash': {
+        const attacker = this.game.actors[e.actor]
+        const yaw = e.yaw ?? attacker.yaw
+        const side = e.side ?? 1
+        if (this.slashes.length >= 16) this.slashes.shift()
+        this.slashes.push({
+          actor: e.actor,
+          origin: { x: e.x, y: e.y ?? 1.24, z: e.z },
+          yaw,
+          pitch: attacker.pitch,
+          side,
+          claw: attacker.claw,
+          born: this.game.time,
+          life: 0.18,
+          radius: ASSASSIN_RANGE * 0.72,
+        })
+        break
+      }
     }
   }
 
@@ -500,7 +542,95 @@ export class Effects {
     }
   }
 
-  render(_dt: number, tip?: Vec3, alpha = 1) {
+  private slashArc(s: SlashArc, time: number, closeMix = 0) {
+    const u = (time - s.born) / s.life
+    if (u >= 1) return false
+    const fade = 1 - u
+    const attacker = this.game.actors[s.actor]
+    let ox = s.origin.x
+    let oz = s.origin.z
+    if (attacker && attacker.hp > 0) {
+      // Follow living attacker horizontally so high-speed sprints don't outrun the slash.
+      const follow = 0.9
+      const dx = attacker.x - ox
+      const dz = attacker.z - oz
+      const dist = Math.hypot(dx, dz)
+      const clampScale = dist > 3.5 ? 3.5 / dist : 1
+      ox += dx * clampScale * follow
+      oz += dz * clampScale * follow
+    }
+    const radius = s.radius * (0.86 + 0.18 * u)
+    const span = ASSASSIN_ARC * 1.12
+    const sweepHead = Math.min(1, u * 3.1)
+    const sweepTail = Math.max(0, (u - 0.18) / 0.82) * 0.72
+    if (sweepHead <= sweepTail) return true
+    const batch = s.claw ? this.red : this.ice
+    const outerTint = s.claw ? 0xff4c36 : 0xbcf6ff
+    const midTint = s.claw ? 0xd92b21 : 0x62dcff
+    const coreTint = s.claw ? 0xffd0a0 : 0xf4ffff
+    const cs = Math.cos(s.yaw),
+      sn = Math.sin(s.yaw)
+    const firstPerson = s.actor === 0 && closeMix > 0.5
+    const tilt = firstPerson ? 0.74 : 0.44
+    const pointAt = (t: number, rScale: number) => {
+      const a = s.side * (0.5 - t) * span
+      const xLocal = Math.sin(a) * radius * rScale
+      const zLocal = Math.cos(a) * radius * rScale
+      const yLocal = (0.5 - t) * radius * Math.sin(tilt) + Math.sin(s.pitch) * zLocal * 0.45
+      return {
+        x: ox + xLocal * cs + zLocal * sn,
+        y: s.origin.y + yLocal,
+        z: oz + zLocal * cs - xLocal * sn,
+      }
+    }
+    const steps = 14
+    const eye = this.scene.activeCamera?.position
+    // Tightly overlapped concentric bands form a solid tapered crescent blade
+    // rather than separated thin rails. Thicken and tighten in 1P close view so
+    // the arc stays readable with zero seam gaps at oblique angles.
+    const layers = firstPerson
+      ? [
+          { inset: 0, width: 0.072, tint: outerTint },
+          { inset: 0.022, width: 0.088, tint: outerTint },
+          { inset: 0.046, width: 0.084, tint: midTint },
+          { inset: 0.072, width: 0.068, tint: midTint },
+        ]
+      : [
+          { inset: 0, width: 0.06, tint: outerTint },
+          { inset: 0.028, width: 0.074, tint: outerTint },
+          { inset: 0.058, width: 0.072, tint: midTint },
+          { inset: 0.09, width: 0.054, tint: midTint },
+        ]
+    const prev = layers.map(() => pointAt(sweepTail, 1))
+    let prevCore = pointAt(sweepTail, 1.006)
+    for (let i = 1; i <= steps; i++) {
+      const frac = i / steps
+      const t = sweepTail + (sweepHead - sweepTail) * frac
+      // Asymmetric crescent taper: needle tail, broad belly near the cutting head.
+      const taper = Math.sin(Math.pow(frac, 0.72) * Math.PI) * fade
+      const sample = pointAt(t, 1)
+      const scale = eye ? clamp(arrowScale(eye, prev[0], sample), 0.38, 1) : 1
+      for (let l = 0; l < layers.length; l++) {
+        const layer = layers[l]
+        const curr = pointAt(t, 1 - layer.inset * taper * scale)
+        const thickness = (0.009 + layer.width * taper) * scale
+        if (l === 0) {
+          batch.link(prev[l], curr, thickness, arrowTint(layer.tint, scale))
+        } else if (taper > 0.08) {
+          batch.link(prev[l], curr, thickness, arrowTint(layer.tint, scale * (1 - l * 0.12)))
+        }
+        prev[l] = curr
+      }
+      const core = pointAt(t, 1 + 0.006 * scale)
+      if (frac > 0.35 && taper > 0.06) {
+        this.gold.link(prevCore, core, (0.008 + 0.024 * taper) * scale, arrowTint(coreTint, scale))
+      }
+      prevCore = core
+    }
+    return true
+  }
+
+  render(_dt: number, tip?: Vec3, alpha = 1, closeMix = 0) {
     // Use simulated time so pauses, slow frames and multiple ticks per frame
     // cannot stretch the trails or accelerate particle physics.
     const t = this.game.time
@@ -515,6 +645,9 @@ export class Effects {
     count = 0
     for (const f of this.flashes) if (this.flash(f, t)) this.flashes[count++] = f
     this.flashes.length = count
+    count = 0
+    for (const s of this.slashes) if (this.slashArc(s, t, closeMix)) this.slashes[count++] = s
+    this.slashes.length = count
     for (const actor of this.game.actors) {
       if (actor.hp) this.liveScale[actor.id] = actor.scale
       else this.dissolve(actor)

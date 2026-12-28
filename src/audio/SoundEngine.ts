@@ -1,4 +1,4 @@
-import { MAX_CHARGE, STEP, TAP_SPEED, FULL_SPEED, VISION } from '../config/balance'
+import { MAX_CHARGE, SPEEDS, STEP, TAP_SPEED, FULL_SPEED, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { media } from '../media'
 import type { GameSimulation } from '../core/GameSimulation'
@@ -552,7 +552,7 @@ export class SoundEngine {
 
   private footfall(a: Actor, speed: number, room: Room, space?: Spatial) {
     const channel = !space ? 'self' : space.near ? 'near' : 'far'
-    if (!this.ready('step/' + channel, !space ? 0.14 : space.near ? 0.105 : 0.24)) return
+    if (!this.ready('step/' + channel, !space || space.near ? 0.095 : 0.24)) return
     const cue = footsteps[Math.floor(this.random() * footsteps.length)]
     const level = (0.44 + 0.48 * speed) * FOOTSTEP_GAIN * (0.74 + 0.34 * this.random())
     const rate = (0.83 + this.random() * 0.32) / Math.sqrt(a.scale)
@@ -599,9 +599,10 @@ export class SoundEngine {
         phases[a.id] = 0
         continue
       }
-      const speed = Math.min(1, Math.hypot(a.vx, a.vz) / a.speed)
+      const pace = Math.min(2.0, Math.hypot(a.vx, a.vz) / SPEEDS[0])
+      const speed = Math.min(1, pace)
       const phase = phases[a.id]
-      phases[a.id] += STEP * speed * 14
+      phases[a.id] += STEP * pace * 14
       if (!room || speed < 0.1 || Math.cos(phase) * Math.cos(phases[a.id]) > 0) continue
       if (!a.id) {
         this.footfall(a, speed, room)
@@ -713,8 +714,12 @@ export class SoundEngine {
         const count = this.contact('hit/' + actor, 0.54)
         const armor = event.armorLost ?? (this.absorbed[actor] || this.game.actors[actor].armor)
         const heavy = (event.value ?? 1) > 1
+        const melee = source !== undefined && this.game.actors[source]?.role === 'assassin'
         if (broken) cue = 'fracture'
-        else if (armor) cue = count % 2 && !heavy ? 'deflect' : 'shield'
+        else if (armor) {
+          cue = count % 2 && !heavy ? 'deflect' : 'shield'
+          if (melee) rate *= 1.08
+        } else if (melee) cue = 'cleave'
         else cue = count % 2 && !heavy ? 'brush' : 'hurt'
         if (!local) volume = source === listener.id ? 0.79 : 0.55
         volume *= heavy || broken ? 1.09 : count > 0 ? 0.84 : 1
@@ -743,6 +748,13 @@ export class SoundEngine {
             cue = 'heal'
         }
         break
+      case 'slash': {
+        const claw = !!this.game.actors[actor]?.claw
+        cue = 'slash'
+        rate *= (event.side === -1 ? 0.96 : 1.04) * (claw ? 0.94 : 1)
+        volume = (local ? 0.92 : 0.78) * (claw ? 1.08 : 1)
+        break
+      }
       default:
         cue = type
     }
@@ -752,11 +764,11 @@ export class SoundEngine {
     const background =
       space?.near && actor !== listener.id && source !== listener.id && (type === 'impact' || type === 'hurt')
     if (background && type === 'impact') volume *= 0.76
-    const physical = local && (type === 'shot' || type === 'hurt')
+    const physical = local && (type === 'shot' || type === 'hurt' || type === 'slash')
     const dry = physical && this.room.stone ? this.room.stone.direct : this.room.input
     const played = this.voice(cue, background ? this.room.incidental : dry, volume, rate, space, actor)
     if (played && directBow) this.placeBow(actor, directBow, played)
-    if (played && (physical || directBow)) {
+    if (played && (physical || directBow || (type === 'slash' && space?.near))) {
       this.room.stone?.reflect(
         played.direct,
         this.game.maze,

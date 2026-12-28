@@ -5,6 +5,7 @@ import { holdForRematch, warmArt } from './scene/WarmArt'
 import { MatchSession } from './scene/MatchSession'
 import { FirstMatch } from './scene/FirstMatch'
 import { primeGloves } from './scene/ViewBow'
+import type { Role } from './core/types'
 import { Screens } from './ui/Screens'
 
 const canvas = document.querySelector<HTMLCanvasElement>('#world')!
@@ -20,14 +21,14 @@ let match: MatchSession | undefined
 let state: 'home' | 'playing' | 'paused' | 'results' = 'home'
 let previous = 0
 const graphics = () => (engine ??= new Engine(canvas, true, { stencil: true, audioEngine: false }))
-function newSession() {
+function newSession(playerRole: Role = 'archer') {
   // The optional repeatable seed exists only in the development bundle.
   const fixed = import.meta.env.DEV && new URLSearchParams(location.search).get('seed')
   const seed =
     fixed && /^\d{1,10}$/.test(fixed) && Number(fixed) <= 0xffffffff
       ? Number(fixed)
       : crypto.getRandomValues(new Uint32Array(1))[0]
-  return new MatchSession(seed, graphics(), controls, sound, true)
+  return new MatchSession(seed, graphics(), controls, sound, true, playerRole)
 }
 const first = new FirstMatch(newSession)
 const art = warmArt(graphics, () => first.begin())
@@ -87,13 +88,19 @@ function resume() {
   engine.runRenderLoop(frame)
 }
 
-function start() {
+function start(role: Role) {
   if (state === 'playing') return
   try {
     if (match && engine && state === 'results') releasePreviousArt = holdForRematch(engine)
     match?.dispose()
     match = undefined
-    match = first.take() ?? newSession()
+    const draft = first.take()
+    if (draft) {
+      draft.setPlayerRole(role)
+      match = draft
+    } else {
+      match = newSession(role)
+    }
     resume()
   } catch (error) {
     console.error(error)
@@ -112,14 +119,17 @@ function exitMatch() {
   screens.showHome()
 }
 
-function handle(key: string) {
+function handle(key: string, role?: Role) {
   sound.unlock()
   switch (key) {
     case 'codex':
       screens.showPowers(state === 'paused' ? match?.game.actors[0] : undefined)
       break
     case 'play':
-      start()
+      screens.selectRole()
+      break
+    case 'pick-role':
+      if (role) start(role)
       break
     case 'resume':
       if (state === 'paused') resume()

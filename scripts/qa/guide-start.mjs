@@ -44,7 +44,7 @@ export async function guideStart(page, sources) {
       }
       window.cancelIdleCallback=id=>{pending.delete(id);cancel(id)}
       addEventListener('click', e=>{
-        if (!e.target.closest('[data-action=play]')) return
+        if (!e.target.closest('[data-action=pick-role]')) return
         trace.click=performance.now()
         trace.beforeDraws=trace.drawn
         trace.beforeUploads=trace.uploads
@@ -88,6 +88,18 @@ export async function guideStart(page, sources) {
       )
       await click('知道了')
       await click('开始游戏')
+      await page.waitForFunction(
+        () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
+        undefined,
+        { timeout: 5000 },
+      )
+      {
+        const snap = await page.snapshot()
+        const line = snap.split('\n').find((v) => /button\[name="[^"]*弓箭手/.test(v))
+        const ref = line?.match(/@\d+/)?.[0]
+        if (!ref) throw Error(snap)
+        await page.click(ref)
+      }
       await page.waitForFunction(() => window.titleProbe.firstMs > 0, undefined, { timeout: 10000 })
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => document.querySelector('#panel[open] #sensitivity'))

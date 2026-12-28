@@ -15,6 +15,17 @@ export async function sightLabel(page) {
     page.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
   await resize(1920, 1080)
   await click('开始游戏')
+  await page.waitForFunction(
+    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
+    undefined,
+    { timeout: 5000 },
+  )
+  {
+    const line = (await page.snapshot()).split('\n').find((s) => /button\[name="[^"]*弓箭手/.test(s))
+    const ref = line?.match(/@\d+/)?.[0]
+    if (!ref) throw Error('Missing role button archer')
+    await page.click(ref)
+  }
   await page.waitForFunction(() => window.__debug.stats().time > 1)
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => window.__debug.stats().state === 'paused')

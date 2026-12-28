@@ -1,7 +1,7 @@
 import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera'
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import type { Scene } from '@babylonjs/core/scene'
-import { CELL, MAX_CHARGE, RESPAWN, SIZE, STEP } from '../config/balance'
+import { CELL, LEVELS, MAX_CHARGE, RESPAWN, SIZE, STEP } from '../config/balance'
 import { hasLineOfSight, sweep } from '../core/collision'
 import { clamp, forward } from '../core/math'
 import type { Actor, Maze, Vec3 } from '../core/types'
@@ -189,8 +189,17 @@ export class ShoulderCamera {
     if (!actor.hp || !dt) this.tuck = 0
     else if (!wasClose) this.tuck = Math.max(turn, this.tuck - dt / 0.07)
     else if (this.near) this.tuck = Math.max(0, this.tuck - (dt / 0.15) * (1 - 0.9 * turn))
-    this.zoom += (actor.charge / MAX_CHARGE - this.zoom) * (1 - Math.exp(-20 * dt))
-    this.camera.fov = FOV - (this.zoom * 12 * Math.PI) / 180
+    if (actor.role === 'assassin') {
+      this.zoom = 0
+      const levelFrac = clamp((actor.level - 1) / (LEVELS.length - 1), 0, 1)
+      const targetDeg = actor.speedTime > 0 ? 75 : 68 + 4 * levelFrac
+      const targetFov = (targetDeg * Math.PI) / 180
+      const alpha = dt > 0 ? 1 - Math.exp(-8 * dt) : 1
+      this.camera.fov += (targetFov - this.camera.fov) * alpha
+    } else {
+      this.zoom += (actor.charge / MAX_CHARGE - this.zoom) * (1 - Math.exp(-20 * dt))
+      this.camera.fov = FOV - (this.zoom * 12 * Math.PI) / 180
+    }
   }
 
   present(actor: Actor) {

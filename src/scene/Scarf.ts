@@ -3,6 +3,7 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import { actorSlot } from './Batch'
 import { garmentIndices, garmentNormals } from './GarmentNormals'
 import type { Scene } from '@babylonjs/core/scene'
+import { SPEEDS } from '../config/balance'
 import { moveCircle } from '../core/collision'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp } from '../core/math'
@@ -75,6 +76,7 @@ function createRibbon(
     flowX: 0,
     flowZ: 0,
     extension: 0,
+    flutter: 0,
   }
 }
 
@@ -166,18 +168,20 @@ export class Scarf {
     // Relative wind retains its world direction through a turn. Losing tension
     // closes the folds quickly; the free ends take longer to stream out again.
     const follow = reset ? 1 : 1 - Math.exp(-10 * dt)
-    r.flowX += (actor.vx / actor.speed - r.flowX) * follow
-    r.flowZ += (actor.vz / actor.speed - r.flowZ) * follow
+    r.flowX += (actor.vx / SPEEDS[0] - r.flowX) * follow
+    r.flowZ += (actor.vz / SPEEDS[0] - r.flowZ) * follow
     const right = cos * r.flowX - sin * r.flowZ
     const forward = sin * r.flowX + cos * r.flowZ
-    const speed = Math.min(1, Math.hypot(right, forward))
+    const speed = clamp(Math.hypot(right, forward), 0, 2)
     r.extension *= Math.exp(-Math.abs(yawImpulse) * 0.88)
     const relax = speed > r.extension ? 5.6 : 10
     r.extension += (speed - r.extension) * (reset ? 1 : 1 - Math.exp(-dt * relax))
-    const stretch = r.extension
+    const stretch = clamp(r.extension, 0, 1.6)
     const substeps = Math.max(1, Math.ceil(Math.min(0.075, dt) * 90))
     const h = Math.min(0.075, dt) / substeps
     const time = this.game.time
+    if (reset) r.flutter = time
+    else r.flutter += Math.max(0, dt) * (1 + 0.55 * Math.max(0, stretch - 1))
     const gust = 0.5 + 0.5 * Math.sin(time * 1.8 + actor.id * 3.1)
 
     for (let k = 0; k < tails.length; k++) {
@@ -189,16 +193,16 @@ export class Scarf {
       let world = anchor
       for (let i = 0; i <= segments; i++) {
         const t = i / segments
-        const phase = time * (4.89 + k * 0.51) + actor.id * 2 + k * 1.1 - t * 7.1
+        const phase = r.flutter * (4.89 + k * 0.51) + actor.id * 2 + k * 1.1 - t * 7.1
         const lift =
           (0.09 + stretch * 0.28 + gust * 0.095) * Math.sin(phase) +
           (0.036 + stretch * 0.036) * Math.cos(1.9 * phase - t * 2.1)
         let yaw = -0.15,
-          pitch = -0.09 - 0.24 * k + stretch * 0.16
+          pitch = -0.09 - 0.24 * k + Math.min(stretch, 1.35) * 0.16
         if (i) {
           // Clear the quiver on the left before allowing the airstream to turn
           // the cloth back. Distal joints respond more slowly than the knot.
-          const ramp = clamp((t * length - 0.095) * (3.65 - stretch * 0.85), 0, 1)
+          const ramp = clamp((t * length - 0.095) * (3.65 - Math.min(stretch, 1.35) * 0.85), 0, 1)
           const trail = ramp * ramp * (3 - 2 * ramp)
           const restYaw = clamp(
             0.58 + k * 0.15 + 0.35 * forward - 0.31 * right + 0.13 * Math.cos(phase),
@@ -208,7 +212,7 @@ export class Scarf {
           const targetYaw = -0.15 + trail * (restYaw + 0.15)
           const drape = -0.91 - 0.29 * t + k * 0.13
           const flight = 0.21 - 0.46 * t + k * 0.04
-          const angle = lift + drape + (flight - drape) * stretch - (actor.hp ? 0 : 0.39)
+          const angle = lift + drape + (flight - drape) * Math.min(stretch, 1.35) - (actor.hp ? 0 : 0.39)
           const targetPitch = clamp(pitch + trail * angle, -1.45, 0.43)
           const bend = r.bends[k * segments + i - 1]
           if (reset) {

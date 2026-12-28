@@ -195,9 +195,19 @@
 }
 #hud .crosshair svg { width: 4.2em; height: 4.2em; filter: drop-shadow(0 1px 2px #00142f) drop-shadow(0 0 1px #021326) }
 #hud .point { stroke: none; fill: currentColor }
-#hud .ticks, #hud .hit { transform-box: fill-box; transform-origin: center }
+#hud .ticks, #hud .hit, #hud .melee-arc { transform-box: fill-box; transform-origin: center }
 #hud .ticks { transform: scale(calc(1 - .54 * var(--charge))); stroke-width: 2.6 }
 #hud .charge { stroke-dasharray: var(--charge) 1; stroke-linecap: butt; stroke-width: 2.5; color: var(--cyan) }
+#hud .melee-arc { display: none; stroke-width: 2.1; opacity: .55; transition: opacity .1s, stroke .1s, transform .1s }
+#hud .assassin .charge, #hud .assassin .obstacle, #hud .assassin span { display: none !important }
+#hud .assassin .melee-arc { display: block }
+#hud .assassin .ticks { opacity: .65; stroke-width: 2.2 }
+#hud .assassin.target { color: #ffcf56 }
+#hud .assassin.target .melee-arc {
+  opacity: 1; stroke: #ff6e5a; filter: drop-shadow(0 0 4px #ff6e5acc); transform: scale(1.06);
+}
+#hud .assassin.target .point { fill: #ff6e5a }
+#hud .assassin.target .ticks { opacity: 1; color: #ffcf56; transform: scale(.86) }
 #hud .full, #hud .full .charge { color: var(--gold) }
 #hud .full .charge { filter: drop-shadow(0 0 4px #ffe349aa) }
 #hud .crosshair span {

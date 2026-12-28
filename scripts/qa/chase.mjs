@@ -159,6 +159,17 @@ export async function chase(page) {
   const ref = row?.match(/@\d+/)?.[0]
   if (!ref) throw Error('Missing start button')
   await page.click(ref)
+  await page.waitForFunction(
+    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
+    undefined,
+    { timeout: 5000 },
+  )
+  {
+    const roleRow = (await page.snapshot()).split('\n').find((r) => /button\[name="[^"]*弓箭手/.test(r))
+    const roleRef = roleRow?.match(/@\d+/)?.[0]
+    if (!roleRef) throw Error('Missing role button archer')
+    await page.click(roleRef)
+  }
   await page.waitForFunction(() => window.__debug.game?.time > 0.35, undefined, { timeout: 12000 })
   const { seed, walls } = await page.evaluate(() => ({
     seed: window.__debug.stats().seed,

@@ -1,8 +1,9 @@
 import { ARMOR, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWER_KINDS, POWERS, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { clamp, distance, forward } from '../core/math'
+import { meleeTargets } from '../core/combat'
 import type { GameSimulation } from '../core/GameSimulation'
-import type { Actor, Aim, GameEvent, Vec3 } from '../core/types'
+import type { Actor, Aim, GameEvent, Role, Vec3 } from '../core/types'
 import { icon } from './icons'
 import { activePower, powerText } from './PowerGuide'
 import { MinimapRenderer } from './MinimapRenderer'
@@ -367,6 +368,23 @@ export function buffMarkup(p: Actor) {
   }).join('')
 }
 
+export function levelNoticeText(level: number, role: Role) {
+  return `升级！ Lv.${level} · 生命回满${role === 'assassin' ? ' · 移速提升' : ''}`
+}
+
+export function killMarkup(killer: Actor, victim: Actor) {
+  const weapon = icon(killer.role === 'assassin' ? 'dagger' : 'arrow')
+  const name = (a: Actor) => (!a.id ? '<strong>你</strong>' : a.name)
+  return {
+    finisher: `<div class="finisher">${weapon}击败 ${victim.name}</div>`,
+    feed: name(killer) + weapon + name(victim),
+  }
+}
+
+export function meleeInRange(game: Pick<GameSimulation, 'maze' | 'actors'>, player: Actor) {
+  return player.role === 'assassin' && player.hp > 0 && meleeTargets(game.maze, player, game.actors).length > 0
+}
+
 const panel = `
   <svg class="hud-paint" aria-hidden="true"><defs>
     <linearGradient id="hp-red" x2="0%" y2="100%">
@@ -403,6 +421,7 @@ const panel = `
   <div class="crosshair">
     <svg viewBox="-30 -30 60 60">
       <circle class="charge" r="24" pathLength="1" transform="rotate(-90)"/>
+      <g class="melee-arc"><path d="M-17 -9A19 19 0 0 1 17 -9"/><path d="M-17 9A19 19 0 0 0 17 9"/></g>
       <g class="ticks"><path d="M0 -19V-12 M0 19V12 M-19 0H-12 M19 0H12"/></g>
       <circle class="point" r="2.4"/>
       <path class="obstacle" d="M-4 -4L4 4M4 -4L-4 4"/>
@@ -502,9 +521,10 @@ export class HudOverlay {
     if (e.type === 'kill' && e.source !== undefined) {
       const killer = actors[e.source],
         victim = actors[e.actor]
+      const { finisher, feed } = killMarkup(killer, victim)
       if (!killer.id) {
         this.lastKill = time
-        this.verdict = `<div class="finisher">${icon('arrow')}击败 ${victim.name}</div>`
+        this.verdict = finisher
         this.verdictUntil = time + 1.15
       }
       if (!victim.id) {
@@ -513,8 +533,7 @@ export class HudOverlay {
         this.verdictUntil = 0
         this.notices.length = 0
       }
-      const name = (a: Actor) => (!a.id ? '<strong>你</strong>' : a.name)
-      this.feed.push({ message: name(killer) + icon('arrow') + name(victim), until: time + 3 })
+      this.feed.push({ message: feed, until: time + 3 })
       if (this.feed.length > 3) this.feed.shift()
     }
     if (e.actor !== 0) return
@@ -531,7 +550,11 @@ export class HudOverlay {
       this.xp = (this.xpUntil > time ? this.xp : 0) + (e.value ?? 1)
       this.xpUntil = time + 0.85
     } else if (e.type === 'level') {
-      this.notices.push({ text: '升级！ Lv.' + e.value + ' · 生命回满', color: 'var(--gold)', until: time + 1.75 })
+      this.notices.push({
+        text: levelNoticeText(e.value!, actors[0].role),
+        color: 'var(--gold)',
+        until: time + 1.75,
+      })
     } else if (e.type === 'respawn') this.defeatedBy = ''
   }
 
@@ -750,14 +773,18 @@ export class HudOverlay {
 
   private reticle(p: Actor, aim: Aim) {
     const { time } = this.game
-    const charge = Math.min(1, p.charge / MAX_CHARGE)
+    const isAssassin = p.role === 'assassin'
+    const inRange = isAssassin && meleeInRange(this.game, p)
+    const charge = isAssassin ? 0 : Math.min(1, p.charge / MAX_CHARGE)
     const sight = this.node('.crosshair')
     if (sight.hidden === !!p.hp) sight.hidden = !p.hp
     if (sight.style.getPropertyValue('--charge') !== String(charge))
       sight.style.setProperty('--charge', String(charge))
-    sight.classList.toggle('full', charge >= 1 - 1e-8)
-    sight.classList.toggle('blocked', aim.blocked)
-    sight.classList.toggle('short', p.charging && aim.outOfRange && !aim.blocked)
+    sight.classList.toggle('assassin', isAssassin)
+    sight.classList.toggle('target', inRange)
+    sight.classList.toggle('full', !isAssassin && charge >= 1 - 1e-8)
+    sight.classList.toggle('blocked', !isAssassin && aim.blocked)
+    sight.classList.toggle('short', !isAssassin && p.charging && aim.outOfRange && !aim.blocked)
     sight.classList.toggle('confirmed', time - this.lastShot < 0.2)
     sight.classList.toggle('kill', time - this.lastKill < 0.42)
     const arc = this.node('.damage-arc')

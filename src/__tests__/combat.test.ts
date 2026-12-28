@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { BASE_HP, COOLDOWN, GROWTH_HP, STEP } from '../config/balance'
+import { ASSASSIN_COOLDOWN, BASE_HP, COOLDOWN, GROWTH_HP, HEIGHT, RADIUS, STEP } from '../config/balance'
 import {
   advanceTimers,
   applyPower,
+  attackDamage,
   createActor,
   damage,
   die,
   moveSpeed,
   respawn,
   updateBow,
+  updateMelee,
 } from '../core/combat'
 
 const origin = { x: 0, z: 0 }
@@ -140,5 +142,45 @@ describe('life cycle and shooting', () => {
       advanceTimers(a)
     }
     expect(updateBow(a, tap)).toBe(0)
+  })
+})
+
+describe('assassin combat primitives', () => {
+  it('computes attack damage for archer and assassin with and without claw', () => {
+    const archer = createActor(0, 'archer', origin, 0, 'archer')
+    const assassin = createActor(1, 'assassin', origin, 0, 'assassin')
+    expect(attackDamage(archer)).toBe(1)
+    expect(attackDamage(assassin)).toBe(2)
+    applyPower(archer, 'claw')
+    applyPower(assassin, 'claw')
+    expect(attackDamage(archer)).toBe(2)
+    expect(attackDamage(assassin)).toBe(3)
+  })
+
+  it('triggers melee only on pressed or held, clears protection, never slows, and never fires on release', () => {
+    const a = createActor(0, 'assassin', origin, 0, 'assassin')
+    respawn(a, origin, 0)
+    expect(a.invulnerable).toBe(3)
+    expect(updateMelee(a, { ...draw, draw: false, release: true, pressed: false, held: false })).toBe(false)
+    expect(a.invulnerable).toBe(3)
+    expect(updateMelee(a, { ...draw, draw: false, release: false, pressed: true, held: false })).toBe(true)
+    expect(a.cooldown).toBe(ASSASSIN_COOLDOWN)
+    expect(a.invulnerable).toBe(0)
+    expect(moveSpeed(a)).toBe(9.36)
+    for (let i = 0; i < Math.round(ASSASSIN_COOLDOWN / STEP) - 1; i++) {
+      advanceTimers(a)
+      expect(updateMelee(a, { ...draw, pressed: true, held: true })).toBe(false)
+    }
+    advanceTimers(a)
+    expect(a.cooldown).toBe(0)
+    expect(updateMelee(a, { ...draw, pressed: false, held: true })).toBe(true)
+  })
+
+  it('preserves assassin role, size and speed across death and respawn', () => {
+    const a = createActor(0, 'assassin', origin, 0, 'assassin')
+    die(a, 12)
+    expect(a).toMatchObject({ role: 'assassin', hp: 0, level: 1, scale: 1, radius: RADIUS, height: HEIGHT, speed: 9.36 })
+    respawn(a, { x: 4, z: 4 }, 1)
+    expect(a).toMatchObject({ role: 'assassin', hp: 5, level: 1, scale: 1, radius: RADIUS, height: HEIGHT, speed: 9.36 })
   })
 })

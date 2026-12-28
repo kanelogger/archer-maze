@@ -50,7 +50,7 @@ export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
     document.addEventListener(
       'click',
       (e) => {
-        if (!e.target.closest('button[data-action=play]')) return
+        if (!e.target.closest('button[data-action=pick-role]')) return
         const s = { begin: performance.now(), texBefore: tex.calls }
         clock.push(s)
         function check() {
@@ -65,7 +65,7 @@ export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
       true,
     )
     addEventListener('click', (e) => {
-      if (e.target.closest('button[data-action=play]'))
+      if (e.target.closest('button[data-action=pick-role]'))
         clock.at(-1).click = performance.now() - clock.at(-1).begin
     })
   })
@@ -76,9 +76,24 @@ export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
     if (!ref) throw new Error(snap)
     await page.click(ref)
   }
+  const pickRole = async (role = 'archer') => {
+    await page.waitForFunction(
+      (r) => !!document.querySelector(`#role-select[open] [data-action="pick-role"][data-role="${r}"]`),
+      role,
+      { timeout: 5000 },
+    )
+    const label = role === 'assassin' ? '刺客' : '弓箭手'
+    const pattern = new RegExp(`button\\[name="[^"]*${label}`)
+    const snap = await page.snapshot()
+    const row = snap.split('\n').find((r) => pattern.test(r))
+    const ref = row?.match(/@\d+/)?.[0]
+    if (!ref) throw new Error(snap)
+    await page.click(ref)
+  }
   const runs = []
   for (let i = 0; i < 4; i++) {
     await click(i ? '再来一局' : '开始游戏')
+    await pickRole('archer')
     await page.waitForFunction(() => window.__debug.stats().time > 0.5)
     await page.keyboard.down('w')
     try {

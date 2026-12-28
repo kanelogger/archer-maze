@@ -14,6 +14,7 @@ export class Controls {
   private captured = false
   private retryAt = 0
   private held = false
+  private pressed = false
   private released = false
   private drag?: { x: number; y: number }
   private yaw = 0
@@ -92,6 +93,9 @@ export class Controls {
     const r = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA'))
     const length = Math.max(1, Math.hypot(f, r))
     const release = this.released
+    const pressed = this.pressed
+    const held = this.held
+    this.pressed = false
     this.released = false
     return {
       move: {
@@ -100,7 +104,9 @@ export class Controls {
       },
       yaw: this.yaw,
       pitch: this.pitch,
-      draw: this.held || release,
+      draw: held || release,
+      pressed,
+      held,
       release,
       camera,
     }
@@ -108,7 +114,7 @@ export class Controls {
 
   private clear(keepDrag = false) {
     this.keys.clear()
-    this.held = this.released = false
+    this.held = this.pressed = this.released = false
     if (!keepDrag) this.drag = undefined
   }
 
@@ -165,6 +171,7 @@ export class Controls {
     event.preventDefault()
     if (event.button === 0) {
       this.held = true
+      this.pressed = true
       if (!this.drag) this.requestLock()
     } else if (event.button === 2 && this.fallback) {
       this.drag = { x: event.clientX, y: event.clientY }

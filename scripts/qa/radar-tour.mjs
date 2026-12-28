@@ -99,6 +99,17 @@ export async function tour(page, capture) {
   if (!ref) throw Error('Expected the title')
   await page.click(ref)
   await page.waitForFunction(
+    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
+    undefined,
+    { timeout: 5000 },
+  )
+  {
+    const roleLine = (await page.snapshot()).split('\n').find((s) => /button\[name="[^"]*弓箭手/.test(s))
+    const roleRef = roleLine?.match(/@\d+/)?.[0]
+    if (!roleRef) throw Error('Missing role button archer')
+    await page.click(roleRef)
+  }
+  await page.waitForFunction(
     () => document.querySelector('.clock b') && document.querySelector('#loading').hidden,
   )
   const initial = await page.evaluate(() => ({

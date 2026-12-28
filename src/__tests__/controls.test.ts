@@ -230,11 +230,27 @@ it('samples normalized movement, both edges of a quick shot, and clears state on
   expect(tap.move.x).toBeCloseTo(Math.SQRT1_2)
   expect(tap.move.z).toBeCloseTo(Math.SQRT1_2)
   expect(tap.draw && tap.release).toBe(true)
-  expect(controls.read().release).toBe(false)
+  expect(tap.pressed).toBe(true)
+  expect(tap.held).toBe(false)
+  const afterTap = controls.read()
+  expect(afterTap.release).toBe(false)
+  expect(afterTap.pressed).toBe(false)
+  expect(afterTap.held).toBe(false)
   fire(canvas, 'mousedown', { button: 0 })
-  expect(controls.read().draw).toBe(true)
+  expect(controls.read()).toMatchObject({ draw: true, pressed: true, held: true, release: false })
+  expect(controls.read()).toMatchObject({ draw: true, pressed: false, held: true, release: false })
+  fire(window, 'mouseup', { button: 0 })
+  expect(controls.read()).toMatchObject({ draw: true, pressed: false, held: false, release: true })
+  expect(controls.read()).toMatchObject({ draw: false, pressed: false, held: false, release: false })
+  fire(canvas, 'mousedown', { button: 0 })
   fire(window, 'blur')
-  expect(controls.read()).toMatchObject({ draw: false, move: { x: 0, z: 0 } })
+  expect(controls.read()).toMatchObject({
+    draw: false,
+    pressed: false,
+    held: false,
+    release: false,
+    move: { x: 0, z: 0 },
+  })
   expect(pause).toHaveBeenCalledTimes(1)
   controls.dispose()
 })

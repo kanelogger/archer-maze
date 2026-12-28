@@ -1,27 +1,30 @@
 import {
-  ARMOR, BASE_HP, BOOST, BUFF_TIME, CONVERSION_XP, COOLDOWN, DRAW_SPEED, GROWTH_HP, HEAL,
-  LEVELS, MAX_CHARGE, PROTECTION, RESPAWN, STEP,
+  ARMOR, ASSASSIN_ARC, ASSASSIN_CLOSE_ARC, ASSASSIN_CLOSE_PADDING, ASSASSIN_COOLDOWN,
+  ASSASSIN_DAMAGE, ASSASSIN_RANGE, BASE_HP, BOOST, BUFF_TIME, CLAW_BONUS, CONVERSION_XP,
+  COOLDOWN, DRAW_SPEED, GROWTH_HP, HEAL, LEVELS, MAX_CHARGE, PROTECTION, RADIUS, RESPAWN, STEP,
 } from '../config/balance'
+import { hasLineOfSight } from './collision'
+import { forward } from './math'
 import { statsFor } from './progression'
-import type { Actor, Command, Power, Vec2 } from './types'
+import type { Actor, Command, Maze, Power, Role, Vec2 } from './types'
 
-function cleanState() {
+function cleanState(role: Role) {
   return {
-    ...statsFor(LEVELS[0]), vx: 0, vz: 0, hp: BASE_HP, maxHp: BASE_HP,
+    ...statsFor(LEVELS[0], role), vx: 0, vz: 0, hp: BASE_HP, maxHp: BASE_HP,
     armor: 0, armorTime: 0, speedTime: 0, growth: 0, claw: false,
     invulnerable: 0, respawn: 0, charging: false, charge: 0, cooldown: 0,
   }
 }
 
-export function createActor(id: number, name: string, pos: Vec2, yaw: number): Actor {
+export function createActor(id: number, name: string, pos: Vec2, yaw: number, role: Role = 'archer'): Actor {
   return {
-    id, name, ...pos, yaw, pitch: -0.06, kills: 0, deaths: 0, scoreTime: 0,
-    ...cleanState(),
+    id, name, role, ...pos, yaw, pitch: -0.06, kills: 0, deaths: 0, scoreTime: 0,
+    ...cleanState(role),
   }
 }
 
 export function die(actor: Actor, time: number): void {
-  Object.assign(actor, cleanState())
+  Object.assign(actor, cleanState(actor.role))
   actor.hp = 0
   actor.respawn = RESPAWN
   actor.deaths++
@@ -29,7 +32,7 @@ export function die(actor: Actor, time: number): void {
 }
 
 export function respawn(actor: Actor, pos: Vec2, yaw: number): void {
-  Object.assign(actor, cleanState(), pos)
+  Object.assign(actor, cleanState(actor.role), pos)
   actor.yaw = yaw
   actor.pitch = -0.06
   actor.invulnerable = PROTECTION
@@ -93,6 +96,42 @@ export function damage(actor: Actor, amount: number): number {
 
 export function moveSpeed(actor: Actor): number {
   return actor.speed * (actor.speedTime ? BOOST : 1) * (actor.charging ? DRAW_SPEED : 1)
+}
+
+export function attackDamage(actor: Actor): number {
+  return (actor.role === 'assassin' ? ASSASSIN_DAMAGE : 1) + (actor.claw ? CLAW_BONUS : 0)
+}
+
+export function updateMelee(actor: Actor, input: Command): boolean {
+  if (input.cancel || actor.cooldown || actor.hp <= 0) return false
+  if (!input.pressed && !input.held) return false
+  actor.cooldown = ASSASSIN_COOLDOWN
+  actor.invulnerable = 0
+  return true
+}
+
+const STANDARD_COS = Math.cos(ASSASSIN_ARC / 2)
+const CLOSE_COS = Math.cos(ASSASSIN_CLOSE_ARC / 2)
+
+export function meleeTargets(maze: Maze, attacker: Actor, actors: Actor[]): Actor[] {
+  const dir = forward(attacker.yaw)
+  const hits: Actor[] = []
+  for (const victim of actors) {
+    if (victim.id === attacker.id || victim.hp <= 0 || victim.invulnerable > 0) continue
+    const dx = victim.x - attacker.x
+    const dz = victim.z - attacker.z
+    const d = Math.hypot(dx, dz)
+    if (d - (victim.radius - RADIUS) > ASSASSIN_RANGE + 1e-9) continue
+    if (d > 1e-9) {
+      const cos = (dx * dir.x + dz * dir.z) / d
+      const close = d <= attacker.radius + victim.radius + ASSASSIN_CLOSE_PADDING + 1e-9
+      const minCos = close ? CLOSE_COS : STANDARD_COS
+      if (cos < minCos - 1e-12) continue
+    }
+    if (!hasLineOfSight(maze, attacker, victim)) continue
+    hits.push(victim)
+  }
+  return hits
 }
 
 export function cancelDraw(actor: Actor): void {

@@ -1,5 +1,5 @@
 import {
-  ARMOR, BOOST, BUFF_TIME, CLAW_DAMAGE, CONVERSION_XP, GROWTH_HP, HEAL,
+  ARMOR, ASSASSIN_DAMAGE, BOOST, BUFF_TIME, CLAW_BONUS, CONVERSION_XP, GROWTH_HP, HEAL,
   SCHEDULED_ORBS, isScheduled, ORBS, POWER_KINDS, POWER_WEIGHT_TOTAL, POWERS,
 } from '../config/balance'
 import type { Actor, Power } from '../core/types'
@@ -21,7 +21,8 @@ const speed = Math.round((BOOST - 1) * 100)
 const entries: Record<Power, Entry> = {
   claw: {
     group: 'life', active: p => p.claw,
-    effect: `每箭造成 ${CLAW_DAMAGE} 点伤害`, notice: `每箭 ${CLAW_DAMAGE} 点伤害`,
+    effect: `攻击伤害 +${CLAW_BONUS}（弓箭手 1→${1 + CLAW_BONUS}，刺客 ${ASSASSIN_DAMAGE}→${ASSASSIN_DAMAGE + CLAW_BONUS}）`,
+    notice: `攻击伤害 +${CLAW_BONUS}`,
   },
   growth: {
     group: 'life', active: p => p.growth > 0,

@@ -1,14 +1,16 @@
 import {
   ASSASSIN_COOLDOWN, ASSASSIN_DAMAGE, ASSASSIN_RANGE, ASSASSIN_SPEEDS,
-  BASE_HP, CLAW_BONUS, COOLDOWN, MAX_CHARGE, PROTECTION, RESPAWN, SPEEDS,
+  BASE_HP, CLAW_BONUS, COOLDOWN, MATCH_TIME, MAX_CHARGE, PROTECTION, RESPAWN, SPEEDS,
 } from '../config/balance'
 import { powerGuide, powerSummary } from './PowerGuide'
 import type { Actor, Role } from '../core/types'
+import { fetchLeaderboard, type LeaderboardCandidate } from '../core/leaderboard'
 import { rng } from '../core/math'
 import { media } from '../media'
 import { icon } from './icons'
 import type { MatchHistory } from '../core/MatchHistory'
-import { bindRecap, recap } from './Recap'
+import { recap } from './Recap'
+import { bindResultsLeaderboard, leaderboardDialogMarkup } from './Leaderboard'
 
 const speedStep = (ASSASSIN_SPEEDS[1] - ASSASSIN_SPEEDS[0]).toFixed(2)
 const bowEmblem = `<svg aria-hidden="true" viewBox="0 0 36 36"><path d="M9 6Q27 18 9 30"/><path d="M9 6V30" opacity=".45"/><path d="M6 18H29"/><path d="M24 13L30 18L24 23"/></svg>`
@@ -25,6 +27,9 @@ export class Screens {
   private panel = document.querySelector<HTMLDialogElement>('#panel')!
   private codex = document.querySelector<HTMLDialogElement>('#codex')!
   private roleSelect = document.querySelector<HTMLDialogElement>('#role-select')!
+  private leaderboard = document.querySelector<HTMLDialogElement>('#leaderboard')!
+  private resultsGeneration = 0
+  private leaderboardGeneration = 0
   private sound = this.home.querySelector<HTMLButtonElement>('[data-action=sound]')!
   private full = this.home.querySelector<HTMLButtonElement>('[data-action=fullscreen]')!
   constructor(
@@ -96,19 +101,42 @@ export class Screens {
   }
 
   showHome() {
+    this.resultsGeneration++
+    this.leaderboardGeneration++
     this.roleSelect.close()
     this.roleSelect.replaceChildren()
+    this.leaderboard.close()
+    this.leaderboard.replaceChildren()
     this.panel.close()
     this.panel.replaceChildren()
     this.home.hidden = false
   }
 
   playing() {
+    this.resultsGeneration++
+    this.leaderboardGeneration++
     this.roleSelect.close()
     this.roleSelect.replaceChildren()
+    this.leaderboard.close()
+    this.leaderboard.replaceChildren()
     this.panel.close()
     this.panel.replaceChildren()
     this.home.hidden = true
+  }
+
+  showLeaderboard() {
+    const token = ++this.leaderboardGeneration
+    this.leaderboard.innerHTML = leaderboardDialogMarkup([], 'online', true)
+    if (!this.leaderboard.open) this.leaderboard.showModal()
+    void fetchLeaderboard().then((result) => {
+      if (token !== this.leaderboardGeneration || !this.leaderboard.open) return
+      this.leaderboard.innerHTML = leaderboardDialogMarkup(
+        result.entries,
+        result.source,
+        false,
+        result.error,
+      )
+    })
   }
 
   selectRole() {
@@ -215,20 +243,51 @@ export class Screens {
   }
 
   results(ranks: Actor[], history: MatchHistory) {
-    const rank = ranks.findIndex((a) => !a.id) + 1
+    const token = ++this.resultsGeneration
+    const player = ranks.find((a) => !a.id)!
+    const rank = ranks.indexOf(player) + 1
+    const candidate: Omit<LeaderboardCandidate, 'name'> = {
+      role: player.role,
+      xp: player.xp,
+      level: player.level,
+      kills: player.kills,
+      deaths: player.deaths,
+      rank,
+      scoreTime: Math.round(Math.min(MATCH_TIME, Math.max(0, player.scoreTime)) * 100) / 100,
+    }
     this.modal(
       rank === 1 ? '夺得冠军' : `本局第 ${rank} 名`,
       `
-      <table>
-      <thead><tr><th>排名</th><th>选手</th><th>等级</th><th>击杀</th><th>阵亡</th><th>经验</th></tr></thead>
-      <tbody>${ranks.map((a, i) => `<tr class="${a.id === 0 ? 'me' : ''}"><td>${i === 0 ? icon('crown') : i + 1}</td><td>${a.name}</td><td>Lv.${a.level}</td><td>${a.kills}</td><td>${a.deaths}</td><td>${a.xp} XP</td></tr>`).join('')}</tbody>
-      </table>
+      <div class="result-tabs" role="tablist" aria-label="结算视图">
+        <button type="button" role="tab" aria-selected="true" data-tab="standings" aria-controls="result-standings">本局排名</button>
+        <button type="button" role="tab" aria-selected="false" data-tab="recap" aria-controls="result-recap">战局回顾</button>
+        <button type="button" role="tab" aria-selected="false" data-tab="leaderboard" aria-controls="result-leaderboard">排行榜</button>
+      </div>
+      <div id="result-standings" class="result-view" role="tabpanel">
+        <table>
+        <thead><tr><th>排名</th><th>选手</th><th>等级</th><th>击杀</th><th>阵亡</th><th>经验</th></tr></thead>
+        <tbody>${ranks.map((a, i) => `<tr class="${a.id === 0 ? 'me' : ''}"><td>${i === 0 ? icon('crown') : i + 1}</td><td>${a.name}</td><td>Lv.${a.level}</td><td>${a.kills}</td><td>${a.deaths}</td><td>${a.xp} XP</td></tr>`).join('')}</tbody>
+        </table>
+      </div>
       ${recap(history, ranks)}
-      <button class="swap" aria-expanded="false">战局回顾</button>
+      <section id="result-leaderboard" class="lb-board result-view" role="tabpanel" hidden></section>
+      <div class="lb-result-slot"></div>
       <div class="result-actions"><button class="link" data-action="exit">返回首页</button>
       <button class="action" data-action="play"><span>再来一局</span></button></div>`,
     )
-    bindRecap(this.panel, history, ranks)
+    const recapEl = this.panel.querySelector<HTMLElement>('.recap')
+    if (recapEl) {
+      recapEl.id = 'result-recap'
+      recapEl.classList.add('result-view')
+      recapEl.setAttribute('role', 'tabpanel')
+    }
+    bindResultsLeaderboard(
+      this.panel,
+      history,
+      ranks,
+      candidate,
+      () => token === this.resultsGeneration && this.panel.open,
+    )
   }
 
   fail() {

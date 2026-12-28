@@ -125,6 +125,9 @@ function handle(key: string, role?: Role) {
     case 'codex':
       screens.showPowers(state === 'paused' ? match?.game.actors[0] : undefined)
       break
+    case 'leaderboard':
+      screens.showLeaderboard()
+      break
     case 'play':
       screens.selectRole()
       break

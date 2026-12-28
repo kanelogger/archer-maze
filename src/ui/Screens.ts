@@ -31,7 +31,9 @@ export class Screens {
     readonly settings: Settings,
     action: (type: string, role?: Role) => void,
   ) {
-    this.roleSelect.style.setProperty('--portraits', `url("${media('/art/roles.webp')}")`)
+    // Resolve against the page before CSS can resolve it relative to assets/.
+    const portraits = new URL(media('/art/roles.webp'), document.baseURI)
+    this.roleSelect.style.setProperty('--portraits', `url("${portraits.href}")`)
     const random = rng(94)
     this.home.querySelector('.atmosphere')!.innerHTML = Array.from(
       { length: 38 },

@@ -1,0 +1,15 @@
+[Unit]
+Description=Verify and publish Archer Maze web build
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=maze-deploy
+WorkingDirectory=/var/www/archer-maze/auto
+ExecStart=/usr/bin/python3 -I /usr/local/lib/archer-sync.py
+TimeoutStartSec=12min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/www/archer-maze/auto

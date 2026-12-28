@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Archer Maze releases every two minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=2min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

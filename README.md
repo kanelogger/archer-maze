@@ -1,6 +1,6 @@
 # 迷宫弓箭手 · Archer Maze .io
 
-[**在线试玩**](https://kanelogger.github.io/archer-maze/) · [下载离线版 ZIP](https://kanelogger.github.io/archer-maze/ArcherMaze.zip)
+[**在线试玩**](https://tank.kanelogger.com/) · [下载离线版 ZIP](https://kanelogger.github.io/archer-maze/ArcherMaze.zip)
 
 使用支持 WebGL 2 的桌面浏览器和键鼠。离线版解压后打开 `ArcherMaze.html` 即可游玩，无需安装依赖或启动服务。
 
@@ -72,7 +72,11 @@ npm run preview
 
 开发环境的 `window.__debug.stats()` 显示场景资源、帧率、绘制次数、音频、相机和地图种子，`window.__debug.game` 可检查模拟状态。两种生产包均不提供这些入口。
 
-推送到 `main` 后，[GitHub Actions](.github/workflows/pages.yml) 会运行测试，构建网页和离线 ZIP，并将 `dist/` 发布到 GitHub Pages。开发环境的浏览器回归脚本在 [scripts/qa](scripts/qa) 中。
+推送到 `main` 后，[GitHub Actions](.github/workflows/pages.yml) 会运行测试，构建网页和离线 ZIP，并将 `dist/` 发布到 GitHub Pages。腾讯云 Lighthouse 上的 `archer-sync.timer` 每两分钟检查一次 Pages 的 `release.json`，复用相同文件，下载变化的网页资源，逐文件校验 SHA-256 后原子切换版本。失败时继续使用原版本，下次检查时重试。离线 ZIP 仅由 Pages 提供。
+
+可对比 [腾讯云版本](https://tank.kanelogger.com/release.json) 与 [Pages 版本](https://kanelogger.github.io/archer-maze/release.json) 的 `sha`。服务器保留最近两个自动发布版本，使用 `journalctl -u archer-sync.service` 查看日志。修改 `scripts/lighthouse/` 中的服务端同步程序或 systemd 配置后，需单独更新服务器上的副本。
+
+开发环境的浏览器回归脚本在 [scripts/qa](scripts/qa) 中。
 
 - `npm test` 包含 10 个种子各 300 秒、每秒 60 步的 8 AI 仿真，逐步核对角色碰撞、经验总账、资源上限和卡死情况。几何测试使用 Babylon NullEngine，像素和着色器另在浏览器验证。
 - 如已安装 Bun，可从根目录运行 `bun scripts/qa/league.ts` 复现 100 局统计，加 `--detail` 可得到逐局时间线。

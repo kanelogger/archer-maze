@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  CELL, CRYSTALS, DROP_DELAY, isScheduled, MAGNET, ORB_CAP, ORBS, type ScheduledPower, STEP,
+  CELL, CRYSTALS, DROP_DELAY, isScheduled, MAGNET, MAX_CHARGE, ORB_CAP, ORBS, type ScheduledPower, STEP,
 } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
 import { applyPower } from '../core/combat'
@@ -295,4 +295,41 @@ describe('match flow', () => {
       expect(distance(victim, { x, z })).toBeGreaterThan(0)
     },
   )
+
+  it('applies full-charge bonus damage and emits charged hurt events with and without claw', () => {
+    const game = new GameSimulation(102)
+    game.actors.length = 2
+    game.orbs.length = game.crystals.length = 0
+    const [shooter, target] = game.actors
+    const origin = center(game.maze.plazas[0])
+    Object.assign(shooter, origin, { yaw: 0, pitch: 0 })
+    const dir = forward(shooter.yaw)
+
+    // Near-full draw (one step short): 1 dmg, charged: false
+    Object.assign(shooter, { charging: true, charge: MAX_CHARGE - STEP, cooldown: 0, claw: false })
+    game.step({ ...idle, yaw: 0, pitch: 0, release: true })
+    expect(game.arrows[0]).toMatchObject({ owner: 0, damage: 1, charged: false, claw: false })
+    game.arrows.length = 0
+
+    // Full draw without claw: 2 dmg, charged: true, hurt event carries charged: true
+    Object.assign(shooter, { charging: true, charge: MAX_CHARGE, cooldown: 0, claw: false })
+    Object.assign(target, { x: shooter.x + dir.x * 2, z: shooter.z + dir.z * 2, hp: 5, invulnerable: 0 })
+    let hurt
+    for (let i = 0; i < 4 && !hurt; i++) {
+      game.step(i === 0 ? { ...idle, yaw: 0, pitch: 0, release: true } : idle)
+      hurt = game.events.find((e) => e.type === 'hurt' && e.actor === 1)
+    }
+    expect(hurt).toMatchObject({ type: 'hurt', actor: 1, value: 2, charged: true })
+    expect(target.hp).toBe(3)
+
+    // Full draw with claw: 3 dmg, charged: true, claw: true
+    Object.assign(shooter, { charging: true, charge: MAX_CHARGE, cooldown: 0, claw: true })
+    hurt = undefined
+    for (let i = 0; i < 4 && !hurt; i++) {
+      game.step(i === 0 ? { ...idle, yaw: 0, pitch: 0, release: true } : idle)
+      hurt = game.events.find((e) => e.type === 'hurt' && e.actor === 1)
+    }
+    expect(hurt).toMatchObject({ type: 'hurt', actor: 1, value: 3, charged: true })
+    expect(target.hp).toBe(0)
+  })
 })

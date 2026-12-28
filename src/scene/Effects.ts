@@ -253,6 +253,7 @@ export class Effects {
           this.burst(p, normal, this.red, FIRE, 6, 3.6, 0.022)
           if (!lethal) this.burst(p, normal, this.gold, 0xffecc6, 4, 4.8, 0.014)
         }
+        if (e.charged) this.burst(p, normal, this.gold, GOLD, 8, 5.4, 0.02)
         break
       }
       case 'kill':
@@ -471,8 +472,9 @@ export class Effects {
     const speed = Math.hypot(v.x, v.y, v.z)
     if (!speed) return
     const behind = (d: number) => offset(a, v, -d / speed)
-    const bright = a.damage > 1 ? this.red : this.ice
-    const tint = a.damage > 1 ? FIRE : ICE
+    const isClaw = a.claw ?? (!a.charged && a.damage > 1)
+    const bright = isClaw ? this.red : a.charged ? this.gold : this.ice
+    const tint = isClaw ? FIRE : a.charged ? GOLD : ICE
     const root = behind(0.13),
       nock = behind(0.86)
     if (arrowScale(eye, nock, root) === 1) {
@@ -514,12 +516,16 @@ export class Effects {
       const t = nockTime + (lag * i) / 6
       const p = trailPoint(a, t)
       const tail = arrowScale(eye, last, p)
-      if (tail > 0.01) bright.link(last, p, (7 - i) * 0.0034 * tail, arrowTint(tint, tail))
+      if (tail > 0.01) bright.link(last, p, (7 - i) * (a.charged ? 0.0044 : 0.0034) * tail, arrowTint(tint, tail))
       if (tail > 0.35 && (i === 2 || i === 4)) {
         const phase = a.age * 31 + a.id + i
         const ember = offset(p, right, 0.055 * Math.sin(phase))
         ember.y += 0.074 * Math.cos(phase * 1.3)
-        bright.link(ember, offset(ember, v, -0.002), 0.013 * tail, arrowTint(tint, tail))
+        if (a.charged && isClaw) {
+          this.gold.link(ember, offset(ember, v, -0.002), 0.013 * tail, arrowTint(GOLD, tail))
+        } else {
+          bright.link(ember, offset(ember, v, -0.002), 0.013 * tail, arrowTint(tint, tail))
+        }
       }
       last = p
     }

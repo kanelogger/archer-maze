@@ -9,9 +9,13 @@ import type { Actor, Maze, Vec3 } from '../core/types'
 const FOV = (68 * Math.PI) / 180
 const CAMERA_CEILING = 3.3
 const BODY_ANCHOR = 0.65
-// At neutral zoom the archer's mid-height projects to 65% of the viewport.
-// Orbit around that reference while keeping the optical axis on the shot ray.
+const ASSASSIN_BODY_ANCHOR = 0.78
+// At neutral zoom the archer's mid-height projects to 65% of the viewport,
+// while the assassin sits lower at 78% so the camera rides higher (~2.95 m at
+// spawn pitch -0.15 rad) below the 3.3 m ceiling. Orbit around that reference
+// while keeping the optical axis on the shot ray.
 const framingAngle = Math.atan((2 * BODY_ANCHOR - 1) * Math.tan(FOV / 2))
+const assassinFramingAngle = Math.atan((2 * ASSASSIN_BODY_ANCHOR - 1) * Math.tan(FOV / 2))
 const CAMERA_RADIUS = 0.36 // wall fittings project up to 0.23 m, plus the near plane
 const FIRST_PERSON = 0.87 // no world body inside this scaled arm length
 const HANDOFF = 0.58
@@ -90,7 +94,7 @@ export function cameraPose(maze: Maze, actor: Actor, arm: number, dt: number) {
   const pitch = clamp(actor.pitch, (-40 * Math.PI) / 180, (25 * Math.PI) / 180) * (1 - death) - death * 0.4
   const { x: dx, z: dz } = forward(yaw)
   const start = { x, y: 1.43 * scale, z }
-  const tilt = framingAngle - pitch
+  const tilt = (actor.role === 'assassin' ? assassinFramingAngle : framingAngle) - pitch
   const mid = actor.height / 2
   // Approach the player as we look down or grow. This preserves the framing
   // at the height limit instead of letting the archer rise into the reticle.
@@ -213,8 +217,8 @@ export class ShoulderCamera {
       const alpha = dt > 0 ? 1 - Math.exp(-8 * dt) : 1
       this.camera.fov += (targetFov - this.camera.fov) * alpha
     } else {
-      this.zoom += (actor.charge / MAX_CHARGE - this.zoom) * (1 - Math.exp(-20 * dt))
-      this.camera.fov = FOV - (this.zoom * 12 * Math.PI) / 180
+      this.zoom += (clamp(actor.charge / MAX_CHARGE, 0, 1) - this.zoom) * (1 - Math.exp(-20 * dt))
+      this.camera.fov = FOV - (this.zoom * 6 * Math.PI) / 180
     }
   }
 

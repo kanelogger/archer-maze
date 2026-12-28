@@ -225,10 +225,10 @@ describe('assassin melee geometry (P2-4)', () => {
     expect(meleeTargets(corner, attacker, group)).toEqual([left])
   })
 
-  it('keeps the 3.6 m reach and the 24-tick repeat window together', () => {
+  it('keeps the 3.6 m reach and the 15-tick repeat window together', () => {
     expect(ASSASSIN_RANGE).toBe(3.6)
-    expect(ASSASSIN_COOLDOWN).toBe(.4)
-    expect(ASSASSIN_COOLDOWN / STEP).toBe(24)
+    expect(ASSASSIN_COOLDOWN).toBe(0.25)
+    expect(ASSASSIN_COOLDOWN / STEP).toBe(15)
   })
 
   it('cleaves two targets out to 3.6 m on one input, leaving victims beyond reach or arc unharmed', () => {
@@ -350,7 +350,7 @@ describe('assassin simulation timing, input, crystal magnet, and economy', () =>
     expect(game.events[slashIdx].side).toBe(1)
   })
 
-  it('auto-slashes while held every 0.40s, never slows movement, never slashes on release (P2-3)', () => {
+  it('auto-slashes while held every 0.25s, never slows movement, never slashes on release (P2-3)', () => {
     const game = new GameSimulation(55, false, 'assassin')
     const strip = findOpenStrip(game.maze, 4)
     const p = game.actors[0]
@@ -359,7 +359,7 @@ describe('assassin simulation timing, input, crystal magnet, and economy', () =>
     Object.assign(p, { x: start.x, z: start.z, yaw: Math.PI / 2, pitch: 0 })
     const slashTicks: number[] = []
     const sides: Array<-1 | 1 | undefined> = []
-    // Hold left click for 50 ticks (slashes at tick 1, 25, 49) while moving full speed +X
+    // Hold left click for 50 ticks (slashes at tick 1, 16, 31, 46) while moving full speed +X
     for (let i = 0; i < 50; i++) {
       game.step({
         move: { x: 1, z: 0 },
@@ -377,8 +377,8 @@ describe('assassin simulation timing, input, crystal magnet, and economy', () =>
       }
       expect(Math.hypot(p.vx, p.vz)).toBeCloseTo(ASSASSIN_SPEEDS[0], 4)
     }
-    expect(slashTicks).toEqual([1, 25, 49])
-    expect(sides).toEqual([1, -1, 1])
+    expect(slashTicks).toEqual([1, 16, 31, 46])
+    expect(sides).toEqual([1, -1, 1, -1])
 
     // Release after waiting past cooldown does NOT trigger an extra slash
     const waitTicks = Math.round(ASSASSIN_COOLDOWN / STEP)

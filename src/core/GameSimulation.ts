@@ -8,7 +8,7 @@ import {
 import { aim, hasLineOfSight, moveCircle, muzzle, sweep } from './collision'
 import {
   advanceTimers, applyPower, attackDamage, cancelDraw, createActor, damage,
-  die, meleeTargets, moveSpeed, respawn, updateBow, updateMelee,
+  die, isFullCharge, meleeTargets, moveSpeed, respawn, updateBow, updateMelee,
 } from './combat'
 import { distanceSq, forward, rng } from './math'
 import { cell, center, createMaze, distances, neighbors, onRing, spawnPoint } from './maze'
@@ -215,9 +215,10 @@ export class GameSimulation {
     const start = muzzle(actor)
     const { velocity } = aim(this.maze, actor, this.actors, charge, command.camera?.(actor))
     if (this.arrows.length >= ARROW_CAP) this.arrows.shift()
+    const charged = isFullCharge(charge)
     this.arrows.push({
-      id: this.nextId++, owner: actor.id, damage: attackDamage(actor),
-      ...start, velocity, age: 0,
+      id: this.nextId++, owner: actor.id, damage: attackDamage(actor, charge),
+      claw: actor.claw, charged, ...start, velocity, age: 0,
     })
     this.events.push({ type: 'shot', actor: actor.id, ...start, shotSpeed: Math.hypot(velocity.x, velocity.y, velocity.z) })
   }
@@ -280,7 +281,7 @@ export class GameSimulation {
       }
       const hit = sweep(this.maze, arrow, next, this.actors, arrow.owner)
       if (hit) {
-        if (hit.actor) this.applyHit(arrow.owner, arrow.damage, hit.actor, hit.point)
+        if (hit.actor) this.applyHit(arrow.owner, arrow.damage, hit.actor, hit.point, arrow.charged)
         else this.events.push({ type: 'impact', actor: arrow.owner, ...hit.point })
       } else if (arrow.age < ARROW_TTL - 1e-9) {
         Object.assign(arrow, next)
@@ -290,7 +291,7 @@ export class GameSimulation {
     this.arrows.length = count
   }
 
-  private applyHit(sourceId: number, amount: number, victim: Actor, hit: Vec3) {
+  private applyHit(sourceId: number, amount: number, victim: Actor, hit: Vec3, charged = false) {
     const armor = victim.armor
     const dealt = damage(victim, amount)
     if (!dealt) return
@@ -299,6 +300,7 @@ export class GameSimulation {
     this.events.push({
       type: 'hurt', ...target, hit, lethal: victim.hp <= 0,
       armorLost: armor - victim.armor, armorBroken: !!armor && !victim.armor,
+      ...(charged ? { charged: true } : {}),
     })
     if (victim.hp > 0) return
     this.actors[sourceId].kills++

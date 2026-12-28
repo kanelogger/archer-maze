@@ -79,9 +79,9 @@ function lane(xp: number, facingWall: boolean) {
     for (let i = 0; i < 30 && game.arrows.length; i++) game.step()
     expect(game.arrows).toHaveLength(0)
     expect(game.events).toContainEqual(expect.objectContaining({
-      type: 'hurt', actor: target.id, source: player.id, value: 1,
+      type: 'hurt', actor: target.id, source: player.id, value: 2, charged: true,
     }))
-    expect(target).toMatchObject({ ...fixed, hp: target.maxHp - 1 })
+    expect(target).toMatchObject({ ...fixed, hp: target.maxHp - 2 })
   }
 
   return {

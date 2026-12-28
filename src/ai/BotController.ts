@@ -8,6 +8,7 @@ import { findPath, planningTurn, visible } from './pathfinding'
 
 type Temperament = 'hunter' | 'roamer' | 'scavenger'
 type State = 'FORAGE' | 'ENGAGE' | 'RETREAT'
+const BOT_MAX_DRAW = MAX_CHARGE - 2 * STEP
 
 interface Brain {
   role: Temperament
@@ -267,7 +268,7 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
   if (!bot.charging) {
     if (Math.cos(bearing - cmd.yaw) < 0.95) return cmd
     cmd.draw = true
-    brain.drawTime = range <= 7 ? 0.12 + random() * 0.2 : Math.min(MAX_CHARGE, 0.31 + range * 0.032)
+    brain.drawTime = range <= 7 ? 0.12 + random() * 0.2 : Math.min(BOT_MAX_DRAW, 0.22 + range * 0.023)
     // Sample the error once per draw. Track the intercept through the entire
     // draw, so an opponent can read the aim and dodge before release.
     const spread = ((brain.role === 'hunter' ? 3 : brain.role === 'roamer' ? 4.5 : 6) * Math.PI) / 180
@@ -275,7 +276,7 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
     brain.pitchError = (random() * 2 - 1) * spread
   }
 
-  const minDraw = Math.max(range > 7 ? 0.4 : 0, brain.drawTime)
+  const minDraw = Math.max(range > 7 ? 0.29 : 0, brain.drawTime)
   const speed = arrowSpeed(Math.max(minDraw, bot.charge))
   const lead = (range / speed) * 0.8
   const point = {
@@ -290,10 +291,13 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
   cmd.pitch = turn(bot.pitch, pitch)
   if (bot.charge < minDraw || Math.cos(yaw - cmd.yaw) < 0.99999 || Math.abs(pitch - cmd.pitch) > 0.005)
     return cmd
-  if (sweep(game.maze, from, point, [], bot.id)) return cmd
+  if (sweep(game.maze, from, point, [], bot.id)) {
+    if (bot.charge >= BOT_MAX_DRAW) cmd.cancel = true
+    return cmd
+  }
   cmd.release = true
   // Reacquire after each shot. Even at point-blank range there is a window to dodge.
-  brain.reactAt = game.time + (brain.role === 'hunter' ? 0.48 : 0.62) + random() * 0.2
+  brain.reactAt = game.time + (brain.role === 'hunter' ? 0.58 : 0.74) + random() * 0.2
   return cmd
 }
 

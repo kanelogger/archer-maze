@@ -253,40 +253,46 @@ export class MinimapRenderer {
       ctx.fillStyle = '#ffffff'
       ctx.fill()
     }
-    const visible = this.game.actors.filter(
-      (actor) => actor !== player && actor !== leader && actor.hp > 0 && this.fog.visible(actor),
+    const enemies = this.game.actors.filter(
+      (actor) => actor !== player && actor !== leader && actor.hp > 0,
     )
     const scale = this.markerScale
-    // Avoid revealing an unseen non-leader indirectly through icon movement.
     if (leader.id !== this.lastLeader || !leader.hp) {
       this.offset = ON_TARGET
       this.lastCrowded = -Infinity
     }
     this.lastLeader = leader.id
     if (leader.hp > 0) {
-      let next = crownOffset(leader, player, visible, scale, this.offset)
+      let next = crownOffset(leader, player, enemies, scale, this.offset)
       if (next !== ON_TARGET) this.lastCrowded = this.game.time
       else if (this.offset !== ON_TARGET && this.game.time - this.lastCrowded < 0.28) {
         // A one-frame LOS change at a corner should not recenter the badge.
         // Recheck the old slot because the leader may have reached an edge.
-        next = crownOffset(leader, player, visible, scale, this.offset, true)
+        next = crownOffset(leader, player, enemies, scale, this.offset, true)
       }
       this.offset = next
       this.crown(leader)
     }
     // The leader line runs beneath the local contacts, never across them.
+    // Draw dimmed unseen dots first so bright in-sight dots always sit on top.
     ctx.strokeStyle = '#041422'
-    for (const actor of visible) {
+    const drawEnemy = (actor: Actor, seen: boolean) => {
       ctx.beginPath()
-      ctx.arc(actor.x, actor.z, 1.7, 0, TURN)
-      ctx.fillStyle = '#ff435a'
+      ctx.arc(actor.x, actor.z, seen ? 1.7 : 1.3, 0, TURN)
+      ctx.fillStyle = seen ? '#ff435a' : '#ff435a7a'
       ctx.fill()
-      ctx.lineWidth = 0.55
+      ctx.lineWidth = seen ? 0.55 : 0.4
       ctx.stroke()
     }
+    const seenEnemies: Actor[] = []
+    for (const actor of enemies) {
+      if (this.fog.visible(actor)) seenEnemies.push(actor)
+      else drawEnemy(actor, false)
+    }
+    for (const actor of seenEnemies) drawEnemy(actor, true)
     if (this.offset !== ON_TARGET && leader !== player) {
       let radius = 1.22 * scale
-      for (const other of visible) {
+      for (const other of enemies) {
         radius = Math.min(radius, 0.45 * Math.hypot(other.x - leader.x, other.z - leader.z))
       }
       ctx.beginPath()

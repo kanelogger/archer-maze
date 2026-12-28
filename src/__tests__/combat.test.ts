@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ASSASSIN_COOLDOWN, BASE_HP, COOLDOWN, GROWTH_HP, HEIGHT, RADIUS, STEP } from '../config/balance'
+import { ASSASSIN_COOLDOWN, BASE_HP, COOLDOWN, GROWTH_HP, HEIGHT, MAX_CHARGE, RADIUS, STEP } from '../config/balance'
 import {
   advanceTimers,
   applyPower,
@@ -7,6 +7,7 @@ import {
   createActor,
   damage,
   die,
+  isFullCharge,
   moveSpeed,
   respawn,
   updateBow,
@@ -131,9 +132,9 @@ describe('life cycle and shooting', () => {
       advanceTimers(a)
     }
     expect(a.invulnerable).toBeGreaterThan(0)
-    expect(a.charge).toBe(0.9)
+    expect(a.charge).toBe(MAX_CHARGE)
     expect(moveSpeed(a)).toBeCloseTo(7.2 * 0.72)
-    expect(updateBow(a, { ...tap, draw: false })).toBe(0.9)
+    expect(updateBow(a, { ...tap, draw: false })).toBe(MAX_CHARGE)
     expect(a.invulnerable).toBe(0)
     expect(a.charging).toBe(false)
     for (let i = 0; i < COOLDOWN / STEP; i++) {
@@ -155,6 +156,24 @@ describe('assassin combat primitives', () => {
     applyPower(assassin, 'claw')
     expect(attackDamage(archer)).toBe(2)
     expect(attackDamage(assassin)).toBe(3)
+  })
+
+  it('adds full-charge bonus only at MAX_CHARGE for archers and ignores charge for assassins', () => {
+    const archer = createActor(0, 'archer', origin, 0, 'archer')
+    const assassin = createActor(1, 'assassin', origin, 0, 'assassin')
+    expect(isFullCharge(0)).toBe(false)
+    expect(isFullCharge(MAX_CHARGE - STEP)).toBe(false)
+    expect(isFullCharge(MAX_CHARGE)).toBe(true)
+    expect(attackDamage(archer, 0)).toBe(1)
+    expect(attackDamage(archer, MAX_CHARGE - STEP)).toBe(1)
+    expect(attackDamage(archer, MAX_CHARGE)).toBe(2)
+    applyPower(archer, 'claw')
+    expect(attackDamage(archer, 0)).toBe(2)
+    expect(attackDamage(archer, MAX_CHARGE - STEP)).toBe(2)
+    expect(attackDamage(archer, MAX_CHARGE)).toBe(3)
+    expect(attackDamage(assassin, MAX_CHARGE)).toBe(2)
+    applyPower(assassin, 'claw')
+    expect(attackDamage(assassin, MAX_CHARGE)).toBe(3)
   })
 
   it('triggers melee only on pressed or held, clears protection, never slows, and never fires on release', () => {

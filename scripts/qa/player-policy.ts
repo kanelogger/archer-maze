@@ -166,7 +166,7 @@ export class PlayerPolicy {
     const release = this.held && !held
     const command: Command = {
       yaw, pitch,
-      move: { x: (f * Math.sin(yaw) + r * Math.cos(yaw)) / len, z: (f * Math.cos(yaw) - r * Math.sin(yaw)) / len },
+      move: { x: (f * Math.sin(yaw) + r * Math.cos(yaw)) / len || 0, z: (f * Math.cos(yaw) - r * Math.sin(yaw)) / len || 0 },
       draw: held || release, held, release, pressed: held && !this.held,
       camera: (shooter) => cameraPose(game.maze, shooter, eye.distance, STEP),
     }

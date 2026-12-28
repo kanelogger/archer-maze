@@ -61,7 +61,7 @@ it('intersects the rounded ends of a 3D capsule and correctly misses high arrows
 
 it('caps the apex for every charge and scale, with a short effective tap range', () => {
   expect(arrowSpeed(0)).toBe(8)
-  expect(arrowSpeed(0.45)).toBe(28)
+  expect(arrowSpeed(MAX_CHARGE / 2)).toBe(28)
   expect(arrowSpeed(1.2)).toBe(48)
   for (const height of [MUZZLE_HEIGHT, MUZZLE_HEIGHT * 1.5]) {
     for (let speed = 8; speed <= 48; speed++) {
@@ -103,9 +103,9 @@ it('detects when the shoulder can see past a corner but the bow is blocked', () 
   owner.x = 8.5
   owner.pitch = 0
   maze.walls[2 * SIZE + 1] = 1
-  const shot = aim(maze, owner, [], 0.9, { x: 9.2, y: 1.5, z: 7 })
+  const shot = aim(maze, owner, [], MAX_CHARGE, { x: 9.2, y: 1.5, z: 7 })
   expect(shot.blocked).toBe(true)
-  const front = aim(maze, owner, [], 0.9, { x: 8.7, y: 1.5, z: 7 })
+  const front = aim(maze, owner, [], MAX_CHARGE, { x: 8.7, y: 1.5, z: 7 })
   expect(front.target.z).toBeCloseTo(10)
   expect(front.blocked).toBe(true)
 })
@@ -147,7 +147,7 @@ it('keeps the shot on the front archer when a pursuer overlaps the shoulder came
     camera: () => camera,
   })
   for (let i = 0; i < 5; i++) game.step()
-  expect(front.hp).toBe(front.maxHp - 1)
+  expect(front.hp).toBe(front.maxHp - 2)
   expect(rear.hp).toBe(rear.maxHp)
 })
 

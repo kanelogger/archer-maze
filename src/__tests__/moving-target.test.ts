@@ -12,7 +12,7 @@ import { ShoulderCamera } from '../scene/ShoulderCamera'
 
 const corner = 9 * CELL
 const backstop = 8 * CELL
-const shortDraw = 18
+const shortDraw = Math.round(MAX_CHARGE / (3 * STEP))
 const scenarios = ['lead', 'just inside', 'just outside', 'retreat', 'clip corner'] as const
 type Scenario = (typeof scenarios)[number]
 
@@ -142,9 +142,10 @@ function replay(xp: number, ticks: number, scenario: Scenario) {
       expect(point.x).toBeCloseTo(previous.x + fraction * (next.x - previous.x), 8)
       expect(point.y).toBeCloseTo(previous.y + fraction * (next.y - previous.y), 8)
       expect(hasLineOfSight(maze, player, target)).toBe(!retreat)
-      expect(target.hp).toBe(target.maxHp - Number(hits))
+      const expectedDamage = ticks >= Math.round(MAX_CHARGE / STEP) ? 2 : 1
+      expect(target.hp).toBe(target.maxHp - (hits ? expectedDamage : 0))
       if (hits) {
-        expect(event).toMatchObject({ type: 'hurt', actor: target.id, source: player.id, value: 1 })
+        expect(event).toMatchObject({ type: 'hurt', actor: target.id, source: player.id, value: expectedDamage })
         const hit = event.hit!
         const top = target.height - target.radius
         const axisY = Math.max(target.radius, Math.min(top, hit.y))

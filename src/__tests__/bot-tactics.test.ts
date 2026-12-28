@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { BotController } from '../ai/BotController'
-import { STEP, VISION } from '../config/balance'
+import { MAX_CHARGE, STEP, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { advanceTimers, updateBow } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
@@ -99,4 +99,19 @@ it('sidesteps away from a blade instead of rushing into its reach, without firin
     if (release) shots++
   }
   expect(shots).toBeGreaterThanOrEqual(2)
+})
+
+it('releases below full charge at mid-to-long range so AI does not trigger full-charge bursts', () => {
+  const { game, tick, player, hunter, origin } = duel()
+  game.maze.walls.fill(0)
+  Object.assign(hunter, origin, { yaw: 0, pitch: 0 })
+  Object.assign(player, origin, { z: origin.z + 12 })
+  let releaseCharge: number | undefined
+  for (let i = 0; i < 120 && releaseCharge === undefined; i++) {
+    const prevCharge = hunter.charge
+    const command = tick()
+    if (command.release) releaseCharge = prevCharge
+  }
+  expect(releaseCharge).toBeDefined()
+  expect(releaseCharge!).toBeLessThan(MAX_CHARGE)
 })

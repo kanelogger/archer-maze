@@ -8,6 +8,7 @@ import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import {
   ARROW_RADIUS,
+  ASSASSIN_COOLDOWN,
   BOOST,
   CELL,
   COOLDOWN,
@@ -521,7 +522,7 @@ it('keeps both rigid dagger tips on their claw glints throughout the cut, includ
     player.z = wall - (side === 1 ? player.radius : 3)
     rigs[0].slash(game.time, side, 1)
     for (let i = 0; i < 18; i++) {
-      player.cooldown = 0.4 - i * STEP
+      player.cooldown = Math.max(0, ASSASSIN_COOLDOWN - i * STEP)
       grip.mockClear()
       frame()
       expect(grip).toHaveBeenCalledTimes(2)
@@ -557,7 +558,8 @@ it('blends windup into contact continuously and checks the striking wrist on imp
   expect(bladeStroke(0.084, 0.58).recoil).toBeCloseTo(0.58)
   expect(bladeStroke(0.084, 1).recoil).toBe(1)
   expect(bladeStroke(0.15, 1).recoil).toBe(0)
-  expect(bladeStroke(0.28, 1)).toEqual(bladeStroke(-0.1))
+  expect(bladeStroke(0.21, 1).arc).toBeGreaterThan(0)
+  expect(bladeStroke(0.22, 1)).toEqual(bladeStroke(-0.1))
 })
 
 it('recoils away from the impact point, dampens shield hits and preserves the aim ray', () => {

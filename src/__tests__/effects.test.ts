@@ -457,3 +457,57 @@ it('shows one finishing flash if an arrow kills a target before the delayed blad
     engine.dispose()
   }
 })
+
+it('renders distinct arrow tiers (ice/gold/red) and adds extra gold sparks on charged hurt events', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const game = new GameSimulation(1)
+    const effects = new Effects(scene, game, new GlowLayer('test', scene))
+    const player = game.actors[0]
+    const { x, z } = player
+    const count = (name: string) => {
+      const mesh = scene.getMeshByName(`fx-${name}`) as Mesh
+      return mesh.isEnabled() ? mesh.thinInstanceCount : 0
+    }
+
+    // Normal arrow -> ice trail + 1 brass arrowhead collar in gold
+    game.arrows.push({ id: 1, owner: 0, damage: 1, claw: false, charged: false, x, y: 1, z, age: 0.2, velocity: { x: 0, y: 0, z: 30 } })
+    effects.render(STEP)
+    expect(count('ice')).toBeGreaterThan(0)
+    expect(count('gold')).toBe(1)
+    expect(count('red')).toBe(0)
+
+    // Full-charge arrow without claw -> gold trail + brass collar (> 1 gold)
+    game.arrows.length = 0
+    game.arrows.push({ id: 2, owner: 0, damage: 2, claw: false, charged: true, x, y: 1, z, age: 0.2, velocity: { x: 0, y: 0, z: 48 } })
+    effects.render(STEP)
+    expect(count('gold')).toBeGreaterThan(1)
+    expect(count('ice')).toBe(0)
+    expect(count('red')).toBe(0)
+
+    // Claw arrow (full-charge) -> red trail + gold ember accents
+    game.arrows.length = 0
+    game.arrows.push({ id: 3, owner: 0, damage: 3, claw: true, charged: true, x, y: 1, z, age: 0.2, velocity: { x: 0, y: 0, z: 48 } })
+    effects.render(STEP)
+    expect(count('red')).toBeGreaterThan(0)
+    expect(count('gold')).toBeGreaterThan(0)
+    expect(count('ice')).toBe(0)
+
+    // Extra gold hit sparks on charged non-lethal hurt vs normal non-lethal hurt
+    game.arrows.length = 0
+    effects.event({ type: 'hurt', actor: 0, x, z, value: 1, hit: { x: x + 0.4, y: 1.2, z } })
+    effects.render(STEP)
+    const normalGold = count('gold')
+
+    game.tick += 60
+    effects.render(STEP)
+    effects.event({ type: 'hurt', actor: 0, x, z, value: 2, charged: true, hit: { x: x + 0.4, y: 1.2, z } })
+    effects.render(STEP)
+    const chargedGold = count('gold')
+    expect(chargedGold).toBeGreaterThan(normalGold)
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})

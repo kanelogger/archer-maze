@@ -42,6 +42,8 @@ export interface Arrow extends Vec3 {
   id: number
   owner: number
   damage: number
+  claw?: boolean
+  charged?: boolean
   velocity: Vec3
   age: number
 }
@@ -75,6 +77,7 @@ export interface GameEvent extends Vec2 {
   hit?: Vec3
   armorLost?: number
   armorBroken?: boolean
+  charged?: boolean
   lethal?: boolean // Outcome at contact, before any later hit on the same actor.
   y?: number
   yaw?: number

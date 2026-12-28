@@ -20,14 +20,22 @@ function setup() {
   }
   vi.stubGlobal('Path2D', Shape)
   const symbols = vi.fn<(shape: Shape, color: string, draw: string | number) => void>()
+  const fills: Array<{ x: number; z: number; r: number; fill: string }> = []
+  let lastArc: { x: number; z: number; r: number } | undefined
   const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 0,
     setTransform: vi.fn(),
     transform: vi.fn(),
     translate: vi.fn(),
     rotate: vi.fn(),
-    arc: vi.fn(),
+    arc: vi.fn(function (x: number, z: number, r: number) {
+      lastArc = { x, z, r }
+    }),
     fill: vi.fn(function (this: { fillStyle: string }, shape?: Shape, rule = 'nonzero') {
       if (shape?.source) symbols(shape, this.fillStyle, rule)
+      else if (lastArc) fills.push({ ...lastArc, fill: this.fillStyle })
     }),
     fillRect() {},
     save() {},
@@ -37,7 +45,9 @@ function setup() {
     stroke: vi.fn(function (this: { strokeStyle: string; lineWidth: number }, shape?: Shape) {
       if (shape?.source) symbols(shape, this.strokeStyle, this.lineWidth)
     }),
-    beginPath() {},
+    beginPath() {
+      lastArc = undefined
+    },
     moveTo: vi.fn(),
     lineTo: vi.fn(),
     closePath() {},
@@ -47,6 +57,7 @@ function setup() {
   const map = new MinimapRenderer(canvas, game)
   const draw = (expanded = false) => {
     symbols.mockClear()
+    fills.length = 0
     ctx.transform.mockClear()
     ctx.translate.mockClear()
     ctx.arc.mockClear()
@@ -57,6 +68,8 @@ function setup() {
     return {
       pins: ctx.translate.mock.calls.map(([x, z]) => [x, z]),
       enemies: ctx.arc.mock.calls.filter((v) => v[2] === 1.7).map(([x, z]) => [x, z]),
+      hiddenEnemies: ctx.arc.mock.calls.filter((v) => v[2] === 1.3).map(([x, z]) => [x, z]),
+      enemyFills: fills.filter((v) => v.r === 1.7 || v.r === 1.3),
     }
   }
   return { game, ctx, floor, draw, symbols }
@@ -119,8 +132,13 @@ it('keeps the same landmark shapes and placement when unseen items or rivals mov
   Object.assign(other, site, { hp: 5 })
   game.crystals.push({ ...site, id: 501, value: 25, age: 0, natural: false })
   game.orbs.push({ ...site, id: 502, kind: 'armor' })
-  expect(snapshot()).toEqual(before)
+  const after = snapshot()
+  expect(after.sites).toEqual(before.sites)
+  expect(after.ink).toEqual(before.ink)
+  expect(after.pins.pins).toEqual(before.pins.pins)
   expect(before.pins.enemies).toEqual([])
+  expect(after.pins.enemies).toEqual([])
+  expect(after.pins.hiddenEnemies).toEqual([[site.x, site.z]])
 })
 
 it('moves the crown off visible red dots while keeping its true anchor and drawing contacts over the line', () => {
@@ -145,18 +163,28 @@ it('moves the crown off visible red dots while keeping its true anchor and drawi
   }
 })
 
-it('does not move the public crown in response to a hidden enemy next to it', () => {
-  const { game, draw } = setup()
-  const [player, leader, other] = game.actors
-  for (const a of game.actors.slice(3)) a.hp = 0
-  Object.assign(player, center(SIZE + 1))
-  Object.assign(leader, center(5 * SIZE + 1), { xp: 50 })
-  Object.assign(other, { x: leader.x + 1, z: leader.z })
-  game.maze.walls.fill(1, 2 * SIZE, 3 * SIZE)
-  const result = draw()
-  expect(result.enemies).toEqual([])
-  expect(result.pins[1]).toEqual([0, 0])
-})
+it.each(['archer', 'assassin'] as const)(
+  'reveals all alive non-leader enemies for %s with distinct hidden styling and crown avoidance',
+  (role) => {
+    const { game, draw } = setup()
+    const [player, leader, seen, hidden] = game.actors
+    player.role = role
+    for (const a of game.actors.slice(4)) a.hp = 0
+    Object.assign(player, center(SIZE + 1))
+    Object.assign(leader, center(5 * SIZE + 1), { xp: 50 })
+    Object.assign(hidden, { x: leader.x + 1, z: leader.z, hp: 5 })
+    Object.assign(seen, { x: player.x + 1, z: player.z, hp: 5 })
+    game.maze.walls.fill(1, 2 * SIZE, 3 * SIZE)
+    const result = draw()
+    expect(result.enemies).toEqual([[seen.x, seen.z]])
+    expect(result.hiddenEnemies).toEqual([[hidden.x, hidden.z]])
+    expect(result.enemyFills).toEqual([
+      { x: hidden.x, z: hidden.z, r: 1.3, fill: '#ff435a7a' },
+      { x: seen.x, z: seen.z, r: 1.7, fill: '#ff435a' },
+    ])
+    expect(result.pins[1]).not.toEqual([0, 0])
+  },
+)
 
 it('avoids a one-frame snap back when a nearby opponent leaves view', () => {
   const { game, draw } = setup()
@@ -219,7 +247,7 @@ it('slides aside smoothly when a moving red dot just touches the current crown s
   expect(Math.hypot(next.x + leader.x - contact.x, next.z + leader.z - contact.z)).toBeGreaterThan(6.65)
 })
 
-it('discloses only the leader beyond the fog, tracking ties, death, respawn and the player', () => {
+it('tracks the leader beyond the fog while dimming unseen non-leaders across ties, death, respawn and the player', () => {
   const { game, draw } = setup()
   const [p, a, b, c] = game.actors
   Object.assign(p, center(SIZE + 1))
@@ -235,9 +263,12 @@ it('discloses only the leader beyond the fog, tracking ties, death, respawn and 
       [p.x, p.z],
     ],
     enemies: [[c.x, c.z]],
+    hiddenEnemies: [[b.x, b.z]],
   })
   b.kills++
-  expect(draw().pins[0]).toEqual([b.x, b.z])
+  const bLead = draw()
+  expect(bLead.pins[0]).toEqual([b.x, b.z])
+  expect(bLead.hiddenEnemies).toEqual([[a.x, a.z]])
   die(b, game.time)
   expect(draw().pins[0]).toEqual([a.x, a.z])
   die(a, game.time)
@@ -250,9 +281,10 @@ it('discloses only the leader beyond the fog, tracking ties, death, respawn and 
   expect(self.pins[0]).toEqual([p.x, p.z])
   expect(self.pins.at(-1)).toEqual([p.x, p.z])
   expect(self.enemies).toEqual([[c.x, c.z]])
+  expect(self.hiddenEnemies).toEqual([[b.x, b.z]])
 })
 
-it('keeps nearby non-leaders hidden behind a wall while allowing the crown through', () => {
+it('shows nearby non-leaders behind a wall as dimmed dots while keeping the crown full', () => {
   const { game, draw } = setup()
   const [player, leader, other] = game.actors
   Object.assign(player, center(SIZE + 1))
@@ -268,6 +300,7 @@ it('keeps nearby non-leaders hidden behind a wall while allowing the crown throu
       [player.x, player.z],
     ],
     enemies: [],
+    hiddenEnemies: [[other.x, other.z]],
   })
   other.xp = 30
   expect(draw()).toMatchObject({
@@ -277,5 +310,6 @@ it('keeps nearby non-leaders hidden behind a wall while allowing the crown throu
       [player.x, player.z],
     ],
     enemies: [],
+    hiddenEnemies: [[leader.x, leader.z]],
   })
 })

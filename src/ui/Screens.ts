@@ -1,6 +1,6 @@
 import {
   ASSASSIN_COOLDOWN, ASSASSIN_DAMAGE, ASSASSIN_RANGE, ASSASSIN_SPEEDS,
-  BASE_HP, CLAW_BONUS, COOLDOWN, MATCH_TIME, MAX_CHARGE, PROTECTION, RESPAWN, SPEEDS,
+  BASE_HP, CLAW_BONUS, COOLDOWN, FULL_CHARGE_BONUS, MATCH_TIME, MAX_CHARGE, PROTECTION, RESPAWN, SPEEDS,
 } from '../config/balance'
 import { powerGuide, powerSummary } from './PowerGuide'
 import type { Actor, Role } from '../core/types'
@@ -159,7 +159,7 @@ export class Screens {
             <dl class="role-stats">
               <div><dt>基础生命</dt><dd>${BASE_HP} ♥</dd></div>
               <div><dt>攻击方式</dt><dd>远程弓箭</dd></div>
-              <div><dt>伤害</dt><dd>1（锐爪 ${1 + CLAW_BONUS}）</dd></div>
+              <div><dt>伤害</dt><dd>1 / 满蓄 ${1 + FULL_CHARGE_BONUS}（锐爪 +${CLAW_BONUS}）</dd></div>
               <div><dt>节奏</dt><dd>${COOLDOWN.toFixed(2)}s 冷却 · ${MAX_CHARGE}s 蓄满</dd></div>
               <div><dt>移速</dt><dd>${archerMax} → ${archerMin} m/s</dd></div>
             </dl>
@@ -209,9 +209,9 @@ export class Screens {
         <section>
         <p><strong>8 人混战 · 5 分钟</strong>　结束时经验最高者获胜（7 名 AI 均为弓箭手）。</p>
         <p>靠近水晶自动拾取，击败对手可抢走掉落的水晶。<strong>升级立即回满生命</strong>：弓箭手体型变大、移速略降；<strong>刺客体型不变，每级提速 ${speedStep} m/s</strong>。</p>
-        <p><strong>弓箭手：</strong>轻点左键近射，按住 ${MAX_CHARGE} 秒蓄满松手远射。<strong>刺客：</strong>双刃可顺劈前方 ${ASSASSIN_RANGE} 米内的对手，准星变金时有目标进入范围。按住左键每隔 ${ASSASSIN_COOLDOWN.toFixed(2)} 秒出刀，出刀不减速、松手不补刀。</p>
+        <p><strong>弓箭手：</strong>轻点左键近射，按住 ${MAX_CHARGE} 秒蓄满松手远射并触发满蓄增伤（+${FULL_CHARGE_BONUS} 伤害）。<strong>刺客：</strong>双刃可顺劈前方 ${ASSASSIN_RANGE} 米内的对手，准星变金时有目标进入范围。按住左键每隔 ${ASSASSIN_COOLDOWN.toFixed(2)} 秒出刀，出刀不减速、松手不补刀。</p>
         <p>阵亡后 ${RESPAWN} 秒重生，经验重置为 10。重生保护持续 ${PROTECTION} 秒，放箭或出刀会提前解除。</p>
-        <p><strong>按住 M 放大全图</strong>　上方为北。青色箭头是你，金色皇冠标出榜首。登顶后，所有人都能看到你的位置。红点是可见对手。</p>
+        <p><strong>按住 M 放大全图</strong>　上方为北。青色箭头是你，金色皇冠标出榜首。登顶后，所有人都能看到你的位置。小地图显示全图存活对手：视线内亮红，遮挡或远处暗红半透明。</p>
         </section>
         <section>
         <h3>能力球</h3>

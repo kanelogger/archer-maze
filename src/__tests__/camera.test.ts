@@ -4,7 +4,7 @@ import { Scene } from '@babylonjs/core/scene'
 import { cameraPose, ShoulderCamera } from '../scene/ShoulderCamera'
 import { GameSimulation } from '../core/GameSimulation'
 import { createActor } from '../core/combat'
-import { CELL, GRAVITY, SIZE, STEP } from '../config/balance'
+import { CELL, GRAVITY, MAX_CHARGE, SIZE, STEP } from '../config/balance'
 import { aim, hasLineOfSight, muzzle, sweep } from '../core/collision'
 import { center, createMaze } from '../core/maze'
 import { forward, rng } from '../core/math'
@@ -31,20 +31,48 @@ it('frames the archer at 65 percent of the neutral view across sizes and downwar
   }
 })
 
+it('frames the assassin higher at 78 percent of the neutral view while staying below the ceiling', () => {
+  const assassinGame = new GameSimulation(3172742380, false, 'assassin')
+  const archerGame = new GameSimulation(3172742380, false, 'archer')
+  const spawn = cameraPose(assassinGame.maze, assassinGame.actors[0], Infinity, STEP)
+  const archerSpawn = cameraPose(archerGame.maze, archerGame.actors[0], Infinity, STEP)
+  expect(spawn.y).toBeGreaterThanOrEqual(2.85)
+  expect(spawn.y).toBeLessThanOrEqual(3.05)
+  expect(spawn.y).toBeGreaterThan(archerSpawn.y)
+
+  const a = assassinGame.actors[0]
+  Object.assign(a, center(assassinGame.maze.plazas[0]), { yaw: 0 })
+  for (const xp of [10, 20, 35, 55, 80, 110]) {
+    for (const pitch of [(-40 * Math.PI) / 180, -0.35, -0.15, -0.06, 0]) {
+      Object.assign(a, statsFor(xp, 'assassin'), { pitch })
+      const view = cameraPose(assassinGame.maze, a, Infinity, STEP)
+      const midHeight = a.height / 2
+      const angle = Math.atan2(view.y - midHeight, a.z - view.z) + view.pitch
+      const projected = 0.5 + Math.tan(angle) / (2 * Math.tan((34 * Math.PI) / 180))
+      expect(projected).toBeCloseTo(0.78, 5)
+      expect(view.y).toBeLessThanOrEqual(3.3)
+      expect(view.x - a.x).toBeCloseTo(0.86, 5)
+      expect(hasLineOfSight(assassinGame.maze, a, view)).toBe(true)
+    }
+  }
+})
+
 it('keeps both living and spectator views inside the same corridor at every scale', () => {
   const maze = createMaze(rng(5))
-  const a = createActor(0, 'A', center(maze.open[0]), 0)
-  let arm = Infinity
-  for (const i of maze.open) {
-    Object.assign(a, center(i), statsFor(i % 2 ? 10 : 110))
-    for (const pitch of [-1, -0.06, 1]) {
-      Object.assign(a, { pitch, hp: i % 3 ? 5 : 0, yaw: i * 0.32, respawn: 1 })
-      const p = cameraPose(maze, a, arm, STEP)
-      expect(p.y).toBeLessThanOrEqual(3.3000001)
-      expect((p.pitch * 180) / Math.PI).toBeGreaterThanOrEqual(-40)
-      expect((p.pitch * 180) / Math.PI).toBeLessThanOrEqual(25)
-      expect(hasLineOfSight(maze, a, p)).toBe(true)
-      arm = p.distance
+  for (const role of ['archer', 'assassin'] as const) {
+    const a = createActor(0, 'A', center(maze.open[0]), 0, role)
+    let arm = Infinity
+    for (const i of maze.open) {
+      Object.assign(a, center(i), statsFor(i % 2 ? 10 : 110, role))
+      for (const pitch of [-1, -0.06, 1]) {
+        Object.assign(a, { pitch, hp: i % 3 ? 5 : 0, yaw: i * 0.32, respawn: 1 })
+        const p = cameraPose(maze, a, arm, STEP)
+        expect(p.y).toBeLessThanOrEqual(3.3000001)
+        expect((p.pitch * 180) / Math.PI).toBeGreaterThanOrEqual(-40)
+        expect((p.pitch * 180) / Math.PI).toBeLessThanOrEqual(25)
+        expect(hasLineOfSight(maze, a, p)).toBe(true)
+        arm = p.distance
+      }
     }
   }
 })
@@ -54,7 +82,7 @@ it('zeros a downward shot on the ground before the far wall', () => {
   const a = createActor(0, 'A', center(maze.plazas[0]), 0)
   a.pitch = -Math.PI / 12
   const camera = cameraPose(maze, a, Infinity, STEP)
-  const shot = aim(maze, a, [a], 0.9, camera)
+  const shot = aim(maze, a, [a], MAX_CHARGE, camera)
   const origin = muzzle(a)
   const t = (shot.target.z - origin.z) / shot.velocity.z
   expect(shot.target.y).toBeCloseTo(0)
@@ -71,7 +99,7 @@ it('uses the current camera on a flick shot released during a turn', () => {
     yaw: Math.PI / 18,
     pitch: -0.07,
     charging: true,
-    charge: 0.9,
+    charge: MAX_CHARGE,
   })
   Object.assign(target, { x: a.x + 0.86, z: a.z + 4 })
   const arm = cameraPose(game.maze, a, Infinity, STEP).distance
@@ -84,7 +112,7 @@ it('uses the current camera on a flick shot released during a turn', () => {
     camera: (shooter) => cameraPose(game.maze, shooter, arm, STEP),
   })
   for (let i = 0; i < 5; i++) game.step()
-  expect(target.hp).toBe(4)
+  expect(target.hp).toBe(3)
 })
 
 it('reports a wall clipping the arrow radius even when the centerline is clear', () => {
@@ -92,7 +120,7 @@ it('reports a wall clipping the arrow radius even when the centerline is clear',
   const a = createActor(0, 'A', { x: 31.525, z: 24.8 }, 0)
   const target = createActor(1, 'B', { x: 32.385, z: 40.8 }, 0)
   a.pitch = -0.04
-  const shot = aim(maze, a, [a, target], 0.9, cameraPose(maze, a, Infinity, STEP))
+  const shot = aim(maze, a, [a, target], MAX_CHARGE, cameraPose(maze, a, Infinity, STEP))
   expect(sweep(maze, muzzle(a), shot.target, [], -1, 0)).toBeNull()
   expect(shot.blocked).toBe(true)
 })
@@ -203,7 +231,7 @@ it('uses smooth speed-based FOV for assassin (68 -> 72 -> 75 deg) and preserves 
     // Lv1 baseline is 68° and charging does not narrow FOV for assassin.
     view.update(player, 0)
     expect(deg()).toBeCloseTo(68, 4)
-    player.charge = 0.9
+    player.charge = MAX_CHARGE
     for (let i = 0; i < 60; i++) view.update(player, STEP)
     expect(deg()).toBeCloseTo(68, 3)
 
@@ -224,13 +252,13 @@ it('uses smooth speed-based FOV for assassin (68 -> 72 -> 75 deg) and preserves 
     for (let i = 0; i < 120; i++) view.update(player, STEP)
     expect(deg()).toBeCloseTo(75, 2)
 
-    // Archer still zooms in from 68° toward 56° while charging.
+    // Archer still zooms in from 68° toward 62° while charging.
     player.role = 'archer'
     player.speedTime = 0
-    player.charge = 0.9
+    player.charge = MAX_CHARGE
     view.update(player, 0)
     for (let i = 0; i < 120; i++) view.update(player, STEP)
-    expect(deg()).toBeCloseTo(56, 2)
+    expect(deg()).toBeCloseTo(62, 2)
   } finally {
     scene.dispose()
     engine.dispose()

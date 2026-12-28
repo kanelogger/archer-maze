@@ -1,7 +1,7 @@
 import {
   ARMOR, ASSASSIN_ARC, ASSASSIN_CLOSE_ARC, ASSASSIN_CLOSE_PADDING, ASSASSIN_COOLDOWN,
   ASSASSIN_DAMAGE, ASSASSIN_RANGE, BASE_HP, BOOST, BUFF_TIME, CLAW_BONUS, CONVERSION_XP,
-  COOLDOWN, DRAW_SPEED, GROWTH_HP, HEAL, LEVELS, MAX_CHARGE, PROTECTION, RADIUS, RESPAWN, STEP,
+  COOLDOWN, DRAW_SPEED, FULL_CHARGE_BONUS, GROWTH_HP, HEAL, LEVELS, MAX_CHARGE, PROTECTION, RADIUS, RESPAWN, STEP,
 } from '../config/balance'
 import { hasLineOfSight } from './collision'
 import { forward } from './math'
@@ -98,8 +98,13 @@ export function moveSpeed(actor: Actor): number {
   return actor.speed * (actor.speedTime ? BOOST : 1) * (actor.charging ? DRAW_SPEED : 1)
 }
 
-export function attackDamage(actor: Actor): number {
-  return (actor.role === 'assassin' ? ASSASSIN_DAMAGE : 1) + (actor.claw ? CLAW_BONUS : 0)
+export function isFullCharge(charge: number): boolean {
+  return charge >= MAX_CHARGE - 1e-8
+}
+
+export function attackDamage(actor: Actor, charge = 0): number {
+  const base = actor.role === 'assassin' ? ASSASSIN_DAMAGE : 1 + (isFullCharge(charge) ? FULL_CHARGE_BONUS : 0)
+  return base + (actor.claw ? CLAW_BONUS : 0)
 }
 
 export function updateMelee(actor: Actor, input: Command): boolean {

@@ -55,12 +55,12 @@ function ramp(t: number, from: number, to: number) {
 // Both hands and the tip of the trail use this clock. Each phase overlaps
 // the next so entering the cut never drops a fully wound wrist in one frame.
 export function bladeStroke(t: number, resistance = 0) {
-  if (t < 0 || t >= 0.28) return rest
+  if (t < 0 || t >= 0.22) return rest
   const cut = ramp(t, cutStart, cutEnd)
   const wind = ramp(t, 0, 0.027) * (1 - cut)
-  const arc = cut * (1 - ramp(t, 0.122, 0.28))
+  const arc = cut * (1 - ramp(t, 0.118, 0.22))
   const lift = Math.sin(Math.PI * cut)
-  const brace = ramp(t, 0, 0.074) * (1 - ramp(t, 0.12, 0.27))
+  const brace = ramp(t, 0, 0.074) * (1 - ramp(t, 0.118, 0.215))
   const recoil = resistance * ramp(t, 0.058, 0.084) * (1 - ramp(t, 0.085, 0.147))
   const glow = 0.24 * brace + 0.76 * lift + 0.36 * recoil
   return { wind, cut, arc, lift, brace, recoil, glow }

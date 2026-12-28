@@ -99,8 +99,8 @@ export class Controls {
     this.released = false
     return {
       move: {
-        x: (f * toward.x + r * toward.z) / length,
-        z: (f * toward.z - r * toward.x) / length,
+        x: (f * toward.x + r * toward.z) / length || 0,
+        z: (f * toward.z - r * toward.x) / length || 0,
       },
       yaw: this.yaw,
       pitch: this.pitch,

@@ -6,3 +6,6 @@ output/
 .env.*
 !.env.example
 .DS_Store
+
+# Local deployment runbook
+/DEPLOY.md

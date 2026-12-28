@@ -1,3 +1,5 @@
+import { pickRole } from './pick-role.mjs'
+
 // Dedicated ego-lite tab at the local dev title. Rebuild the two crossing
 // cases measured by scarf-pass.mjs. The recorded WebM contains only the
 // WebGL canvas. DOM label positions are sampled and returned separately.
@@ -26,18 +28,7 @@ export async function traverse(page, onTarget = true) {
   }
 
   await click('开始游戏')
-  await page.waitForFunction(
-    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
-    undefined,
-    { timeout: 5000 },
-  )
-  {
-    const snap = await page.snapshot()
-    const row = snap.split('\n').find((r) => /button\[name="[^"]*弓箭手/.test(r))
-    const ref = row?.match(/@\d+/)?.[0]
-    if (!ref) throw new Error(snap)
-    await page.click(ref)
-  }
+  await pickRole(page)
   await page.waitForFunction(() => __debug.stats().time > 1.0, undefined, { timeout: 8000 })
 
   await page.keyboard.press('Escape')

@@ -24,16 +24,15 @@
     if (test === 'walls') game.maze.walls[tile - 1] = game.maze.walls[tile + 1] = 1
     audio.ctx = graph
     audio.prepare(graph)
-    for (let i = 0; i < 80 && (audio.layered.size < 2 || audio.accents.size < 5); i++)
+    for (let i = 0; i < 80 && !audio.foleyReady; i++)
       await new Promise((r) => setTimeout(r, 10))
-    if (audio.layered.size !== 2 || audio.accents.size !== 5) throw Error('missing local audio')
+    if (!audio.foleyReady) throw Error('missing local audio')
     audio.start(game)
     const before = audio.voices.size
     offsets.forEach((dx, i) => {
       if (i && test.startsWith('turn ')) listener.yaw = Math.PI
       const shot = { actor: i + 1, type: 'shot', x: listener.x + dx, z: listener.z, y: 1.32 }
-      game.arrows.push({ ...shot, owner: shot.actor, age: 0, velocity: { x: 0, y: 0, z: 48 } })
-      audio.play(shot, listener)
+      audio.play({ ...shot, shotSpeed: 48 }, listener)
     })
     const launched = audio.voices.size - before
     const direct = audio.volley.map((v) => [v.actor, v.x, v.voice.level.gain.value])

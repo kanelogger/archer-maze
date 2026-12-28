@@ -232,7 +232,7 @@ function steer(game: GameSimulation, bot: Actor, brain: Brain, enemy?: Actor) {
   if (enemy && brain.state === 'ENGAGE' && distance(bot, enemy) < 5) {
     const side = Math.sin(game.time * 2.8 + bot.id) < 0 ? -1 : 1
     const toward = direction(bot, enemy)
-    const push = distance(bot, enemy) < 3 ? -0.6 : 0.5
+    const push = enemy.role === 'assassin' || distance(bot, enemy) < 3 ? -0.6 : 0.5
     return { x: toward.z * side + toward.x * push, z: -toward.x * side + toward.z * push }
   }
   while (brain.path.length && distance(bot, center(brain.path[0])) < 0.68 * bot.scale) {
@@ -302,6 +302,12 @@ export class BotController {
   private readonly brains = new Map<number, Brain>()
   constructor(random: Rng) {
     this.random = random
+  }
+
+  // Presentation may read the existing perception result without a
+  // second visibility pass or access to the opponent's hidden position.
+  isAlert(id: number) {
+    return this.brains.get(id)?.target !== undefined
   }
 
   update(game: GameSimulation): Map<number, Command> {

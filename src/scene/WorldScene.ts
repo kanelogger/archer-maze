@@ -12,6 +12,7 @@ import { StickmanRig } from './StickmanRig'
 import { buildRuins } from './Ruins'
 import { createSky } from './Sky'
 import { Lighting } from './Lighting'
+import { contactDelay } from './BladeStroke'
 import { Effects } from './Effects'
 import { Limbs } from './Limbs'
 import { Coattails } from './Coattails'
@@ -29,7 +30,6 @@ const emissive: Record<string, [number, number, number]> = {
   'fx-ice': [0.08, 0.57, 0.74],
   'fx-red': [0.8, 0.08, 0.05],
   crystals: [0.04, 0.25, 0.38],
-  orbs: [0.09, 0.09, 0.115],
 
   glint: [0.42, 0.54, 0.68],
 }
@@ -95,7 +95,7 @@ function* assemble(
   glow.addIncludedOnlyMesh(scarf.mesh)
   yield
   const effects = new Effects(scene, game, glow)
-  const relics = new Relics(scene, game, glow)
+  const relics = new Relics(scene, game, glow, horizon)
   glow.customEmissiveColorSelector = (mesh, _sub, _mat, out) => {
     const color = emissive[mesh.name]
     if (color) out.set(color[0], color[1], color[2], 1)
@@ -108,6 +108,7 @@ export class WorldScene {
   private readonly stages: Generator<void, Assets>
   private loaded?: Assets
   private playerRole: Role
+  private contacts: { due: number; event: GameEvent }[] = []
 
   constructor(
     scene: Scene,
@@ -125,11 +126,13 @@ export class WorldScene {
     this.playerRole = role
     if (!this.loaded) return
     if (role === 'assassin') {
+      this.loaded.bow?.dispose()
+      this.loaded.bow = undefined
       this.ensureDaggers(this.loaded)
-      this.loaded.bow?.render(this.game.actors[0], this.game.time, 0)
     } else {
+      this.loaded.daggers?.dispose()
+      this.loaded.daggers = undefined
       this.ensureBow(this.loaded)
-      this.loaded.daggers?.render(this.game.actors[0], this.game.time, 0)
     }
   }
 
@@ -150,6 +153,9 @@ export class WorldScene {
       const next = this.stages.next()
       if (next.done) {
         this.loaded = next.value
+        // Selection can land after the weapon construction yield but
+        // before the generator returns. Retire that draft in this case too.
+        this.setPlayerRole(this.playerRole)
         return true
       }
     } while (performance.now() < deadline)
@@ -163,16 +169,38 @@ export class WorldScene {
 
   event(e: GameEvent) {
     const assets = this.assets
-    const { rigs, effects, wards, light } = assets
+    const { rigs } = assets
     if (e.type === 'shot') rigs[e.actor].shot = this.game.time
     if (e.type === 'slash') {
       const side = e.side ?? 1
-      rigs[e.actor].slash(this.game.time, side)
+      // Cleaves resolve within this tick. A single rebound, even for
+      // multiple targets, with a sharper check against hard armour.
+      let resistance = 0
+      for (const hit of this.game.events) {
+        if (hit.type === 'hurt' && hit.source === e.actor)
+          resistance = Math.max(resistance, hit.armorLost ? 1 : 0.58)
+      }
+      rigs[e.actor].slash(this.game.time, side, resistance)
       if (e.actor === 0 && (this.playerRole === 'assassin' || this.game.actors[0].role === 'assassin')) {
-        this.ensureDaggers(assets).slash(this.game.time, side)
+        this.ensureDaggers(assets).slash(this.game.time, side, resistance)
       }
     }
-    if (e.type === 'hurt') rigs[e.actor].hurt = this.game.time
+    if ((e.type === 'hurt' || e.type === 'kill') && e.source !== undefined) {
+      const blade = this.game.events.find(other => other.type === 'slash' && other.actor === e.source)
+      if (blade) {
+        const delay = contactDelay(blade, blade.yaw ?? 0, blade.side ?? 1, e)
+        if (e.armorBroken) assets.wards.holdBreak(e.actor)
+        this.contacts.push({ due: this.game.time + delay, event: e })
+        return
+      }
+    }
+    this.effect(e)
+  }
+
+  private effect(e: GameEvent) {
+    const { rigs, effects, wards, light } = this.assets
+    if (e.type === 'hurt')
+      rigs[e.actor].impact(this.game.time, e, e.source === undefined ? undefined : this.game.actors[e.source])
     effects.event(e, rigs[e.actor].arrowTip)
     wards.event(e)
     light.event(e)
@@ -180,7 +208,7 @@ export class WorldScene {
 
   step() {
     const { rigs, ground } = this.assets
-    for (const rig of rigs) rig.step()
+    for (let i = 0; i < rigs.length; i++) rigs[i].step(this.game.botAlert(i))
     ground.step(this.game.actors, this.game.time)
   }
 
@@ -190,16 +218,30 @@ export class WorldScene {
     limbs.begin()
     coat.begin()
     const time = Math.max(0, this.game.time - STEP * (1 - alpha))
+    // No timer callbacks: pause, slow frames and rematches all use the
+    // interpolated wrist clock. Follow the body until the blade arrives.
+    let waiting = 0
+    for (const contact of this.contacts) {
+      if (contact.due > time) {
+        this.contacts[waiting++] = contact
+        continue
+      }
+      const e = contact.event
+      const { x, z } = pose[e.actor]
+      const hit = e.hit && { x: x + e.hit.x - e.x, y: e.hit.y, z: z + e.hit.z - e.z }
+      this.effect({ ...e, hit, x, z })
+    }
+    this.contacts.length = waiting
     const activeRole = pose[0].role
     this.playerRole = activeRole
     for (const a of pose) rigs[a.id].render(parts, time, dt, distance, scarf, limbs, coat, a, alpha, closeMix)
-    light.update(pose, rigs[0].arrowTip)
     const weaponMix = warming ? 1 : closeMix
+    light.update(pose, rigs[0].arrowTip, weaponMix > 0)
     if (activeRole === 'assassin') {
       assets.bow?.render(pose[0], time, 0)
-      this.ensureDaggers(assets).render(pose[0], time, weaponMix)
+      this.ensureDaggers(assets).render(pose[0], time, weaponMix, rigs[0].carry)
     } else {
-      this.ensureBow(assets).render(pose[0], time, weaponMix)
+      this.ensureBow(assets).render(pose[0], time, weaponMix, rigs[0].carry)
       assets.daggers?.render(pose[0], time, 0)
     }
     scarf.flush()

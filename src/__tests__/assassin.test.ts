@@ -211,6 +211,50 @@ describe('assassin melee geometry (P2-4)', () => {
   const maze = openMaze()
   const basePos = { x: 25, z: 25 }
 
+  it('reaches a diagonal target at 3.53 m but cannot cleave around a solid corner', () => {
+    const corner = openMaze()
+    const edge = 5 * CELL
+    const attacker = createActor(0, 'A', { x: edge - 0.9, z: edge - 1.5 }, 0, 'assassin')
+    const right = createActor(1, 'R', { x: edge + 1.38, z: edge + 1.2 }, 0)
+    const left = createActor(2, 'L', { x: attacker.x - 2.28, z: right.z }, 0)
+    const group = [attacker, right, left]
+    expect(meleeTargets(corner, attacker, group)).toEqual([right, left])
+    // Both endpoints stay in open tiles. The segment alone crosses the wall.
+    corner.walls[4 * SIZE + 5] = 1
+    expect(hasLineOfSight(corner, attacker, right)).toBe(false)
+    expect(meleeTargets(corner, attacker, group)).toEqual([left])
+  })
+
+  it('keeps the 3.6 m reach and the 24-tick repeat window together', () => {
+    expect(ASSASSIN_RANGE).toBe(3.6)
+    expect(ASSASSIN_COOLDOWN).toBe(.4)
+    expect(ASSASSIN_COOLDOWN / STEP).toBe(24)
+  })
+
+  it('cleaves two targets out to 3.6 m on one input, leaving victims beyond reach or arc unharmed', () => {
+    const game = new GameSimulation(44, false, 'assassin')
+    placeFarAway(game, [0, 1, 2, 3, 4])
+    const [player, front, right, wide, far] = game.actors
+    Object.assign(player, center(game.maze.plazas[0]), { yaw: 0 })
+    const at = (d: number, degrees: number) => ({
+      x: player.x + d * Math.sin((degrees * Math.PI) / 180),
+      z: player.z + d * Math.cos((degrees * Math.PI) / 180),
+    })
+    Object.assign(front, at(3.6, 0))
+    Object.assign(right, at(3.6, 45))
+    Object.assign(wide, at(3.55, -45.1))
+    Object.assign(far, at(3.61, -20))
+    game.step({ ...idle(), pressed: true })
+    expect([front.hp, right.hp, wide.hp, far.hp]).toEqual([3, 3, 5, 5])
+    const contacts = game.events.filter(e => e.type === 'hurt' && e.source === player.id)
+    expect(contacts).toHaveLength(2)
+    for (const { hit } of contacts) {
+      expect(Math.hypot(hit!.x - player.x, hit!.z - player.z)).toBeCloseTo(ASSASSIN_RANGE - RADIUS)
+    }
+    expect(game.history).toMatchObject({ slashes: 1, hits: 1, hitTargets: 2 })
+    verifyLedger(game)
+  })
+
   it('aligns range by victim radius increment relative to Lv1 RADIUS', () => {
     const attacker = createActor(0, 'A', basePos, 0, 'assassin')
     const lv1 = createActor(1, 'Lv1', { x: basePos.x, z: basePos.z + ASSASSIN_RANGE }, 0, 'archer')

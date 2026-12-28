@@ -91,6 +91,7 @@ export class Wards {
   private readonly shield: Batch<ShaderMaterial>
   private readonly wind: Batch<ShaderMaterial>
   private readonly hits = Array<number>(32).fill(-1)
+  private readonly pendingBreak = new Uint8Array(8)
   // Uploaded in draw order, unlike hits which is indexed by stable actor id.
   private readonly contacts = new Float32Array(32).fill(-1)
   private readonly bubbles = Array<number>(32).fill(0)
@@ -122,7 +123,13 @@ export class Wards {
       24,
     )
   }
+  // The hit test has consumed the last plate. Keep its shell intact until
+  // the interpolated blade reaches it, without starting the ripple early.
+  holdBreak(actor: number) {
+    this.pendingBreak[actor] = 1
+  }
   event(e: GameEvent) {
+    if (e.armorBroken || e.type === 'kill' || e.type === 'respawn') this.pendingBreak[e.actor] = 0
     if (e.hit && e.armorLost) {
       const i = e.actor * 4
       // Translate the contact with its owner while the wave propagates.
@@ -148,7 +155,7 @@ export class Wards {
       if (a.hp <= 0) continue
       const i = 4 * a.id
       const age = t - this.hits[i + 3]
-      const shielded = a.armor || a.invulnerable || age < 0.19
+      const shielded = a.armor || a.invulnerable || this.pendingBreak[a.id] || age < 0.19
       if (!shielded && !a.speedTime) continue
       const s = a.scale,
         p = { x: a.x, y: 0.96 * s, z: a.z }

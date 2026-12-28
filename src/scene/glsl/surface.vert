@@ -10,6 +10,16 @@ uniform mat4 viewProjection;
 uniform vec3 moon, rightAxis, upAxis, shadowOrigin;
 uniform float seconds;
 uniform float cutHeight[8];
+#ifdef WALL
+attribute vec4 fixtures;
+uniform vec4 mount;
+varying vec4 fixtureLight;
+#endif
+#ifdef CLOAK
+uniform vec4 figures[8];
+uniform float quivers[8];
+varying vec4 fittings;
+#endif
 #ifdef SIGHT_COVERAGE
 uniform float sightFade[8];
 varying float foreground;
@@ -19,6 +29,7 @@ uniform float blink[8];
 uniform vec4 glance[8];
 varying vec4 eyeBasis;
 varying vec4 irisColor;
+varying vec3 portrait;
 
 // Brow arch, cant, thickness and the higher side of the face. The face
 // and brow will be sculpted together so the brow always sits on the skin.
@@ -109,8 +120,28 @@ void main(){
         tint*=1.-.18*cut.z+.12*cut.y;
       }
     }
+    portrait=vec3(1000.*position.xy,uv.x<1.5 && color.a<.5 ? 1. : 0.);
   #endif
   pos=(finalWorld*vec4(localPosition,1.)).xyz;
+  #ifdef WALL
+    // Walls are axis-aligned. Decode this side's lamp at the vertex,
+    // leaving every pixel on the same face with one constant light.
+    float code=normal.z>.5?fixtures.x:(normal.x>.5?fixtures.y:(normal.z<-.5?fixtures.z:fixtures.w));
+    float offset=floor(code/4096.)*.001-2.25;
+    vec2 axis=normal.xz;
+    vec2 lamp=finalWorld[3].xz+axis*(2.25+mount.w)+vec2(axis.y,-axis.x)*offset;
+    fixtureLight=vec4(lamp.x,mod(code,4096.)*.001,lamp.y,float(code>.5 && abs(normal.y)<.5));
+  #endif
+  #ifdef CLOAK
+    // The hood, doublet and riding coat all carry their wearer's slot.
+    // Project the fittings in that frame, even when two bodies cross.
+    int slot=clamp(id,0,7);
+    vec4 body=figures[slot];
+    vec2 dp=pos.xz-body.xz;
+    vec2 front=vec2(sin(body.w),cos(body.w));
+    vec3 relative=vec3(dot(dp,vec2(front.y,-front.x)),pos.y,dot(dp,front));
+    fittings=body.y>.5 && id>=0 && id<8 ? vec4(relative/body.y,quivers[slot]) : vec4(0.);
+  #endif
   #ifdef FOLIAGE
     // Atlas quadrants use instance slots 2-5, outside the actor range.
     float sheet=tag-2.;

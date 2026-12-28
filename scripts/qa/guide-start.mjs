@@ -1,3 +1,5 @@
+import { pickRole } from './pick-role.mjs'
+
 // Run in a dedicated ego-lite tab. Each case uses the actual packaged title
 // and its guide. Never alter the page clock, simulate a match or open a port.
 export async function guideStart(page, sources) {
@@ -52,7 +54,7 @@ export async function guideStart(page, sources) {
       },true)
       const frame=()=>{
         if(!trace.click) {
-          if(trace.uploads===10&&!pending.size)trace.quietFrames++
+          if(trace.uploads===12&&!pending.size)trace.quietFrames++
           else trace.quietFrames=0
         } else if(trace.drawn && document.querySelector('.clock b') && document.querySelector('#loading').hidden) {
           trace.firstMs=performance.now()-trace.click
@@ -88,18 +90,7 @@ export async function guideStart(page, sources) {
       )
       await click('知道了')
       await click('开始游戏')
-      await page.waitForFunction(
-        () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
-        undefined,
-        { timeout: 5000 },
-      )
-      {
-        const snap = await page.snapshot()
-        const line = snap.split('\n').find((v) => /button\[name="[^"]*弓箭手/.test(v))
-        const ref = line?.match(/@\d+/)?.[0]
-        if (!ref) throw Error(snap)
-        await page.click(ref)
-      }
+      await pickRole(page)
       await page.waitForFunction(() => window.titleProbe.firstMs > 0, undefined, { timeout: 10000 })
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => document.querySelector('#panel[open] #sensitivity'))

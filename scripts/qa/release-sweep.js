@@ -129,9 +129,9 @@
       candidate(a, rate, bowBodies[actor - 1], alternate.getChannelData(0))
       audio.bows[actor - 1] = alternate
     }
-    for (let n = 0; n < 30 && (audio.layered.size < 2 || audio.accents.size < 5); n++)
+    for (let n = 0; n < 30 && !audio.foleyReady; n++)
       await new Promise((resolve) => setTimeout(resolve, 10))
-    if (audio.layered.size !== 2 || audio.accents.size !== 5)
+    if (!audio.foleyReady)
       throw Error('Local foley did not load within 300ms.')
     audio.start(game)
     // The game calls start(currentTime+propagationDelay). Feed its scheduler
@@ -164,16 +164,7 @@
     at(0, () => {
       game.tick += 12
       audio.update(game)
-      game.arrows.push({
-        owner: actor,
-        age: 0,
-        x: origin.x,
-        y: 1.32,
-        z: origin.z + range,
-        velocity: { x: 0, y: 0, z: -speed },
-      })
-      audio.play({ type: 'shot', actor, x: origin.x, y: 1.32, z: origin.z + range }, player)
-      game.arrows.length = 0
+      audio.play({ type: 'shot', actor, x: origin.x, y: 1.32, z: origin.z + range, shotSpeed: speed }, player)
     })
     if (name === 'melee') {
       at(0.04, () => audio.play({ type: 'impact', actor: 2, ...localOffset(side * 63, foe, 1.32) }, player))

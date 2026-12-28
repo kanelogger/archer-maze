@@ -1,6 +1,9 @@
+import { pickRole } from './pick-role.mjs'
+
 // ego-browser nodejs helper. Start with a fresh local build on its title screen.
 // Do not use recorded mouse-up counts as a count of successful in-game shots.
-export async function benchmark(page) {
+export async function benchmark(page, role = 'archer') {
+  if (!['archer', 'assassin'].includes(role)) throw Error('Expected a playable role')
   const url = new URL(await page.url())
   const offline = url.protocol === 'file:' && !url.hostname && url.pathname.endsWith('/ArcherMaze.html')
   const local = url.protocol === 'http:' && ['127.0.0.1','localhost'].includes(url.hostname)
@@ -111,22 +114,8 @@ export async function benchmark(page) {
     }
     requestAnimationFrame(sample)
   })
-  const pickRole = async (role = 'archer') => {
-    await page.waitForFunction(
-      (r) => !!document.querySelector(`#role-select[open] [data-action="pick-role"][data-role="${r}"]`),
-      role,
-      { timeout: 5000 },
-    )
-    const label = role === 'assassin' ? '刺客' : '弓箭手'
-    const pattern = new RegExp(`button\\[name="[^"]*${label}`)
-    const snap = await page.snapshot()
-    const row = snap.split('\n').find((r) => pattern.test(r))
-    const ref = row?.match(/@\d+/)?.[0]
-    if (!ref) throw new Error(snap)
-    await page.click(ref)
-  }
   await click('开始游戏')
-  await pickRole('archer')
+  await pickRole(page, role)
   await page.waitForFunction(() => window.perfRun.dt.length > 10, undefined, { timeout: 8000 })
 
   let left = false
@@ -160,11 +149,11 @@ export async function benchmark(page) {
     })
     await page.mouse.up({ button: 'right', label: '停下转动' })
     if (i % 4 === 0) {
-      await page.mouse.down({ button: 'left', label: '测试连续蓄力' })
+      await page.mouse.down({ button: 'left', label: role === 'archer' ? '测试连续蓄力' : '按住连砍' })
       left = true
     }
     if (i % 4 === 2 && left) {
-      await page.mouse.up({ button: 'left', label: '松弦发射' })
+      await page.mouse.up({ button: 'left', label: role === 'archer' ? '松弦发射' : '松手收刀' })
       left = false
     }
     await page.waitForFunction(
@@ -176,7 +165,7 @@ export async function benchmark(page) {
   }
   if (dir) await page.keyboard.up(dir)
   await page.keyboard.up('m')
-  if (left) await page.mouse.up({ button: 'left', label: '完成射击测试' })
+  if (left) await page.mouse.up({ button: 'left', label: '结束攻击测试' })
 
   const report = await page.evaluate(() => {
     const p = window.perfRun
@@ -217,5 +206,5 @@ export async function benchmark(page) {
   })
 
   if (!report.results) throw Error('Match interrupted. Timing was not a full game.')
-  return report
+  return { role, ...report }
 }

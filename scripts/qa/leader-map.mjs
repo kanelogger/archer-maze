@@ -1,3 +1,5 @@
+import { pickRole } from './pick-role.mjs'
+
 // Run on the development server in a dedicated ego-lite tab.
 // Alter rank only. Read the painted marker pixels back from the actual HUD.
 export async function leaderMap(page, capture) {
@@ -15,17 +17,7 @@ export async function leaderMap(page, capture) {
   const ref = row?.match(/@\d+/)?.[0]
   if (!ref) throw Error('Expected title screen')
   await page.click(ref)
-  await page.waitForFunction(
-    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
-    undefined,
-    { timeout: 5000 },
-  )
-  {
-    const roleRow = (await page.snapshot()).split('\n').find((s) => /button\[name="[^"]*弓箭手/.test(s))
-    const roleRef = roleRow?.match(/@\d+/)?.[0]
-    if (!roleRef) throw Error('Missing role button archer')
-    await page.click(roleRef)
-  }
+  await pickRole(page)
   await page.waitForFunction(() => window.__debug?.stats().time > 0.7)
   const ids = await page.evaluate(() => {
     const g = window.__debug.game

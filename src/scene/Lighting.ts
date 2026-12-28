@@ -11,18 +11,23 @@ import '@babylonjs/core/Shaders/ShadersInclude/instancesDeclaration'
 import type { GameSimulation } from '../core/GameSimulation'
 import type { GameEvent, Vec3 } from '../core/types'
 import { SIZE, POWERS, RESPAWN, MAX_CHARGE, VISION, WALL_HEIGHT } from '../config/balance'
-import { aimCandidate, hasLineOfSight, muzzle, sweep } from '../core/collision'
+import { aimCandidate, hasLineOfSight, muzzle, sweep, wallFraction } from '../core/collision'
 import { clamp, distanceSq, forward } from '../core/math'
 import { moonDirection, skyFrame } from './Sky'
 import { media } from '../media'
+import { scarves } from './Scarf'
 import { lampMount } from './Air'
 import { blinkAt, Gaze } from './Cowl'
+import { crystalPose, orbPose } from './Crystal'
 import vertexSource from './glsl/surface.vert?raw'
-import surface from './glsl/surface.frag?raw'
+import surfaceGLSL from './glsl/surface.frag?raw'
+import reflection from './glsl/reflection.glsl?raw'
 import ashlar from './glsl/ashlar.glsl?raw'
+import yew from './glsl/yew.glsl?raw'
 import eyes from './glsl/eyes.glsl?raw'
 import depth from './glsl/depth.frag?raw'
 
+const surface = surfaceGLSL.replace('/* REFLECTION */', reflection)
 const textures = {
   wall: 'granite',
   cloak: 'cloak',
@@ -30,12 +35,13 @@ const textures = {
   edge: 'masonry',
   paving: 'paving',
   cloth: 'weave',
-  scarf: 'weave',
+  scarf: 'wool',
+  wrap: 'wool',
   banner: 'weave',
   ivy: 'ivy',
   foliage: 'botanicals',
   leather: 'leather',
-  skin: 'leather',
+  skin: 'brow',
   brass: 'leather',
   iron: 'leather',
   leaf: 'masonry',
@@ -77,6 +83,9 @@ function ambientOcclusion(scene: Scene, game: GameSimulation) {
  * directional shadow frustum follows the player, never the camera's yaw. */
 export class Lighting {
   readonly lamps: Vec3[] = []
+  readonly handLamps = new Array<number>(slots * 4).fill(0)
+  readonly handColors = new Array<number>(slots * 3).fill(0)
+  handSun = 1
   readonly spawn
   readonly moon: Vector3
   private readonly right: Vector3
@@ -90,6 +99,8 @@ export class Lighting {
   private readonly locations = new Array<number>(slots * 4).fill(0)
   private readonly radiance = new Array<number>(slots * 3).fill(0)
   private readonly figures = new Array<number>(8 * 4).fill(0)
+  private readonly reflectedDyes = new Array<number>(8 * 3).fill(0)
+  private readonly quivers = new Array<number>(8).fill(0)
   private readonly sightWindow = new Vector4()
   private readonly sightBody = new Vector4()
   private readonly sightActors: GameSimulation['actors'] = []
@@ -99,6 +110,7 @@ export class Lighting {
   private opaqueMask?: boolean[]
   private rearCrossing = false
   private readonly cutHeight = new Array<number>(8).fill(-1)
+  private readonly flinch = new Float64Array(8).fill(-1)
   private readonly blink = new Array<number>(8).fill(0)
   private readonly gaze = new Gaze()
   private readonly sizeAtDeath = new Array<number>(8).fill(1)
@@ -147,13 +159,14 @@ export class Lighting {
   private shader(key: string, source: string, defines: string[]) {
     let fragmentSource = source
     if (key === 'wall') fragmentSource = source.replace('/* ASHLAR */', ashlar)
+    if (key === 'wood') fragmentSource = source.replace('/* YEW */', yew)
     if (key === 'skin') fragmentSource = source.replace('/* EYES */', eyes)
     const mat = new ShaderMaterial(
       key,
       this.scene,
       { vertexSource, fragmentSource },
       {
-        attributes: ['position', 'normal', 'uv'],
+        attributes: ['position', 'normal', 'uv', ...(key === 'wall' ? ['fixtures'] : [])],
         uniforms:
           source === depth
             ? [...shadowUniforms]
@@ -164,6 +177,8 @@ export class Lighting {
                 'emitters',
                 'radiance',
                 'figures',
+                ...(key === 'paving' ? ['reflectedDyes'] : []),
+                ...(key === 'cloak' ? ['quivers'] : []),
                 'sightWindow',
                 'sightScale',
                 ...(defines.includes('SIGHT_COVERAGE') ? ['sightFade'] : ['sightBody']),
@@ -237,7 +252,7 @@ export class Lighting {
     if (found) return found
     // The moving ribbons share the cloth program and texture. A material
     // uniform distinguishes them from the rigid collar and the hood lining.
-    const kind = finish === 'scarf' ? 'cloth' : finish
+    const kind = finish === 'scarf' || finish === 'wrap' ? 'cloth' : finish
     const defines = kind === 'banner' ? ['BANNER', 'CLOTH'] : [kind.toUpperCase()]
     const actor = ['cloth', 'cloak', 'leather', 'skin', 'quiver', 'brass', 'iron', 'wood'].includes(kind)
     if (actor && this.coverage) defines.push('SIGHT_COVERAGE')
@@ -284,6 +299,8 @@ export class Lighting {
     if (e.type !== 'impact' && e.type !== 'hurt' && e.type !== 'level') return
     const source = e.hit ?? e
     if (distanceSq(source, this.game.actors[0]) > 144) return
+    if (e.type === 'hurt' && (e.armorLost ?? 0) < (e.value ?? 1))
+      this.flinch[e.actor] = this.game.time
     if (this.sparks.length >= 12) this.sparks.shift()
     this.sparks.push({
       x: source.x,
@@ -401,7 +418,25 @@ export class Lighting {
     }
   }
 
-  update(pose: GameSimulation['actors'], tip?: Vec3) {
+  // First-person weapons live in camera space. Test the moon's path over
+  // the parapet at hand height, allowing the hands and bow to straddle a
+  // penumbra rather than switching the entire view model on the same pixel.
+  private handLight(p: GameSimulation['actors'][number]) {
+    const reach = WALL_HEIGHT / this.moon.y
+    const probe = { x: p.x, z: p.z }
+    let visible = 0
+    for (let i = -2; i <= 2; i++) {
+      const offset = 0.111 * i * p.scale
+      probe.x = p.x + offset * this.right.x
+      probe.z = p.z + offset * this.right.z
+      const t = wallFraction(this.game.maze, probe, this.moon.x * reach, this.moon.z * reach)
+      const shade = WALL_HEIGHT * (1 - Math.min(t, 1))
+      visible += ease((1.9 - shade / p.scale) / 1.1)
+    }
+    this.handSun = visible / 5
+  }
+
+  update(pose: GameSimulation['actors'], tip?: Vec3, firstPerson = true) {
     const p = this.game.actors[0],
       t = this.game.time
     this.origin.set(p.x, 1.45, p.z)
@@ -413,8 +448,12 @@ export class Lighting {
     this.radiance.fill(0)
     this.updateSight(pose)
     this.gaze.update(pose, this.game.maze, t)
+    const eye = this.scene.activeCamera?.position
+    this.reflectedDyes.fill(0)
     for (const a of pose) {
-      this.blink[a.id] = a.hp ? blinkAt(a.id, t) : 1
+      const sinceHit = t - this.flinch[a.id]
+      const reflex = ease(sinceHit / .04) * (1 - ease((sinceHit - .045) / .13))
+      this.blink[a.id] = a.hp ? Math.max(blinkAt(a.id, t), reflex * .94) : 1
       if (a.hp) this.sizeAtDeath[a.id] = a.scale
       const age = RESPAWN - a.respawn
       this.cutHeight[a.id] = a.hp || age < 0.43 ? -1 : this.sizeAtDeath[a.id] * ((age - 0.43) * 3.44 - 0.11)
@@ -422,8 +461,23 @@ export class Lighting {
       this.figures[a.id * 4 + 1] = a.hp ? a.scale : 0
       this.figures[a.id * 4 + 2] = a.z
       this.figures[a.id * 4 + 3] = a.yaw
+      // A standing figure may catch in wet stone. Never use a puddle to
+      // reveal someone hidden from the wearer or the shoulder camera.
+      if (a.hp && eye && distanceSq(eye, a) < 14 * 14 &&
+          (!a.id || (hasLineOfSight(this.game.maze, pose[0], a) && hasLineOfSight(this.game.maze, eye, a)))) {
+        const dye = scarves[a.id]
+        this.reflectedDyes[a.id * 3] = ((dye >> 16) / 255) ** 2
+        this.reflectedDyes[a.id * 3 + 1] = (((dye >> 8) & 255) / 255) ** 2
+        this.reflectedDyes[a.id * 3 + 2] = ((dye & 255) / 255) ** 2
+      }
+      this.quivers[a.id] = Number(a.hp > 0 && a.role === 'archer')
     }
-    let cursor = 0
+    if (firstPerson) {
+      this.handLight(pose[0])
+      this.handLamps.fill(0)
+      this.handColors.fill(0)
+    }
+    let cursor = 0, beacon = 0
     const add = (loc: Vec3, range: number, r: number, g: number, b: number) => {
       const i = cursor++
       this.locations[i * 4] = loc.x
@@ -434,6 +488,31 @@ export class Lighting {
       this.radiance[i * 3] = r * fade
       this.radiance[i * 3 + 1] = g * fade
       this.radiance[i * 3 + 2] = b * fade
+      // The first-person model sees the same local light sources as the
+      // courtyard, including the changing colour of nearby relics.
+      if (
+        firstPerson &&
+        distanceSq(pose[0], loc) < (range + 1.4) ** 2 &&
+        hasLineOfSight(this.game.maze, pose[0], loc)
+      ) {
+        this.handLamps[beacon * 4] = loc.x
+        this.handLamps[beacon * 4 + 1] = loc.y
+        this.handLamps[beacon * 4 + 2] = loc.z
+        this.handLamps[beacon * 4 + 3] = 1 / (range * range)
+        this.handColors[beacon * 3] = r * fade
+        this.handColors[beacon * 3 + 1] = g * fade
+        this.handColors[beacon * 3 + 2] = b * fade
+        beacon++
+      }
+    }
+    const colored = (position: Vec3, range: number, rgb: number, strength: number) => {
+      add(
+        position,
+        range,
+        strength * ((rgb >> 16) / 255) ** 2,
+        strength * (((rgb >> 8) & 255) / 255) ** 2,
+        strength * ((rgb & 255) / 255) ** 2,
+      )
     }
     const closest = <T extends { x: number; z: number }>(items: T[], n: number) =>
       items
@@ -446,18 +525,11 @@ export class Lighting {
     }
     this.materials.get('wall')?.setInt('lampCount', cursor)
     for (const a of closest(this.game.orbs, 2)) {
-      const c = parseInt(POWERS[a.kind].color.slice(1), 16)
-      add(
-        { ...a, y: 1 },
-        2.7,
-        3 * ((c >> 16) / 255) ** 2,
-        3 * (((c >> 8) & 255) / 255) ** 2,
-        3 * ((c & 255) / 255) ** 2,
-      )
+      colored(orbPose(a, t), 2.7, parseInt(POWERS[a.kind].color.slice(1), 16), 3)
     }
     for (const c of closest(this.game.crystals, 3)) {
-      if (c.value >= 25) add({ ...c, y: 0.68 }, 2.1, 3, 1.6, 0.13)
-      else add({ ...c, y: 0.68 }, 1.85, 0.03, 1.27, 2.15)
+      const cut = crystalPose(c, t)
+      if (cut.scale > 0) colored(cut, 1.42 + 0.43 * cut.scale, cut.color, 2.15 * cut.scale)
     }
     // Keep the arrowhead and nearby impact lighting in the same linear
     // exposure as the lanterns. Brightness falls off with distance and age.
@@ -487,6 +559,8 @@ export class Lighting {
         mat.setFloats('blink', this.blink)
         mat.setArray4('glance', this.gaze.data)
       }
+      if (key === 'paving') mat.setArray3('reflectedDyes', this.reflectedDyes)
+      if (key === 'cloak') mat.setFloats('quivers', this.quivers)
       mat.setVector3('focusAxis', this.focus)
       mat.setArray3('radiance', this.radiance)
       if (key === 'paving' || key === 'wall' || key === 'cloak') mat.setArray4('figures', this.figures)

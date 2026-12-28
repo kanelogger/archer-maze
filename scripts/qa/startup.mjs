@@ -1,3 +1,5 @@
+import { pickRole } from './pick-role.mjs'
+
 // ego-lite only, dedicated dev title tab. Compare natural immediate clicks,
 // completion of menu staging, interruption and a browser without idle callbacks.
 // Blocking idle callbacks for the last case changes scheduling only on this tab.
@@ -13,19 +15,6 @@ export async function measureStarts(page) {
     const line = (await page.snapshot()).split('\n').find((r) => r.includes('button[name="' + name + '"]'))
     const ref = line?.match(/@\d+/)?.[0]
     if (!ref) throw Error('Missing button ' + name)
-    await page.click(ref)
-  }
-  const pickRole = async (role = 'archer') => {
-    await page.waitForFunction(
-      (r) => !!document.querySelector(`#role-select[open] [data-action="pick-role"][data-role="${r}"]`),
-      role,
-      { timeout: 5000 },
-    )
-    const label = role === 'assassin' ? '刺客' : '弓箭手'
-    const pattern = new RegExp(`button\\[name="[^"]*${label}`)
-    const line = (await page.snapshot()).split('\n').find((r) => pattern.test(r))
-    const ref = line?.match(/@\d+/)?.[0]
-    if (!ref) throw Error('Missing role button ' + role)
     await page.click(ref)
   }
   const results = []
@@ -89,7 +78,7 @@ export async function measureStarts(page) {
           timeout: 9000,
         })
       await click('开始游戏')
-      await pickRole('archer')
+      await pickRole(page, 'archer')
       let stoppedAt = null,
         resumedAt = null
       if (mode === 'interrupt') {

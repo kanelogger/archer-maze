@@ -10,28 +10,26 @@ import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import type { Lighting } from './Lighting'
 import { Batch, material } from './Batch'
 import { bowLimb, flightPlumes } from './Bow'
-import { eyesInShadow, faceWrap, hoodShell } from './Cowl'
+import { eyesInShadow, faceWrap, feltHat, hoodShell } from './Cowl'
 
-// Horizontal tailor's sections: height, half-width, half-depth, forward offset.
-// The seam is on the front. Folds follow the grain and taper towards each hem.
-type Ring = [number, number, number, number?]
-function tailor(scene: Scene, name: string, rings: Ring[], folds: number, opening = 0) {
-  const mesh = new Mesh(name, scene)
+// Height, half-width, half-depth and shadow inside the overlapping roll.
+type Ring = [number, number, number, number]
+function neckWrap(scene: Scene, rings: Ring[]) {
+  const mesh = new Mesh('neck wrap', scene)
   const p: number[] = [],
     indices: number[] = [],
     uv: number[] = [],
     colors: number[] = [],
     normals: number[] = []
-  const segments = 56
+  const segments = 72
   const bottom = rings[0][0],
     span = rings.at(-1)![0] - bottom
   for (let k = 0; k < rings.length; k++) {
-    const [y, w, d, offset = 0] = rings[k]
+    const [y, w, d, roll] = rings[k]
     const v = (y - bottom) / span
-    const cut = opening * Math.max(0, Math.min(1, (1 - v) * 3.5))
     for (let i = 0; i <= segments; i++) {
       const u = i / segments,
-        angle = cut + u * (Math.PI * 2 - 2 * cut)
+        angle = Math.PI * (2 * u - 1)
       const sx = Math.sin(angle),
         cz = Math.cos(angle)
       const ripple =
@@ -39,16 +37,30 @@ function tailor(scene: Scene, name: string, rings: Ring[], folds: number, openin
         Math.sin(angle * 6 - 1.7 * v) * 0.55 +
         Math.sin(angle * 15 + 2 * v) * 0.23
       const pleat = Math.pow(Math.max(0, Math.cos(8 * angle + Math.sin(6 * v) + 0.8 * v)), 5)
-      const crease = (ripple - 1.24 * pleat) * folds
-      // The wrapped strip climbs around the neck. Vary the slope over
-      // each turn so the overlapping ridges do not read as stacked rings.
-      const hem = 0.121 * Math.sin(angle - 1.28 + 2.36 * v) + 0.042 * Math.cos(3 * angle + 2.1 * v)
-
-      p.push(sx * w * (1 + crease), y + span * hem, cz * d * (1 + crease) + offset)
-      const shadow = 0.64 + 0.21 * Math.sin(Math.PI * v) + 0.109 * Math.sin(16 * v + angle)
-      const occ = Math.min(1, Math.max(0.45, shadow + crease * 2.2))
+      const pull = Math.sin(2 * angle + 1.7 * v) * Math.sin(Math.PI * v)
+      // One diagonal fold bears the tension of the runner's loose tails.
+      // Its two sides overlap the lower roll at different heights.
+      const fold = v - (.46 + .23 * sx + .056 * Math.sin(3 * angle + .8))
+      const creaseLine = Math.exp(-((fold / .071) ** 2))
+      const lip = Math.exp(-(((fold + .094) / .083) ** 2))
+      const fleck = (.025 * Math.sin(7 * angle - 8 * v) + .015 * Math.cos(10 * angle + 12 * v))
+      const crease = (ripple - 1.24 * pleat) * .039 + pull * .019 + fleck +
+        (.066 * lip - .057 * creaseLine) * (.65 + .35 * cz)
+      // The free edge sags toward the chest. The two turns tighten at
+      // different angles under the knot and bunch up over the shoulders.
+      const hem =
+        0.128 * Math.sin(angle - 0.9 + 2.2 * v) +
+        0.044 * Math.cos(3 * angle + 2.1 * v) -
+        0.16 * Math.max(0, cz) ** 3 * (1 - v) +
+        .085 * Math.sin(2 * angle + 1.13) + .09 * sx * (1 - 2 * v)
+      // Carry the front fold clear of the hunter's broad leather mantle.
+      const ease = 0.013 * Math.max(0, cz) ** 2 * (1 - v ** 3)
+      p.push(sx * w * (1 + crease), y + span * hem, cz * d * (1 + crease) + ease)
+      const shadow = 0.82 + 0.13 * Math.sin(Math.PI * v) + 0.081 * Math.sin(16 * v + angle)
+      const occ = (.96 - .36 * creaseLine + .05 * lip) * roll * Math.min(1.05, Math.max(0.51, shadow + crease * 2.65))
       colors.push(occ, occ, occ, 1)
-      uv.push(0.08 + 0.84 * u, 0.064 + 0.84 * v)
+      // U in [4,7] selects the rolled scarf trim on the shared cloth shader.
+      uv.push(4 + 3 * u, 0.064 + 0.45 * v)
       if (k > 0 && i > 0) {
         const a = k * (segments + 1) + i,
           b = a - segments - 1
@@ -57,20 +69,28 @@ function tailor(scene: Scene, name: string, rings: Ring[], folds: number, openin
     }
   }
   VertexData.ComputeNormals(p, indices, normals)
+  // The UV seam sits at the nape. Keep both copies of its normals in
+  // agreement as the shoulder camera follows the player into moonlight.
+  for (let k = 0; k < rings.length; k++) {
+    for (let j = 0; j < 3; j++) {
+      const a = (segments + 1) * k * 3 + j
+      const b = a + 3 * segments
+      normals[a] = normals[b] = (normals[a] + normals[b]) * 0.5
+    }
+  }
   const data = new VertexData()
   Object.assign(data, { positions: p, indices, uvs: uv, normals, colors })
   data.applyToMesh(mesh)
   return mesh
 }
 
-// Trace one overlapping lame, then the turned brass return and the
-// fluted crown. The same pressed shell forms the hats at a flatter scale.
+// Trace one overlapping lame, then the turned brass return and fluted crown.
 // Sections: height, two radii, cavity shade and warm metal edge strength.
 const mould = [
-  [-0.088, 0.074, 0.077, 0.39, 0],
-  [-0.081, 0.091, 0.083, 0.76, 0],
-  [-0.075, 0.098, 0.086, 0.98, 0.22],
-  [-0.069, 0.102, 0.09, 1.08, 0],
+  [-0.089, 0.069, 0.067, 0.38, 0],
+  [-0.086, 0.086, 0.081, 0.66, 0],
+  [-0.081, 0.097, 0.087, 0.99, 0.18],
+  [-0.069, 0.101, 0.09, 0.96, 0],
   [-0.051, 0.103, 0.096, 0.81, 0],
   [-0.046, 0.109, 0.096, 1.03, 0.77],
   [-0.042, 0.104, 0.092, 0.65, 0],
@@ -105,10 +125,15 @@ function platePoint(row: number, column: number) {
   const taper = Math.sin((Math.PI * Math.max(0, h + 0.01)) / 0.108)
   const flute = taper * (0.06 * ribs - 0.018)
   const apron = Math.min(1, Math.max(0, (0.075 - h) / 0.12))
+  // The rolled lip rises away from the crease at the front of the sleeve.
+  // Leave the upper rivet line and saddle for the quiver sling untouched.
+  const flange = Math.min(1, Math.max(0, (-h - 0.01) / 0.038))
+  const scallop = flange * (0.009 * cz + 0.004 * Math.cos(3 * a) - 0.003 * Math.cos(4 * a))
+  const radius = 1 + flute + flange * (0.019 * Math.cos(6 * a) - 0.024 * cz)
   return {
-    x: square(sx) * rx * (1 + flute),
-    y: h - 0.016 * apron * sx ** 4 + 0.006 * taper * ribs,
-    z: square(cz) * rz * (1 + flute),
+    x: square(sx) * rx * radius,
+    y: h - 0.016 * apron * sx ** 4 + 0.006 * taper * ribs + scallop,
+    z: square(cz) * rz * radius,
   }
 }
 
@@ -128,12 +153,14 @@ function shoulderShell(scene: Scene) {
       const p = platePoint(row, col)
       const k = positions.length / 3
       const rib = col % 6 === 0 && row > 13 && row < 23
-      const light = shade * (rib ? 1.18 : 1)
-      const mix = gilt + (rib ? 0.19 : 0)
+      const light = shade * (rib ? 1.08 : 1)
+      const mix = gilt + (rib ? 0.12 : 0)
       // Oiled hide in the recessed channels, chased trim on the rolls.
       positions.push(p.x, p.y, p.z)
       colors.push(light * (1 + 1.26 * mix), light * (1 + 0.746 * mix), light * (1 - 0.134 * mix), 1)
-      uvs.push(col / divisions, 0.13 + 3.73 * (h + 0.09))
+      // Two leather repeats around the rim. U in [2,4] distinguishes
+      // the pressed shell and its raised fittings from belts and boots.
+      uvs.push(2 + (2 * col) / divisions, 0.13 + 3.73 * (h + 0.09))
       if (!row || !col) continue
       const lo = k - divisions - 1
       indices.push(lo - 1, k - 1, k, lo - 1, k, lo)
@@ -142,7 +169,7 @@ function shoulderShell(scene: Scene) {
   const top = positions.length / 3
   positions.push(0, 0.094, 0)
   colors.push(0.82, 0.82, 0.8, 1)
-  uvs.push(0.5, 0.81)
+  uvs.push(3, 0.81)
   for (let i = 0; i < divisions; i++) indices.push(top, top - divisions + i, top - divisions - 1 + i)
   VertexData.ComputeNormals(positions, indices, normals)
   // Share normals on the UV seam down the front of each shell.
@@ -315,31 +342,29 @@ export function atelier(scene: Scene, light: Lighting, glow: GlowLayer) {
   const ball = (name: string) => CreateSphere(name, { segments: 6 }, scene)
   const hood = make(hoodShell(scene), 'cloak')
   const neck = make(
-    tailor(
-      scene,
-      'neck wrap',
-      [
-        [-0.068, 0.101, 0.104],
-        [-0.051, 0.154, 0.134],
-        [-0.041, 0.166, 0.156],
-        [-0.036, 0.17, 0.159],
-        [-0.031, 0.171, 0.161],
-        [-0.026, 0.161, 0.156],
-        [-0.021, 0.158, 0.158],
-        [-0.002, 0.179, 0.167],
-        [0.009, 0.18, 0.17],
-        [0.016, 0.177, 0.174],
-        [0.022, 0.169, 0.164],
-        [0.029, 0.161, 0.149],
-        [0.036, 0.169, 0.161],
-        [0.046, 0.166, 0.166],
-        [0.05, 0.156, 0.162],
-        [0.054, 0.137, 0.149],
-        [0.066, 0.126, 0.123],
-      ],
-      0.038,
-    ),
-    'cloth',
+    neckWrap(scene, [
+      [-0.068, 0.101, 0.104, 0.63],
+      [-0.051, 0.154, 0.134, 0.72],
+      [-0.041, 0.166, 0.156, 0.95],
+      [-0.036, 0.17, 0.159, 1.06],
+      [-0.031, 0.171, 0.161, 1.0],
+      [-0.027, 0.164, 0.156, 0.75],
+      [-0.025, 0.16, 0.155, 0.46],
+      [-0.021, 0.163, 0.158, 0.72],
+      [-0.014, 0.174, 0.164, 0.93],
+      [-0.002, 0.179, 0.167, 0.97],
+      [0.009, 0.18, 0.17, 1.0],
+      [0.016, 0.177, 0.174, 1.04],
+      [0.022, 0.169, 0.164, 0.88],
+      [0.028, 0.161, 0.15, 0.54],
+      [0.031, 0.162, 0.153, 0.72],
+      [0.036, 0.169, 0.161, 0.94],
+      [0.046, 0.166, 0.166, 1.07],
+      [0.05, 0.156, 0.162, 1.0],
+      [0.054, 0.137, 0.149, 0.87],
+      [0.066, 0.126, 0.123, 0.5],
+    ]),
+    'wrap',
   )
   const pauldron = make(shoulderShell(scene), 'leather')
 
@@ -350,6 +375,7 @@ export function atelier(scene: Scene, light: Lighting, glow: GlowLayer) {
     hood,
     neck,
     pauldron,
+    hat: make(feltHat(scene), 'cloth'),
     veil: make(faceWrap(scene), 'cloth'),
     gaze: make(eyesInShadow(scene), 'skin'),
     glove: make(ball('glove'), 'leather'),

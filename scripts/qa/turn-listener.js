@@ -62,9 +62,9 @@
     }
     sound.ctx = graph
     sound.prepare(graph)
-    for (let n = 0; n < 60 && (sound.layered.size < 2 || sound.accents.size < 5); n++)
+    for (let n = 0; n < 60 && !sound.foleyReady; n++)
       await new Promise((r) => setTimeout(r, 10))
-    if (sound.layered.size !== 2 || sound.accents.size !== 5) throw Error('Missing local foley')
+    if (!sound.foleyReady) throw Error('Missing local foley')
     sound.start(game)
     const air = sound.room.air.level.gain
     // A single sustained broadband excitation keeps the spectrum comparable
@@ -89,9 +89,7 @@
     const dx = !actor ? 0 : hidden ? side * 4 : kind === 'lane' ? 1.5 : 3
     const shot = { type: 'shot', actor, x: ear.x + dx, z: ear.z + (hidden ? 3 : 0), y: 1.32 }
     const before = sound.voices.size
-    game.arrows.push({ owner: actor, velocity: { x: 0, y: 0, z: FULL_SPEED }, age: 0 })
-    sound.play(shot, ear)
-    game.arrows.length = 0
+    sound.play({ ...shot, shotSpeed: FULL_SPEED }, ear)
     if (sound.voices.size !== before + 1) throw Error('Single source not scheduled')
     for (let tick = 1; tick <= 54; tick++) {
       clock.currentTime = emit + tick * STEP

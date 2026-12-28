@@ -1,20 +1,21 @@
 import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
-import { MAX_CHARGE, RESPAWN, SPEEDS } from '../config/balance'
+import { COOLDOWN, MAX_CHARGE, RESPAWN, SPEEDS } from '../config/balance'
 import { clamp } from '../core/math'
-import type { Actor, Maze } from '../core/types'
+import type { Actor, GameEvent, Maze } from '../core/types'
 import { moveCircle, sweep } from '../core/collision'
 import { rivetSeats, type Parts } from './Atelier'
-import type { Scarf } from './Scarf'
+import { scarves, type Scarf } from './Scarf'
 import { drawBow, feathers } from './Bow'
 import { drawCowl } from './Cowl'
-import { Footwork, hinge, reachable } from './Footwork'
+import { Footwork, STILL_HANDS, hinge, reachable } from './Footwork'
 import type { Limbs } from './Limbs'
 import type { Coattails } from './Coattails'
 import { Spine, patterns } from './Doublet'
 import { perpendicular } from './LimbSkin'
 import { actorSlot } from './Batch'
+import { bladeStroke, guardBlade } from './BladeStroke'
+import { fitHarness, scabbards } from './Scabbards'
 
-const scarves = [0xb21c20, 0xa172e9, 0x19ccd7, 0x45c46c, 0xf19425, 0xe15997, 0xff5024, 0xd6db61]
 const livery = [0xe4e2d8, 0xd297bf, 0x96ccd4, 0x9dcead, 0xf3d299, 0xdea2af, 0xe5ae93, 0xcddf96]
 const leather = 0x6d3925,
   dark = 0x432a23,
@@ -37,35 +38,64 @@ const ease = (x: number) => {
 
 export class StickmanRig {
   hurt = -1
+  private impulseX = 0
+  private impulseZ = -1
+  private force = 1
+  readonly carry = { ...STILL_HANDS }
   shot = -1
   arrowTip?: Vector3
   private slashTime = -10
   private slashSide: -1 | 1 = 1
+  private resistance = 0
   private walk: Footwork
   private vx = 0
   private vz = 0
   private raised = 0
+  private watch = 0
+  private previousWatch = 0
   private scale = 1
   private tuck = 0
   constructor(
     private a: Actor,
     private maze?: Maze,
   ) {
-    this.walk = new Footwork(a)
+    this.walk = new Footwork(a, maze)
   }
 
-  slash(time: number, side: -1 | 1 = 1) {
+  impact(time: number, event: GameEvent, attacker?: Actor) {
+    this.hurt = time
+    // Both arrows and blades record the capsule contact. The centre-to-hit
+    // offset survives a delayed cleave even if the attacker has run past.
+    // Only fall back to the source for a missing or degenerate contact.
+    const hit = event.hit
+    const from = hit && Math.hypot(event.x - hit.x, event.z - hit.z) > 0.001 ? hit : attacker
+    const x = from ? event.x - from.x : -Math.sin(this.a.yaw)
+    const z = from ? event.z - from.z : -Math.cos(this.a.yaw)
+    const distance = Math.max(0.001, Math.hypot(x, z))
+    this.impulseX = x / distance
+    this.impulseZ = z / distance
+    const damage = event.value ?? 1
+    const shielded = (event.armorLost ?? 0) >= damage && !event.armorBroken
+    this.force = shielded ? 0.43 : Math.min(1.2, 0.76 + 0.16 * damage)
+  }
+
+  slash(time: number, side: -1 | 1 = 1, resistance = 0) {
     this.slashTime = time
     this.slashSide = side
+    this.resistance = resistance
   }
 
-  step() {
+  step(alert = false) {
     const a = this.a
     const norm = a.role === 'assassin' ? SPEEDS[0] : a.speed
     this.vx += (a.vx / norm - this.vx) * 0.34
     this.vz += (a.vz / norm - this.vz) * 0.34
     this.raised +=
       ((a.role === 'archer' && (a.charging || a.cooldown > 0.135) ? 1 : 0) - this.raised) * 0.245
+    this.previousWatch = this.watch
+    if (!a.hp || a.role !== 'archer') this.watch = 0
+    else if (alert || a.charging || a.cooldown) this.watch += (1 - this.watch) * 0.218
+    else this.watch *= patterns[a.id].hunter ? 0.962 : 0.934
     if (a.hp) this.scale += 0.15 * (a.scale - this.scale)
     if (a.invulnerable > 2.96) this.scale = a.scale
     this.walk.update(this.scale, this.raised)
@@ -84,6 +114,20 @@ export class StickmanRig {
     closeMix: number,
   ) {
     const death = a.hp ? 0 : RESPAWN - a.respawn
+    const cs = Math.cos(a.yaw),
+      sn = Math.sin(a.yaw)
+    const age = t - this.hurt
+    const wince = this.force * ease(age / 0.046) * (1 - ease((age - 0.046) / 0.197))
+    const lateral = (this.impulseX * cs - this.impulseZ * sn) * wince
+    const depth = (this.impulseX * sn + this.impulseZ * cs) * wince
+    const moving = Math.min(1, Math.hypot(this.vx, this.vz))
+    const stride = this.walk.phaseAt(alpha)
+    if (!a.id) {
+      this.carry.stride = stride
+      this.carry.moving = moving
+      this.carry.lateral = lateral
+      this.carry.depth = depth
+    }
     this.arrowTip = undefined
     if (death > 0.82 || (!a.id && closeMix > 0 && a.hp)) {
       scarf.update(a, { x: a.x, y: 0, z: a.z }, scarves[a.id], dt, false)
@@ -92,47 +136,56 @@ export class StickmanRig {
     const fall = ease(death / 0.53)
     const settle = ease((death - 0.43) / 0.39)
     const assassin = a.role === 'assassin'
-    const slashElapsed = assassin ? t - this.slashTime : -1
-    const slashActive = assassin && slashElapsed >= 0 && slashElapsed < 0.28
-    const slashU = slashActive ? slashElapsed / 0.28 : 0
-    const slashArc = slashActive
-      ? ease(slashU / 0.28) * (1 - ease((slashU - 0.42) / 0.58))
-      : 0
+    const stroke = bladeStroke(assassin ? t - this.slashTime : -1, this.resistance)
     const s = this.scale
     for (const part of Object.values(b)) {
       if (part !== b.shadows && part !== b.glints) part.slot = actorSlot(a.id)
     }
-    const cs = Math.cos(a.yaw),
-      sn = Math.sin(a.yaw)
     const offset = (x: number, y: number, z: number) => new Vector3(x * cs + z * sn, y, z * cs - x * sn)
     const p = (x: number, y: number, z: number) =>
       offset(x, y, z).scaleInPlace(s).addInPlaceFromFloats(a.x, 0, a.z)
     const rot = (yaw = 0, pitch = 0, roll = 0) => Quaternion.RotationYawPitchRoll(a.yaw + yaw, pitch, roll)
     const fwd = this.vx * sn + this.vz * cs,
       side = this.vx * cs - this.vz * sn
-    const moving = Math.min(1, Math.hypot(this.vx, this.vz))
-    const stride = this.walk.phase,
-      swing = Math.sin(stride) * moving
-    const shoulder = assassin ? 0 : this.raised,
-      charge = a.charge / MAX_CHARGE
+    // Rotate the pelvis toward the leading leg. Transfer weight onto the
+    // planted foot and let the centre of mass rise during the flight.
+    const swing = Math.sin(stride) * clamp(-fwd + 0.32 * side, -1, 1)
+    const weight = Math.sin(stride - 0.53) * moving
+    const shoulder = assassin ? 0 : this.raised
+    const charge = a.charge / MAX_CHARGE
+    const fit = patterns[a.id]
+    const watch = this.previousWatch + (this.watch - this.previousWatch) * alpha
+    const breath = Math.sin((a.id ? 2.46 + a.id * 0.073 : 2.68) * t + a.id * 2.39)
+    // Hunters carry high, scavengers cradle the bow while looking for
+    // supplies. Give up every idle offset as the string comes under load.
+    const sight = a.id && a.charging ? Math.max(shoulder, ease(a.charge / 0.1)) : shoulder
+    const ready = assassin ? 0 : (1 - sight) ** 2 * (1 - fall)
+    const rest = ready * (1 - watch)
+    const guard = ready * watch
+    const carriage = fit.hunter ? 1 : fit.scout ? -1 : 0
+    const search = Math.sin(t * 1.27 + a.id * 2.12) * (fit.scout ? 0.225 : 0.103) * rest
+    const follow = !assassin && a.cooldown ? Math.sin((Math.PI * a.cooldown) / COOLDOWN) : 0
     const recoil = assassin ? 0 : clamp(1 - (t - this.shot) * 5, 0, 1)
-    const wince = Math.sin(Math.PI * clamp((t - this.hurt) / 0.235, 0, 1))
-    const lift = 0.041 * swing * swing + 0.007 * Math.sin(t * 2.68 + a.id)
+    const lift = 0.042 * (moving - weight * weight) + 0.007 * breath
     const drawTurn = 0.96 * shoulder
-    const slashTwist = slashActive ? 0.54 * slashArc * this.slashSide : 0
-    const twist = 0.65 * drawTurn - 0.155 * swing + 0.12 * wince + slashTwist
+    // Draw the cutting shoulder back, then drive it across the torso.
+    const slashTwist = (0.13 * stroke.wind - 0.52 * stroke.arc + 0.07 * stroke.recoil) * this.slashSide
+    const carryTurn = 0.21 * guard + 0.082 * carriage * rest + 0.25 * search - 0.063 * follow
+    const twist = 0.65 * drawTurn - 0.155 * swing + 0.165 * lateral + slashTwist + carryTurn
     const hipTurn = 0.18 * swing + 0.115 * shoulder + 0.35 * slashTwist
-    const hips = 0.871 + lift - 0.072 * moving - 0.54 * fall
-    const center = -side * 0.074 + 0.1 * wince
-    const lean =
+    const crouch = 0.062 * stroke.brace + 0.027 * guard + (fit.scout ? 0.04 * rest : 0)
+    const hips = 0.871 + lift - 0.081 * moving - 0.54 * fall - 0.041 * wince - crouch
+    let center = -side * 0.055 + 0.024 * weight + 0.086 * lateral - 0.052 * stroke.arc * this.slashSide
+    const impulse =
       fwd * 0.105 +
       0.04 * shoulder -
-      0.08 * recoil -
-      0.115 * wince +
+      0.08 * recoil +
+      0.095 * depth +
       0.29 * fall +
-      (assassin ? 0.09 * moving + 0.16 * slashArc : 0)
-    const chest = hips + 0.48 - 0.053 * moving - 0.166 * fall
-    const fit = patterns[a.id]
+      (assassin ? 0.09 * moving + 0.12 * stroke.brace - 0.04 * stroke.recoil : 0)
+    let lean = clamp(impulse, -0.3, 0.336)
+    if (assassin && this.maze) ({ center, lean } = fitHarness(a, this.maze, center, lean))
+    const chest = hips + Math.min(0.48 - 0.053 * moving - 0.166 * fall, Math.sqrt(0.25 - lean * lean))
     const bandColor = scarves[a.id],
       dye = livery[a.id]
 
@@ -143,7 +196,7 @@ export class StickmanRig {
       s,
       a.yaw + hipTurn,
       a.yaw + twist,
-      side * 0.07 - 0.041 * swing + 0.053 * shoulder,
+      side * 0.07 - 0.041 * swing + 0.053 * shoulder - 0.127 * lateral,
     )
     const belt = spine.at(0, 0.072, 0.01)
     const arm = (j: number) => spine.at(j * fit.shoulder, 0.48, -j * 0.041 * shoulder)
@@ -164,15 +217,17 @@ export class StickmanRig {
     const knees: Vector3[] = []
     for (const foot of this.walk.boots) {
       const j = foot.side
-      const ankle =
-        fall > 0
-          ? p(0.142 * j, 0.103 + (j < 0 ? 0.09 : 0) * fall, j < 0 ? -0.275 * fall : 0.245 * fall)
-          : foot.position(alpha)
+      let ankle = foot.position(alpha)
+      if (fall > 0) {
+        const rest = p(0.142 * j, j < 0 ? 0.193 : 0.103, j < 0 ? -0.275 : 0.245)
+        ankle = lerp(ankle, againstWall(rest, 0.2), fall)
+      }
       const thigh = spine.at(j * 0.108, j * 0.014 * swing, 0)
       const knee = hinge(thigh, ankle, offset(side * 0.47 + j * 0.2, 0.05, 1), 0.445 * s, 0.429 * s)
       if (fall > 0) knee.y = Math.max(0.119 * s, knee.y)
       knees.push(knee)
-      const toe = Quaternion.RotationYawPitchRoll(foot.yaw, foot.angle + (j < 0 ? 0.7 : 0) * fall, 0)
+      const anklePitch = foot.pitch(alpha) * (1 - fall) + (j < 0 ? 0.7 : 0) * fall
+      const toe = Quaternion.RotationYawPitchRoll(foot.heading(alpha), anklePitch, 0)
       limbs.leg(a, j, thigh, knee, ankle, toe, s)
       const contact = (1 - settle) * (1 - ease((ankle.y / s - 0.1) / 0.172))
       if (contact > 0.01)
@@ -186,7 +241,7 @@ export class StickmanRig {
         )
     }
     coat.drape(a, belt, knees, s, hipTurn, t, dt, this.maze)
-    coat.doublet.skin(a.id, spine, 0.023 * Math.sin(t * 2.68 + a.id), shoulder, wince)
+    coat.doublet.skin(a.id, spine, 0.023 * breath, shoulder, wince)
 
     // As the draw shoulder turns inward the knot rides forward on the collar.
     // This gives the vanes clearance above the quiver without detaching the tails.
@@ -205,7 +260,11 @@ export class StickmanRig {
     b.hide.add(atPouch(0, 0.007, -0.008), 0.142 * s, 0.009 * s, 0.108 * s, dark, flap)
     b.rivet.add(atPouch(0, 0.006, -0.063), 0.019 * s, 0.019 * s, 0.009 * s, bronze, flap)
     const head = p(center, high + 0.206 - 0.049 * fall, lean + 0.013 + 0.164 * fall)
-    const look = rot(-0.07 * shoulder, -a.pitch * 0.68 + 0.092 + 0.64 * fall - 0.18 * wince, 0.057 * side)
+    const look = rot(
+      -0.07 * shoulder + 0.105 * lateral + (a.id ? search : 0),
+      -a.pitch * 0.68 + 0.092 + 0.64 * fall + 0.155 * depth - 0.056 * carriage * rest,
+      0.057 * side - 0.11 * lateral,
+    )
     if (!close) {
       drawCowl(b, a, head, look, s, dye, bandColor)
       // Read a rival's play style at range, before their nameplate is legible.
@@ -234,28 +293,8 @@ export class StickmanRig {
         rot(0.06, 0.16 + 0.55 * fall, -0.087),
       )
       b.cap.add(neckRoot, 0.115 * s, 0.114 * s, 0.085 * s, bandColor, rot(0.35))
-      for (const j of [-1, 1]) {
-        const sidePos = arm(j)
-        const tilt = rot(twist, 0.1, -j * 0.25)
-        const size = s * (scout ? 0.86 : 1)
-        const width = size * (hunter ? 1.11 : 1)
-        const depth = size * (hunter ? 1.045 : 1)
-        const base = hunter ? (a.id === 1 ? 0x62504c : 0x52565d) : scout ? 0x613a22 : 0x523228
-        b.pauldron.add(sidePos, width, size, depth, base, tilt)
-        for (const point of rivetSeats) {
-          const centre = new Vector3(j * point.x * width, point.y * size, point.z * depth)
-            .applyRotationQuaternionInPlace(tilt)
-            .addInPlace(sidePos)
-          const r = (point === rivetSeats[3] ? 0.017 : 0.0115) * size
-          b.rivet.add(centre, r, r, r, bronze)
-        }
-        if (hunter) {
-          const boss = sidePos.add(new Vector3(0, 0.093 * s, 0).applyRotationQuaternionInPlace(tilt))
-          b.rivet.add(boss, 0.032 * s, 0.016 * s, 0.029 * s, bronze, tilt)
-        }
-      }
-
-      if (!assassin) {
+      if (assassin) scabbards(b, spine, againstWall, wince)
+      else {
       // Frame the quiver and its fittings from the same two sockets. The tube
       // spans a twisting torso, so neither hip yaw nor shoulder yaw is enough.
       const base = againstWall(spine.at(0.146, 0.036, -0.212), 0.098)
@@ -287,9 +326,11 @@ export class StickmanRig {
         saddle(0.9),
         spine.at(0.124 * fit.chest, 0.374, -0.199 - 0.031 * shoulder),
         onCap(-0.044, 0.024, hunter ? -0.124 : -0.114),
-        onCap(-0.036, 0.074, -0.067),
-        onCap(-0.034, 0.09, 0.004),
-        onCap(-0.035, 0.068, 0.057),
+        onCap(-0.036, 0.078, -0.067),
+        // The last pair of rivets seats on the crown. Bury the full
+        // width of the cut end inside the shell, including on scouts.
+        onCap(-0.034, 0.094, -0.005),
+        onCap(-0.031, 0.036, 0.044),
       ]
       const towardNeck = offset(-Math.cos(twist), 0, Math.sin(twist))
       const { buckle, tongue, rivets } = limbs.harness(a, path, axis, towardNeck, s)
@@ -326,6 +367,10 @@ export class StickmanRig {
       // Pack the shafts in the local plane of the mouth. The bundle tips
       // together at a wall, retaining the spacing between individual nocks.
       const guide = againstWall(lip.add(axis.scale(0.247 * s)), 0.121)
+      // Let the bundle tilt upright as stone limits its horizontal reach.
+      // Otherwise the shortest vanes can sink into the rim on a hard turn.
+      const rise = (0.247 * s) ** 2 - (guide.x - lip.x) ** 2 - (guide.z - lip.z) ** 2
+      if (rise > 0) guide.y = Math.max(guide.y, lip.y + Math.sqrt(rise))
       const depth = Vector3.Distance(lip, base) * 0.122
       for (const [x, z, exposed, roll, tint] of arrows) {
         const transverse = across.scale(x * s).addInPlace(back.scale(z * s))
@@ -369,34 +414,68 @@ export class StickmanRig {
       }
     }
 
+    // The second, thinner lame rides on the upper arm. The same shoulder
+    // socket sets the position of the compressed fabric below its rim.
+    const lowerGuard = !close && fit.hunter
+    const sleeve = (j: number, upper: Vector3, elbow: Vector3, hand: Vector3, axis: Vector3) => {
+      if (!close) {
+        const { hunter, scout } = fit
+        let tilt = rot(twist, 0.1, -j * 0.25)
+        if (assassin || j < 0) {
+          // Let the loose plate ride up and out with the extended arm.
+          // The opposite plate is held against the archer by the sling.
+          const resting = Vector3.Down().applyRotationQuaternionInPlace(tilt)
+          const along = elbow.subtract(upper).normalize()
+          const lift = ease((0.94 - Vector3.Dot(resting, along)) / 0.59)
+          const opening = lerp(resting, along, lift * (hunter ? 0.42 : 0.73)).normalize()
+          const turn = Quaternion.Identity()
+          Quaternion.FromUnitVectorsToRef(resting, opening, turn)
+          tilt = turn.multiply(tilt)
+        }
+        const size = s * (scout ? 0.86 : 1)
+        const width = size * (hunter ? 1.11 : 1)
+        const depth = size * (hunter ? 1.045 : 1)
+        const base = hunter ? (a.id === 1 ? 0x62504c : 0x52565d) : scout ? 0x613a22 : 0x523228
+        b.pauldron.add(upper, width, size, depth, base, tilt)
+        for (const point of rivetSeats) {
+          const centre = new Vector3(j * point.x * width, point.y * size, point.z * depth)
+            .applyRotationQuaternionInPlace(tilt)
+            .addInPlace(upper)
+          const r = (point === rivetSeats[3] ? 0.017 : 0.0115) * size
+          b.rivet.add(centre, r, r, r, bronze)
+        }
+        if (hunter) {
+          const boss = upper.add(new Vector3(0, 0.093 * s, 0).applyRotationQuaternionInPlace(tilt))
+          b.rivet.add(boss, 0.032 * s, 0.016 * s, 0.029 * s, bronze, tilt)
+        }
+      }
+      if (lowerGuard) {
+        const y = upper.subtract(elbow).normalize()
+        const x = perpendicular(y, offset(Math.cos(twist), 0, -Math.sin(twist)))
+        const q = Quaternion.RotationQuaternionFromAxis(x, y, Vector3.Cross(x, y))
+        b.pauldron.add(lerp(upper, elbow, 0.294), 0.864 * s, 0.582 * s, 0.931 * s, 0x473934, q)
+      }
+      limbs.arm(a, j, upper, elbow, hand, axis, s, lowerGuard)
+    }
     if (assassin) {
       // Dual daggers stance with alternating left/right slash arcs and torso follow-through.
-      const slashSide = this.slashSide
-      const bowUp = offset(0, 1, 0)
+      const { wind, arc, lift, brace, recoil } = stroke
       for (const j of [-1, 1]) {
         const upper = arm(j)
-        const swinging = slashActive && j === slashSide
-        const offSwing = slashActive && j !== slashSide
-        let hx = center + j * 0.36
-        let hy = chest - 0.12 + 0.03 * Math.sin(stride + (j === 1 ? 0 : Math.PI)) * moving
-        let hz = lean + 0.34 - j * 0.035 * swing
-        let dirX = -j * 0.26
-        let dirY = 0.42
-        let dirZ = 0.88
-        if (swinging) {
-          // Sweep from raised outer shoulder diagonally across chest front.
-          const wind = slashU < 0.22 ? ease(slashU / 0.22) : 0
-          const cut = slashU >= 0.18 && slashU < 0.6 ? ease((slashU - 0.18) / 0.34) : slashU >= 0.6 ? 1 : 0
-          const recover = slashU >= 0.56 ? ease((slashU - 0.56) / 0.44) : 0
-          const sweepAmt = cut * (1 - recover)
-          hx += j * (0.14 * wind * (1 - cut) - 0.68 * sweepAmt)
-          hy += 0.24 * wind * (1 - cut) + 0.05 * Math.sin(cut * Math.PI) * (1 - recover) - 0.12 * sweepAmt
-          hz += -0.1 * wind * (1 - cut) + 0.28 * sweepAmt
-          dirX += -j * 0.62 * sweepAmt + j * 0.25 * wind * (1 - cut)
-          dirY += 0.18 * wind * (1 - cut) - 0.42 * sweepAmt
-          dirZ += 0.1 * sweepAmt
-        } else if (offSwing) {
-          const brace = Math.sin(Math.PI * slashU)
+        let hx = center + j * 0.405
+        let hy = chest - 0.135 + 0.051 * j * weight
+        let hz = lean + 0.31 + j * 0.082 * swing
+        let dirX = j * 0.36
+        let dirY = 0.61
+        let dirZ = 0.72
+        if (j === this.slashSide) {
+          hx += j * (0.128 * wind - 0.74 * arc + 0.037 * recoil)
+          hy += 0.143 * wind + 0.058 * lift - 0.13 * arc + 0.034 * recoil
+          hz += -0.07 * wind + 0.21 * arc + 0.126 * lift - 0.078 * recoil
+          dirX += j * (0.18 * wind - 1.29 * arc + 0.14 * recoil)
+          dirY += 0.16 * wind - 0.61 * arc + 0.18 * recoil
+          dirZ += 0.2 * arc
+        } else {
           hx += j * 0.06 * brace
           hy -= 0.05 * brace
           hz -= 0.09 * brace
@@ -412,17 +491,12 @@ export class StickmanRig {
         const pole = offset(j * 0.55, -0.85, -0.55)
         const elbow = hinge(upper, hand, pole, 0.328 * s, 0.342 * s)
         if (fall > 0) elbow.y = Math.max(elbow.y, 0.133 * s)
-        if (!close && fit.hunter) {
-          const y = upper.subtract(elbow).normalize()
-          const x = perpendicular(y, offset(Math.cos(twist), 0, -Math.sin(twist)))
-          const q = Quaternion.RotationQuaternionFromAxis(x, y, Vector3.Cross(x, y))
-          b.pauldron.add(lerp(upper, elbow, 0.286), 0.91 * s, 0.69 * s, 0.984 * s, 0x473934, q)
-        }
-        limbs.arm(a, j, upper, elbow, hand, bowUp, s)
+        const direction = offset(dirX, dirY, dirZ).normalize()
+        const bladeDir = this.maze ? guardBlade(this.maze, hand, direction, 0.45 * s) : direction
+        sleeve(j, upper, elbow, hand, bladeDir)
         if (!close && a.hp) {
-          const bladeDir = offset(dirX, dirY, dirZ).normalize()
-          const bladeSide = perpendicular(bladeDir, offset(j * 0.2, 1, 0))
-          const bladeUp = Vector3.Cross(bladeDir, bladeSide).normalize()
+          const bladeSide = perpendicular(bladeDir, offset(j * 0.2, 1, -0.45))
+          const bladeUp = Vector3.Cross(bladeSide, bladeDir).normalize()
           const q = Quaternion.RotationQuaternionFromAxis(bladeSide, bladeDir, bladeUp)
           const hiltBase = hand.subtract(bladeDir.scale(0.11 * s))
           const guardPos = hand.add(bladeDir.scale(0.055 * s))
@@ -452,13 +526,14 @@ export class StickmanRig {
       const proximity = hit ? 1 - ease(Math.hypot(hit.point.x - a.x, hit.point.z - a.z) / s - 0.2) : 0
       this.tuck = Math.max(proximity, this.tuck * Math.exp(-dt * 10))
     }
-    const slope = (a.pitch * shoulder - 0.29 * (1 - shoulder)) * (1 - this.tuck)
-    const dir = offset(0.225, Math.sin(slope), Math.cos(slope)).normalize()
+    const liftBow = 0.205 * guard + rest * (0.134 * carriage + 0.022 * breath)
+    const slope = (a.pitch * sight - 0.29 * (1 - sight) + liftBow - 0.05 * follow) * (1 - this.tuck)
+    const dir = offset(0.225 * (a.id ? rest : 1), Math.sin(slope), Math.cos(slope)).normalize()
     const intendedGrip = p(
       center + 0.38 - 0.028 * shoulder - this.tuck * 0.16,
-      chest - 0.233 + 0.32 * shoulder + Math.sin(slope) * 0.47 - this.tuck * 0.18,
+      chest - 0.233 + 0.32 * shoulder + Math.sin(slope) * 0.47 - this.tuck * 0.18 + 0.111 * guard,
       lean +
-        0.356 +
+        0.356 + 0.1 * guard +
         shoulder * (0.355 - 0.29 * (1 - Math.cos(slope))) -
         this.tuck * (0.119 + 0.25 * shoulder),
     )
@@ -471,9 +546,11 @@ export class StickmanRig {
     const nock = grip
       .subtract(dir.scale((0.236 + 0.464 * charge) * s))
       .addInPlace(offset(0.009, 0.067, 0).scale(s))
-    const releaseHand = reachable(arm(1), nock.subtract(dir.scale(0.495 * recoil * s)), 0.665 * s)
+    const drawTarget = nock.subtract(dir.scale(0.495 * recoil * s))
+    if (follow) drawTarget.addInPlace(offset(0.052, -0.043, 0).scale(follow * s))
+    const releaseHand = reachable(arm(1), drawTarget, 0.665 * s)
     const bowUp = offset(
-      (0.41 - 0.11 * shoulder) * (1 - this.tuck),
+      (0.41 - 0.11 * shoulder - 0.19 * carriage * rest - 0.132 * guard + 0.071 * follow) * (1 - this.tuck),
       Math.cos(slope),
       -Math.sin(slope),
     ).normalize()
@@ -484,15 +561,7 @@ export class StickmanRig {
       const pole = j === -1 ? offset(-0.38, -1, 0.32) : offset(0.7, -0.95 + 0.48 * shoulder, -1.1)
       const elbow = hinge(upper, hand, pole, 0.328 * s, 0.342 * s)
       if (fall > 0) elbow.y = Math.max(elbow.y, 0.133 * s)
-      if (!close && fit.hunter) {
-        // The second lame rides on the upper arm while the main guard
-        // stays under the sling. At full draw the sleeve exits its cuff.
-        const y = upper.subtract(elbow).normalize()
-        const x = perpendicular(y, offset(Math.cos(twist), 0, -Math.sin(twist)))
-        const q = Quaternion.RotationQuaternionFromAxis(x, y, Vector3.Cross(x, y))
-        b.pauldron.add(lerp(upper, elbow, 0.286), 0.91 * s, 0.69 * s, 0.984 * s, 0x473934, q)
-      }
-      limbs.arm(a, j, upper, elbow, hand, bowUp, s)
+      sleeve(j, upper, elbow, hand, bowUp)
     }
     if (close || !a.hp) return
     this.arrowTip = drawBow(b, grip, nock, dir, bowUp, a, s)

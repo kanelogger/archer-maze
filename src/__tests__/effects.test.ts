@@ -5,9 +5,11 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { Scene } from '@babylonjs/core/scene'
-import { GRAVITY, MAX_CHARGE, RESPAWN, SIZE, STEP } from '../config/balance'
+import { ASSASSIN_RANGE, GRAVITY, MAX_CHARGE, RADIUS, RESPAWN, SIZE, STEP } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
+import { center } from '../core/maze'
 import type { Arrow } from '../core/types'
+import { bladeStroke, contactDelay, contactLight, strokeContacts } from '../scene/BladeStroke'
 import { Effects, arrowScale, contactNormal, displayArrow, trailPoint } from '../scene/Effects'
 
 it('hands the arrow off at the animated tip without moving the collision body or crossing stone', () => {
@@ -257,6 +259,9 @@ it('tracks living attacker horizontal sprint on slash arcs, stops following afte
     const game = new GameSimulation(1, false, 'assassin')
     const effects = new Effects(scene, game, new GlowLayer('test', scene))
     const p = game.actors[0]
+    // The longer reach now clips the wall at this seed's spawn point.
+    // A plaza isolates translation of the wrist from wall clipping below.
+    Object.assign(p, center(game.maze.plazas[0]))
     const originX = p.x
     const originZ = p.z
     const iceMesh = scene.getMeshByName('fx-ice') as Mesh
@@ -282,12 +287,15 @@ it('tracks living attacker horizontal sprint on slash arcs, stops following afte
       return { count, avgX: sumX / count, spanY: maxY - minY, maxWidth }
     }
 
-    // 3rd-person slash at spawn origin.
+    // 3rd-person slash in the plaza.
     effects.event({ type: 'slash', actor: 0, x: originX, z: originZ, y: 1.24, yaw: 0, side: 1 })
     game.tick += 4
     effects.render(STEP, undefined, 1, 0)
     const base = sampleArc()
     expect(base.count).toBeGreaterThan(10)
+    const leadingEdge = Math.max(...Array.from({ length: base.count }, (_, i) =>
+      Math.hypot(data[16 * i + 12] - originX, data[16 * i + 14] - originZ)))
+    expect(leadingEdge).toBeCloseTo(ASSASSIN_RANGE - RADIUS, 1)
 
     // Sprint 1.0 m along +X while alive: arc follows ~90% horizontally.
     p.x = originX + 1.0
@@ -309,6 +317,143 @@ it('tracks living attacker horizontal sprint on slash arcs, stops following afte
     expect(afterDeath.avgX).toBeCloseTo(base.avgX, 2)
   } finally {
     scene.dispose()
+    engine.dispose()
+  }
+})
+
+it('sweeps the blade trail on the interpolated wrist clock and clips every band before a wall', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const game = new GameSimulation(1, false, 'assassin')
+    const effects = new Effects(scene, game, new GlowLayer('test', scene))
+    const p = game.actors[0]
+    const wall = 18
+    game.maze.walls.fill(0)
+    for (let x = 0; x < SIZE; x++) game.maze.walls[4 * SIZE + x] = 1
+    Object.assign(p, { x: 13.5, z: wall - p.radius })
+    effects.event({ type: 'slash', actor: p.id, x: p.x, z: p.z, yaw: 0, side: 1 })
+    game.tick += 2
+    effects.render(STEP, undefined, 0)
+    expect(scene.getMeshByName('fx-ice')!.isEnabled()).toBe(false)
+    game.tick += 5
+    effects.render(STEP)
+    for (const name of ['fx-ice', 'fx-gold']) {
+      const mesh = scene.getMeshByName(name) as Mesh
+      expect(mesh.isEnabled()).toBe(true)
+      const data = mesh.getVertexBuffer('world0')!.getData() as Float32Array
+      for (let i = 0; i < mesh.thinInstanceCount * 16; i += 16) {
+        const depth = (Math.abs(data[i + 2]) + Math.abs(data[i + 6]) + Math.abs(data[i + 10])) * 0.5
+        expect(data[i + 14] + depth).toBeLessThan(wall)
+      }
+    }
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})
+
+it('sends collected crystal glints from their last position to a moving player, then retires them', () => {
+  const engine = new NullEngine()
+  try {
+    const scene = new Scene(engine)
+    const game = new GameSimulation(19, false, 'assassin')
+    const effects = new Effects(scene, game, new GlowLayer('test', scene))
+    const p = game.actors[0]
+    Object.assign(p, center(game.maze.plazas[0]))
+    game.orbs.length = game.crystals.length = 0
+    const crystal = { x: p.x - .64, z: p.z, value: 25, age: 2, natural: false, id: 444 }
+    game.crystals.push(crystal)
+    game.step()
+    const gain = game.events.find(e => !e.actor && e.type === 'xp')!
+    expect(gain.crystal).toEqual(crystal)
+    effects.event(gain)
+    const mesh = scene.getMeshByName('fx-gold') as Mesh
+    let data: Float32Array
+    const sample = () => {
+      effects.render(STEP)
+      expect(mesh.isEnabled()).toBe(true)
+      data ??= mesh.getVertexBuffer('world0')!.getData() as Float32Array
+      return data[12]
+    }
+    game.tick += 2
+    expect(Math.abs(sample() - crystal.x)).toBeLessThan(.4)
+    p.x += 1.1
+    game.tick += 8
+    expect(sample()).toBeGreaterThan(p.x - .75)
+    game.tick += 4
+    effects.render(STEP)
+    expect(mesh.isEnabled()).toBe(false)
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('times sparks to the passing edge across both blades, even through a yaw wrap', () => {
+  for (const yaw of [-3.1, 1.2, 3.06]) {
+    for (const side of [1, -1]) {
+      const origin = { x: 12, z: 18 }
+      for (let j = 0; j <= 20; j++) {
+        const t = j / 20
+        const angle = yaw + side * (.5 - t) * Math.PI / 2
+        const p = { x: 12 + Math.sin(angle) * 3.6, z: 18 + Math.cos(angle) * 3.6 }
+        const delay = contactDelay(origin, yaw, side, p)
+        expect(bladeStroke(delay).cut).toBeCloseTo(t, 8)
+      }
+    }
+  }
+})
+
+it('concentrates a cleave on the impacted sector without shortening the swing on a miss', () => {
+  const slash = { actor: 0, type: 'slash', x: 0, z: 0, side: 1 } as const
+  const miss = strokeContacts(slash, 0, [])
+  expect(miss).toEqual({ first: 0, last: 1, radius: ASSASSIN_RANGE - RADIUS })
+  const hurt = { type: 'hurt', actor: 1, source: 0, x: 0, z: 2, hit: { x: 0, y: 1, z: 1.58 } } as const
+  const hit = strokeContacts(slash, 0, [hurt, { ...hurt, source: 2, x: 2 }])
+  expect(hit.radius).toBeCloseTo(1.62)
+  expect(contactLight(.5, hit.first, hit.last)).toBe(1)
+  expect(contactLight(.15, hit.first, hit.last)).toBe(0)
+  const pair = strokeContacts(slash, 0, [hurt, { ...hurt, actor: 2, x: -2 }])
+  expect(contactLight(.98, pair.first, pair.last)).toBe(1)
+  expect(contactLight(.15, pair.first, pair.last)).toBe(0)
+})
+
+it('shows one finishing flash if an arrow kills a target before the delayed blade breaks its armor', () => {
+  const engine = new NullEngine()
+  try {
+    const game = new GameSimulation(1, false, 'assassin')
+    game.actors.length = 3
+    const [player, target, archer] = game.actors
+    Object.assign(player, center(game.maze.plazas[0]), { yaw: 0 })
+    Object.assign(target, { x: player.x, z: player.z + 2, hp: 1, armor: 2, armorTime: 7 })
+    Object.assign(archer, { x: player.x, z: player.z + 5 })
+    game.orbs.length = game.crystals.length = 0
+    game.step({ move: { x: 0, z: 0 }, yaw: 0, pitch: 0, pressed: true, draw: false, release: false })
+    const blade = game.events.find((e) => e.type === 'hurt')!
+    expect(blade).toMatchObject({ actor: target.id, source: player.id, armorBroken: true })
+    expect(target.hp).toBe(1)
+    game.arrows.push({
+      id: 901, owner: archer.id, age: 0.1, damage: 1, x: target.x, y: 1.3, z: target.z + 1,
+      velocity: { x: 0, y: 0, z: -48 },
+    })
+    game.step()
+    const arrow = game.events.find((e) => e.type === 'hurt')!
+    expect(target.hp).toBe(0)
+    const scene = new Scene(engine)
+    const effects = new Effects(scene, game, new GlowLayer('test', scene))
+    const gold = scene.getMeshByName('fx-gold') as Mesh
+    // Isolate the two contact flashes from the kill's separate death pulse.
+    effects.event(arrow)
+    effects.render(STEP)
+    expect(gold.thinInstanceCount).toBe(4)
+    game.tick += 4
+    effects.event(blade)
+    effects.render(STEP)
+    expect(gold.thinInstanceCount).toBe(4)
+    expect(scene.getMeshByName('fx-ice')!.isEnabled()).toBe(true)
+    expect(arrow).toMatchObject({ lethal: true })
+    expect(blade).toMatchObject({ lethal: false })
+  } finally {
     engine.dispose()
   }
 })

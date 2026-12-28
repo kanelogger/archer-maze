@@ -3,7 +3,7 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { createActor } from '../core/combat'
 import { statsFor } from '../core/progression'
 import { Footwork, MAX_STRIDE_SCALE, hinge, reachable, strideSpeed } from '../scene/Footwork'
-import { ASSASSIN_SPEEDS, BOOST, LEVELS, SPEEDS, STEP } from '../config/balance'
+import { ASSASSIN_SPEEDS, BOOST, CELL, LEVELS, SIZE, SPEEDS, STEP } from '../config/balance'
 
 it.each([10, 110])('plants the foot at a world position on forward, reverse and side steps (%s XP)', (xp) => {
   for (const [dx, dz] of [
@@ -97,5 +97,45 @@ it('keeps the upper arm and forearm lengths across the draw range', () => {
     const elbow = hinge(shoulder, wrist, Vector3.Right(), 0.328, 0.342)
     expect(Vector3.Distance(shoulder, elbow)).toBeCloseTo(0.328, 5)
     expect(Vector3.Distance(elbow, wrist)).toBeCloseTo(0.342, 5)
+  }
+})
+
+it('bounds sprint cadence, boot lift and turn displacement through reversals and abrupt stops', () => {
+  const a = createActor(0, 'runner', { x: 17, z: 17 }, 0, 'assassin')
+  const walk = new Footwork(a)
+  const sprint = ASSASSIN_SPEEDS[5] * BOOST
+  for (let tick = 0; tick < 240; tick++) {
+    const phase = walk.phase
+    const last = walk.boots.map((boot) => boot.ankle.clone())
+    if (tick >= 60) a.yaw = tick % 28 < 14 ? 0 : Math.PI
+    a.vz = tick > 120 && tick % 28 >= 14 ? 0 : sprint * Math.cos(a.yaw)
+    a.z += a.vz * STEP
+    walk.update(1, 0)
+    expect(walk.phaseAt(0.5)).toBeCloseTo((phase + walk.phase) / 2)
+    if (tick === 59) {
+      expect(walk.phase / Math.PI).toBeGreaterThan(5)
+      expect(walk.phase / Math.PI).toBeLessThan(6)
+    }
+    walk.boots.forEach((boot, i) => {
+      expect(Vector3.Distance(last[i], boot.ankle)).toBeLessThan(0.41)
+      expect(Math.abs(boot.ankle.y - last[i].y)).toBeLessThan(0.08)
+      expect(Math.abs(boot.heading(1) - boot.heading(0))).toBeLessThan(0.61)
+      if (boot.grounded) expect(boot.ankle.y).toBeCloseTo(0.103, 2)
+    })
+  }
+})
+
+it('lets a sprinting actor slide beside stone without putting a boot toe through the wall', () => {
+  const a = createActor(0, 'runner', { x: 17, z: 17 }, 0, 'assassin')
+  const walls = new Uint8Array(SIZE * SIZE)
+  for (let z = 0; z < SIZE; z++) walls[z * SIZE + 4] = 1
+  a.x = CELL * 4 - a.radius
+  const walk = new Footwork(a, { walls, open: [], plazas: [] })
+  a.vz = a.speed
+  for (let frame = 0; frame < 120; frame++) {
+    a.yaw += 0.11
+    a.z += a.vz * STEP
+    walk.update(1, 0)
+    for (const foot of walk.boots) expect(foot.ankle.x + 0.19).toBeLessThan(CELL * 4)
   }
 })

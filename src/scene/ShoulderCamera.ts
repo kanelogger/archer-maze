@@ -14,6 +14,8 @@ const BODY_ANCHOR = 0.65
 const framingAngle = Math.atan((2 * BODY_ANCHOR - 1) * Math.tan(FOV / 2))
 const CAMERA_RADIUS = 0.36 // wall fittings project up to 0.23 m, plus the near plane
 const FIRST_PERSON = 0.87 // no world body inside this scaled arm length
+const HANDOFF = 0.58
+const STOW_TIME = 0.06
 
 function smooth(value: number) {
   const t = clamp(value, 0, 1)
@@ -148,11 +150,18 @@ export class ShoulderCamera {
   private near = false
   private previousYaw?: number
   private tuck = 0
+  private stowing = false
   closeMix = 0
   get weaponMix() {
     // One gate drives the whole body, the hand model and the HUD silhouette.
     // No frame may contain both sets of hands, even after a 180 degree turn.
-    if (this.closeMix <= 0.58) return 0
+    if (this.closeMix <= HANDOFF) return 0
+    if (this.stowing) {
+      // The view model squares its lowering weight. Ease the actual wrist
+      // travel so a raised limb does not vanish at the top of the screen.
+      const progress = (1 - this.closeMix) / (1 - HANDOFF)
+      return 1 - 0.6 * Math.sqrt(smooth(progress))
+    }
     // Even fully tucked, keep the bow tip in frame and the world rig out.
     return Math.min(this.closeMix, 1 - 0.74 * smooth(this.tuck))
   }
@@ -176,7 +185,14 @@ export class ShoulderCamera {
     const d = pose.distance / actor.scale
     if (d < 1.15) this.near = true
     if (d > 1.53 || !actor.hp) this.near = false
-    this.closeMix += ((this.near ? 1 : 0) - this.closeMix) * (1 - Math.exp(-dt * 24))
+    // After a settled close view, let the empty bow follow the hand down
+    // for three steps. The lens and release ray still use the live boom.
+    // A flick already carries low. Never add time to a draw or a flick.
+    this.stowing =
+      actor.role === 'archer' && !!actor.hp && !actor.charging && !this.near &&
+      wasClose && this.tuck < 0.1 && (this.stowing || this.closeMix > 0.98)
+    if (this.stowing) this.closeMix -= ((1 - HANDOFF) * dt) / STOW_TIME
+    else this.closeMix += ((this.near ? 1 : 0) - this.closeMix) * (1 - Math.exp(-dt * 24))
     if (d < FIRST_PERSON && actor.hp) this.closeMix = 1
     if (this.closeMix < 0.007 || !actor.hp) this.closeMix = 0
     // A fast pan along a wall can put the lens at the pivot for only a few

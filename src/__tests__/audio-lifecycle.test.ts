@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { SoundEngine } from '../audio/SoundEngine'
 import { GameSimulation } from '../core/GameSimulation'
 import { cell, center } from '../core/maze'
-import { SIZE } from '../config/balance'
+import { ASSASSIN_SPEEDS, BOOST, SIZE, STEP } from '../config/balance'
 
 // Count explicit edges in the game graph, independently of a browser's
 // optimisation or garbage collection of silent native nodes.
@@ -38,6 +38,7 @@ class Link extends EventTarget {
   readonly ratio = param()
   readonly delayTime = param()
   readonly pan = param()
+  buffer?: unknown
   onended?: () => void
   stops?: number
   loop = false
@@ -131,6 +132,119 @@ function setup() {
 }
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('smooths sheltered wind independently of the dry path without rebuilding the room', () => {
+  const { clock, sound, game, connected, count } = setup()
+  const wind = connected().find((node) => node.loop)!
+  const level = [...wind.outputs][0]
+  const shelter = [...level.outputs][0]
+  expect(shelter.kind).toBe('filter')
+  const room = connected().find((node) => node.kind === 'echoes')!
+  const send = [...room.outputs][0]
+  const covered = shelter.frequency.value, wet = send.gain.value
+  const idle = connected().length
+  game.maze.walls.fill(0)
+  game.tick = 12
+  clock.currentTime = 0.2
+  sound.update(game)
+  const [cutoff, at, fade] = shelter.frequency.targets[0]
+  expect(cutoff).toBeGreaterThan(4 * covered)
+  expect(at).toBe(clock.currentTime)
+  expect(fade).toBeGreaterThan(0.1)
+  expect(send.gain.targets[0][0]).toBeLessThan(wet / 2)
+  expect(connected().length).toBe(idle)
+  expect(count('source')).toBe(1)
+  expect(count('echoes')).toBe(1)
+  sound.dispose()
+  expect(shelter.outputs.size).toBe(0)
+})
+
+it('alternates two reusable dry boot routes at sprint speed without repeating a contact', () => {
+  const { clock, sound, game, ear, sources, connected, sweep } = setup()
+  game.setPlayerRole('assassin')
+  ear.vz = ASSASSIN_SPEEDS[5] * BOOST
+  const boots = new Set<Link>()
+  const textures = new Set<unknown>()
+  let previous: unknown
+  let contacts = 0
+  // Stop before the first ambient leaves arrive at 1.8 seconds.
+  for (let i = 0; i < 100; i++) {
+    const before = sources.length
+    game.tick++
+    clock.currentTime += STEP
+    sound.update(game)
+    if (sources.length === before) continue
+    const sole = sources[before]
+    const level = [...sole.outputs][0]
+    const pan = [...level.outputs].find((edge) => edge.kind === 'pan')!
+    expect(Math.sign(pan.pan.value)).toBe(contacts % 2 === 0 ? 1 : -1)
+    expect(Math.abs(pan.pan.value)).toBeLessThan(0.2)
+    expect(sole.buffer).not.toBe(previous)
+    previous = sole.buffer
+    textures.add(sole.buffer)
+    boots.add(pan)
+    contacts++
+    sole.end()
+  }
+  expect(contacts).toBe(10)
+  expect(boots.size).toBe(2)
+  expect(textures.size).toBe(4)
+  clock.currentTime += 1
+  sweep()
+  expect(connected().filter((n) => n.kind === 'pan')).toHaveLength(2)
+  sound.dispose()
+  expect([...boots].every((pan) => pan.outputs.size === 0)).toBe(true)
+})
+
+it('mirrors the local blades across the cut, leaves space for contact and retires the stereo path', () => {
+  const { clock, sound, game, ear, sources, connected, sweep, timers } = setup()
+  game.setPlayerRole('assassin')
+  const baseline = connected().length
+  let missPower = 0
+  for (const hand of [-1, 1] as const) {
+    const onset = clock.currentTime
+    if (hand === 1) game.events.push({ type: 'hurt', actor: 1, source: 0, x: ear.x, z: ear.z + 2 })
+    const before = sources.length
+    sound.play({ type: 'slash', actor: 0, x: ear.x, z: ear.z, side: hand }, ear)
+    expect(sources.length).toBe(before + 1)
+    const blade = sources[before]
+    const level = [...blade.outputs][0]
+    const path = [...level.outputs][0]
+    expect(path.kind).toBe('pan')
+    expect(path.pan.sets[0][0] * hand).toBeGreaterThan(0)
+    const [startPan, start] = path.pan.sets.at(-1)!
+    const [endPan, end] = path.pan.ramps[0]
+    expect(startPan).toBeCloseTo(-endPan)
+    expect((start + end) / 2 - onset).toBeCloseTo(0.069, 3)
+    expect(path.pan.ramps.at(-1)![0]).toBe(0)
+    const power = level.gain.value ** 2
+    if (hand === -1) missPower = power
+    else expect(power).toBeLessThan(0.5 * missPower)
+    blade.end()
+    clock.currentTime += 1
+    sweep()
+    expect(connected().length).toBe(baseline)
+    expect(timers.size).toBe(0)
+  }
+  sound.dispose()
+})
+
+it('pans incoming damage from the actual contact even when the shooter moves to the opposite side', () => {
+  const { clock, sound, game, ear, sources } = setup()
+  game.actors[1].x = ear.x - 1.5
+  const hit = { x: ear.x + ear.radius, y: 1, z: ear.z }
+  for (const yaw of [0, Math.PI]) {
+    ear.yaw = yaw
+    clock.currentTime += 1
+    sound.play({ type: 'hurt', actor: 0, x: ear.x, z: ear.z, hit, source: 1 }, ear)
+    const level = [...sources.at(-1)!.outputs][0]
+    const path = [...level.outputs][0]
+    expect(path.kind).toBe('pan')
+    expect(Math.sign(path.pan.sets[0][0])).toBe(yaw ? -1 : 1)
+    expect(path.pan.ramps.at(-1)![0]).toBe(0)
+  }
+  sound.dispose()
+})
 
 it('keeps one direct path and one convolution per bounce, without feedback or duplicate dry sends', () => {
   const { sound, fire, clock } = setup()

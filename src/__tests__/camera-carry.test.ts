@@ -3,7 +3,7 @@ import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { Scene } from '@babylonjs/core/scene'
-import { LEVELS, STEP } from '../config/balance'
+import { CELL, LEVELS, MAX_CHARGE, SIZE, STEP } from '../config/balance'
 import { sweep } from '../core/collision'
 import { GameSimulation } from '../core/GameSimulation'
 import { forward } from '../core/math'
@@ -14,11 +14,13 @@ import { ViewBow } from '../scene/ViewBow'
 
 // The null engine does not run GLSL. Project the actual rest/draw vertices
 // with the view-model shader's 16:9 lens. Measure from the top of the screen.
-function extent(mesh: Mesh) {
+function extent(mesh: Mesh, limbOnly = false) {
   const { matrices, vectors3, floats } = mesh.material!.serialize()
-  expect(floats.loaded).toBe(1)
-  expect(floats.recoil).toBe(0)
-  expect(floats.handPull).toBe(floats.pull)
+  if (!limbOnly) {
+    expect(floats.loaded).toBe(1)
+    expect(floats.recoil).toBe(0)
+    expect(floats.handPull).toBe(floats.pull)
+  }
   const pose = Matrix.FromArray(matrices.pose)
   pose.setTranslation(Vector3.FromArray(vectors3.grip))
   const zoom = 1.34 + 0.09 * floats.raised
@@ -30,6 +32,7 @@ function extent(mesh: Mesh) {
     glove = 1,
     arrow = 1
   for (let i = 0, j = 0; i < rest.length; i += 3, j += 4) {
+    if (limbOnly && (flex[j + 3] >= 10 || fabric[i + 1])) continue
     point.set(
       rest[i] + floats.pull * flex[j],
       rest[i + 1] + floats.pull * flex[j + 1],
@@ -94,6 +97,57 @@ function turn(xp: number, ticks: number, draw = false, stopAtWall = false) {
 }
 
 for (const xp of [LEVELS[0], LEVELS[5]]) {
+  it(`withdraws the bow after firing during a turn back to shoulder view at ${xp} XP`, () => {
+    const engine = new NullEngine()
+    try {
+      const game = new GameSimulation(1)
+      const p = game.actors[0]
+      game.actors.length = 1
+      game.crystals.length = game.orbs.length = 0
+      game.maze.walls.fill(1)
+      for (let z = 2; z < 15; z++) game.maze.walls[z * SIZE + 9] = 0
+      Object.assign(p, statsFor(xp), { yaw: 0, pitch: -0.1, x: 9.5 * CELL })
+      p.z = 2 * CELL + p.radius
+      const scene = new Scene(engine)
+      const view = new ShoulderCamera(scene, game.maze)
+      const bow = new ViewBow(scene, { moon: Vector3.Up(), lamps: [] } as unknown as Lighting)
+      const mesh = scene.getMeshByName('first person recurve') as Mesh
+      view.update(p, 0)
+      const top: number[] = []
+      let shots = 0
+      for (let i = -46; i < 24; i++) {
+        game.step({
+          yaw: Math.max(0, i) * 0.14,
+          pitch: -0.1,
+          move: { x: 0, z: i < 0 ? 0 : 1 },
+          draw: i < 0,
+          release: i === 0,
+          camera: view.shotOrigin,
+        })
+        shots += game.events.filter(e => !e.actor && e.type === 'shot').length
+        const ray = view.shotOrigin(p)
+        view.update(p, STEP)
+        view.present(p)
+        bow.render(p, game.time, view.weaponMix)
+        for (const key of ['x', 'y', 'z'] as const) expect(view.camera.position[key]).toBeCloseTo(ray[key], 6)
+        expect(mesh.isEnabled()).toBe(view.closeMix > 0.58)
+        if (!mesh.isEnabled()) break
+        if (i < 0) expect(mesh.material!.serialize().floats.pull).toBeCloseTo(p.charge / MAX_CHARGE)
+        if (i === 0) expect(mesh.material!.serialize().floats.loaded).toBe(0)
+        if (i > 0) top.push(extent(mesh, true).top)
+      }
+      expect(shots).toBe(1)
+      expect(mesh.isEnabled()).toBe(false)
+      expect(top.at(-1)).toBeGreaterThan(0.36)
+      for (let i = top.length - 3; i < top.length; i++) {
+        expect(top[i]).toBeGreaterThan(top[i - 1])
+        expect(top[i] - top[i - 1]).toBeLessThan(0.2)
+      }
+    } finally {
+      engine.dispose()
+    }
+  })
+
   it.each([7, 15])(`carries the resting bow low through a %i-tick flick at ${xp} XP`, (ticks) => {
     const idle = turn(xp, ticks)
     if (ticks === 7) expect(idle).toHaveLength(6)

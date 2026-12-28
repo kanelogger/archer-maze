@@ -52,6 +52,36 @@ it.each([false, true])(
   },
 )
 
+it('keeps the thumb pad distinct from the index knuckle and shades both sides of the web', () => {
+  const origin = new V(0.031, 0.074, -0.234)
+  const hand = gloveSurface(gloveInput(new HandPattern(true, origin, V.Zero()), origin))
+  const { positions, pressure, indices, traits } = hand
+  // This line passes through the relaxed thumb, open air and the proximal
+  // finger. Reconstruct the loaded mesh so a bridge cannot hide at full draw.
+  const ray = new Ray(new V(0.046, 0.014, 0.03), new V(0, 0, -1))
+  for (const pull of [0, 0.5, 1]) {
+    const points = Array.from({ length: positions.length / 3 }, (_, i) =>
+      V.FromArray(positions, 3 * i).addInPlace(V.FromArray(pressure, 3 * i).scale(pull)),
+    )
+    const hits: { depth: number; light: number }[] = []
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i], b = indices[i + 1], c = indices[i + 2]
+      const hit = ray.intersectsTriangle(points[a], points[b], points[c])
+      if (!hit) continue
+      const light = (traits[a * 3] + traits[b * 3] + traits[c * 3]) / 3
+      hits.push({ depth: hit.distance, light })
+    }
+    hits.sort((a, b) => a.depth - b.depth)
+    expect(hits).toHaveLength(4)
+    const [pad, thumb, finger, knuckle] = hits
+    expect(finger.depth - thumb.depth).toBeGreaterThan(0.01)
+    expect(thumb.depth - pad.depth).toBeGreaterThan(0.014)
+    expect(knuckle.depth - finger.depth).toBeGreaterThan(0.016)
+    expect(thumb.light).toBeLessThan(pad.light - 0.15)
+    expect(finger.light).toBeLessThan(knuckle.light - 0.15)
+  }
+})
+
 it('contracts both hands under load with three distinct contact pads and a clear arrow channel', () => {
   const engine = new NullEngine()
   const scene = new Scene(engine)

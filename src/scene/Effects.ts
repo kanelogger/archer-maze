@@ -6,7 +6,6 @@ import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
 import {
   ARROW_RADIUS,
   ASSASSIN_ARC,
-  ASSASSIN_RANGE,
   CELL,
   GRAVITY,
   MAX_CHARGE,
@@ -15,11 +14,14 @@ import {
   SIZE,
   STEP,
 } from '../config/balance'
-import { sweep } from '../core/collision'
+import { sweep, wallFraction } from '../core/collision'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
 import type { Actor, Arrow, GameEvent, Maze, Vec3 } from '../core/types'
 import { Batch, material } from './Batch'
+import { ARC_STEPS, BladeWake, MAX_STROKES } from './BladeWake'
+import { crystalPose } from './Crystal'
+import { bladeStroke, contactLight, strokeContacts } from './BladeStroke'
 
 const TAU = 2 * Math.PI
 const UP = { x: 0, y: 1, z: 0 }
@@ -58,7 +60,13 @@ interface Flash {
   lethal: boolean
 }
 
-interface SlashArc {
+interface Absorption {
+  actor: number
+  start: ReturnType<typeof crystalPose>
+  born: number
+}
+
+interface SlashArc extends ReturnType<typeof strokeContacts> {
   actor: number
   origin: Vec3
   yaw: number
@@ -67,7 +75,6 @@ interface SlashArc {
   claw: boolean
   born: number
   life: number
-  radius: number
 }
 
 function offset(p: Vec3, v: Vec3, d: number) {
@@ -165,6 +172,8 @@ export class Effects {
   private readonly fragments: Fragment[] = []
   private readonly pulses: Pulse[] = []
   private readonly flashes: Flash[] = []
+  private readonly gains: Absorption[] = []
+  private readonly wake: BladeWake
   private readonly slashes: SlashArc[] = []
   private readonly liveScale: number[]
   private lastTime = 0
@@ -174,6 +183,7 @@ export class Effects {
     private game: GameSimulation,
     glow: GlowLayer,
   ) {
+    this.wake = new BladeWake(scene)
     this.liveScale = game.actors.map(a => a.scale)
     const bright = material(scene, 'fx-sparks', 0.95)
     bright.disableLighting = true
@@ -219,11 +229,11 @@ export class Effects {
       }
       case 'hurt': {
         const victim = this.game.actors[e.actor]
-        const dx = p.x - victim.x,
-          dz = p.z - victim.z
+        const dx = p.x - e.x,
+          dz = p.z - e.z
         const r = Math.hypot(dx, dz)
         const normal = r > 0.001 ? { x: dx / r, y: 0, z: dz / r } : { x: 0, y: 0, z: -1 }
-        const lethal = !victim.hp
+        const lethal = e.lethal ?? !victim.hp
         if (lethal || e.armorBroken) {
           if (this.flashes.length === 12) this.flashes.shift()
           this.flashes.push({
@@ -256,7 +266,10 @@ export class Effects {
         this.burst({ ...p, y: 0.1 }, UP, this.gold, GOLD, 15, 5.8, 0.019)
         break
       case 'xp':
-        this.burst(p, UP, this.ice, ICE, 2, 2.3, 0.012)
+        if (e.crystal) {
+          if (this.gains.length === 24) this.gains.shift()
+          this.gains.push({ actor: e.actor, start: crystalPose(e.crystal, this.game.time), born: this.game.time })
+        } else this.burst(p, UP, this.ice, ICE, 2, 2.3, 0.012)
         break
       case 'power': {
         if (!e.power || e.value) break
@@ -274,7 +287,7 @@ export class Effects {
         const attacker = this.game.actors[e.actor]
         const yaw = e.yaw ?? attacker.yaw
         const side = e.side ?? 1
-        if (this.slashes.length >= 16) this.slashes.shift()
+        if (this.slashes.length >= MAX_STROKES) this.slashes.shift()
         this.slashes.push({
           actor: e.actor,
           origin: { x: e.x, y: e.y ?? 1.24, z: e.z },
@@ -284,7 +297,7 @@ export class Effects {
           claw: attacker.claw,
           born: this.game.time,
           life: 0.18,
-          radius: ASSASSIN_RANGE * 0.72,
+          ...strokeContacts(e, yaw, this.game.events),
         })
         break
       }
@@ -512,6 +525,39 @@ export class Effects {
     }
   }
 
+  private absorption({ actor, start, born }: Absorption, time: number) {
+    const a = this.game.actors[actor]
+    const age = (time - born) / .23
+    if (age >= 1 || !a.hp || distanceSq(a, start) > 16) return false
+    // Follow the collector even when sprinting. Only bend the last few
+    // centimetres of the pickup path, leaving the simulation's LOS intact.
+    const batch = start.color === 0xffba31 ? this.gold : this.ice
+    const eye = this.scene.activeCamera?.position
+    const sample = (u: number, phase: number) => {
+      const lift = Math.sin(u * Math.PI)
+      const r = lift * .19 * start.scale
+      const spin = phase + u * 3.7
+      return {
+        x: start.x + (a.x - start.x) * u + Math.sin(spin) * r,
+        y: start.y + (a.height * .58 - start.y) * u + lift * (.38 + .13 * Math.cos(phase)),
+        z: start.z + (a.z - start.z) * u + Math.cos(spin) * r,
+      }
+    }
+    for (let k = 0; k < 3; k++) {
+      const phase = start.phase + k * TAU / 3
+      const u = clamp((age - k * .07) * 1.2, 0, 1)
+      let end = sample(u, phase)
+      for (let i = 1; i <= 5; i++) {
+        const tail = sample(Math.max(0, u - i * .058), phase)
+        const scale = arrowScale(eye, end, tail)
+        const width = .022 * start.scale * scale * (1 - i / 6) * (1 - u ** 3)
+        if (width > .001) batch.link(end, tail, width, i === 1 ? 0xf7ffff : start.color)
+        end = tail
+      }
+    }
+    return true
+  }
+
   private charged(tip: Vec3) {
     const a = this.game.actors[0]
     if (a.charge < MAX_CHARGE || !a.hp) return
@@ -545,7 +591,10 @@ export class Effects {
   private slashArc(s: SlashArc, time: number, closeMix = 0) {
     const u = (time - s.born) / s.life
     if (u >= 1) return false
-    const fade = 1 - u
+    const sweepHead = bladeStroke(time - s.born).cut
+    const sweepTail = Math.max(0, (u - 0.36) / 0.64) ** 1.4
+    if (sweepHead <= sweepTail) return true
+    const fade = 1 - u * u
     const attacker = this.game.actors[s.actor]
     let ox = s.origin.x
     let oz = s.origin.z
@@ -559,11 +608,8 @@ export class Effects {
       ox += dx * clampScale * follow
       oz += dz * clampScale * follow
     }
-    const radius = s.radius * (0.86 + 0.18 * u)
-    const span = ASSASSIN_ARC * 1.12
-    const sweepHead = Math.min(1, u * 3.1)
-    const sweepTail = Math.max(0, (u - 0.18) / 0.82) * 0.72
-    if (sweepHead <= sweepTail) return true
+    const radius = s.radius * (0.84 + 0.16 * Math.min(1, u / 0.4))
+    const span = ASSASSIN_ARC
     const batch = s.claw ? this.red : this.ice
     const outerTint = s.claw ? 0xff4c36 : 0xbcf6ff
     const midTint = s.claw ? 0xd92b21 : 0x62dcff
@@ -571,60 +617,55 @@ export class Effects {
     const cs = Math.cos(s.yaw),
       sn = Math.sin(s.yaw)
     const firstPerson = s.actor === 0 && closeMix > 0.5
-    const tilt = firstPerson ? 0.74 : 0.44
-    const pointAt = (t: number, rScale: number) => {
+    const tilt = firstPerson ? 0.84 : 0.41
+    const origin = { x: ox, z: oz }
+    const pointAt = (t: number) => {
       const a = s.side * (0.5 - t) * span
-      const xLocal = Math.sin(a) * radius * rScale
-      const zLocal = Math.cos(a) * radius * rScale
-      const yLocal = (0.5 - t) * radius * Math.sin(tilt) + Math.sin(s.pitch) * zLocal * 0.45
+      const xLocal = Math.sin(a)
+      const zLocal = Math.cos(a)
+      const dx = xLocal * cs + zLocal * sn
+      const dz = zLocal * cs - xLocal * sn
+      // Every band uses the same clipped radius. A sprint around a corner
+      // must not leave half of the strike hanging on the other side.
+      const wall = wallFraction(this.game.maze, origin, dx * (radius + 0.09), dz * (radius + 0.09))
+      const reach = clamp(wall * (radius + 0.09) - 0.09, 0, radius)
+      const sweep = (0.5 - t) * Math.sin(tilt) + Math.sin(s.pitch) * zLocal * 0.45
+      const curl = 0.113 * Math.sin(t * Math.PI)
       return {
-        x: ox + xLocal * cs + zLocal * sn,
-        y: s.origin.y + yLocal,
-        z: oz + zLocal * cs - xLocal * sn,
+        x: ox + dx * reach,
+        y: Math.max(0.08, s.origin.y + (sweep - curl) * reach),
+        z: oz + dz * reach,
       }
     }
-    const steps = 14
+    const band = (p: Vec3, scale: number) => ({ x: ox + (p.x - ox) * scale, y: p.y, z: oz + (p.z - oz) * scale })
+    const steps = ARC_STEPS
     const eye = this.scene.activeCamera?.position
-    // Tightly overlapped concentric bands form a solid tapered crescent blade
-    // rather than separated thin rails. Thicken and tighten in 1P close view so
-    // the arc stays readable with zero seam gaps at oblique angles.
-    const layers = firstPerson
-      ? [
-          { inset: 0, width: 0.072, tint: outerTint },
-          { inset: 0.022, width: 0.088, tint: outerTint },
-          { inset: 0.046, width: 0.084, tint: midTint },
-          { inset: 0.072, width: 0.068, tint: midTint },
-        ]
-      : [
-          { inset: 0, width: 0.06, tint: outerTint },
-          { inset: 0.028, width: 0.074, tint: outerTint },
-          { inset: 0.058, width: 0.072, tint: midTint },
-          { inset: 0.09, width: 0.054, tint: midTint },
-        ]
-    const prev = layers.map(() => pointAt(sweepTail, 1))
-    let prevCore = pointAt(sweepTail, 1.006)
+    // Narrow physical leading edge and specular line. The afterimage
+    // trails upwards from it, losing intensity as the wrist recovers.
+    const width = firstPerson ? 0.052 : 0.034
+    const spanY = (firstPerson ? 0.32 : 0.48) * Math.sqrt(sweepHead - sweepTail)
+    const tail = pointAt(sweepTail)
+    let prev = tail
+    let prevCore = tail
+    this.wake.edge(0, tail, 0, s.claw, spanY)
     for (let i = 1; i <= steps; i++) {
       const frac = i / steps
       const t = sweepTail + (sweepHead - sweepTail) * frac
       // Asymmetric crescent taper: needle tail, broad belly near the cutting head.
       const taper = Math.sin(Math.pow(frac, 0.72) * Math.PI) * fade
-      const sample = pointAt(t, 1)
-      const scale = eye ? clamp(arrowScale(eye, prev[0], sample), 0.38, 1) : 1
-      for (let l = 0; l < layers.length; l++) {
-        const layer = layers[l]
-        const curr = pointAt(t, 1 - layer.inset * taper * scale)
-        const thickness = (0.009 + layer.width * taper) * scale
-        if (l === 0) {
-          batch.link(prev[l], curr, thickness, arrowTint(layer.tint, scale))
-        } else if (taper > 0.08) {
-          batch.link(prev[l], curr, thickness, arrowTint(layer.tint, scale * (1 - l * 0.12)))
-        }
-        prev[l] = curr
-      }
-      const core = pointAt(t, 1 + 0.006 * scale)
-      if (frac > 0.35 && taper > 0.06) {
-        this.gold.link(prevCore, core, (0.008 + 0.024 * taper) * scale, arrowTint(coreTint, scale))
-      }
+      const sample = pointAt(t)
+      const scale = eye ? clamp(arrowScale(eye, prev, sample), 0.38, 1) : 1
+      // Avoid painting the last few degrees like a second contact spark.
+      const focus = contactLight(t, s.first, s.last)
+      const feather = Math.min(1, (1 - t) * 9, t * 12)
+      const thickness = (0.003 + width * taper) * scale * (.18 + .82 * feather) * focus
+      this.wake.edge(i, sample, fade * scale * (.07 + .93 * focus), s.claw, spanY)
+      if (thickness > .0004)
+        batch.link(prev, sample, thickness, arrowTint(frac < .4 ? midTint : outerTint, scale * focus))
+      const core = band(sample, 1 + 0.003 * scale)
+      if (frac > 0.19 && taper > 0.06 && thickness > .002)
+        this.gold.link(prevCore, core, thickness * .59, arrowTint(coreTint, scale * focus))
+      prev = sample
       prevCore = core
     }
     return true
@@ -646,8 +687,13 @@ export class Effects {
     for (const f of this.flashes) if (this.flash(f, t)) this.flashes[count++] = f
     this.flashes.length = count
     count = 0
-    for (const s of this.slashes) if (this.slashArc(s, t, closeMix)) this.slashes[count++] = s
+    for (const gain of this.gains) if (this.absorption(gain, t)) this.gains[count++] = gain
+    this.gains.length = count
+    count = 0
+    const strokeTime = t - STEP * (1 - alpha)
+    for (const s of this.slashes) if (this.slashArc(s, strokeTime, closeMix)) this.slashes[count++] = s
     this.slashes.length = count
+    this.wake.flush()
     for (const actor of this.game.actors) {
       if (actor.hp) this.liveScale[actor.id] = actor.scale
       else this.dissolve(actor)

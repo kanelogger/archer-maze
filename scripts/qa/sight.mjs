@@ -1,3 +1,5 @@
+import { pickRole } from './pick-role.mjs'
+
 // Dedicated ego-lite dev page. Test the actual CSS geometry through a
 // sequence of resizes with a drawn bow, then release using the real mouse.
 export async function sightLabel(page) {
@@ -15,17 +17,7 @@ export async function sightLabel(page) {
     page.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
   await resize(1920, 1080)
   await click('开始游戏')
-  await page.waitForFunction(
-    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
-    undefined,
-    { timeout: 5000 },
-  )
-  {
-    const line = (await page.snapshot()).split('\n').find((s) => /button\[name="[^"]*弓箭手/.test(s))
-    const ref = line?.match(/@\d+/)?.[0]
-    if (!ref) throw Error('Missing role button archer')
-    await page.click(ref)
-  }
+  await pickRole(page)
   await page.waitForFunction(() => window.__debug.stats().time > 1)
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => window.__debug.stats().state === 'paused')

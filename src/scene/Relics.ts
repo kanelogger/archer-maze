@@ -10,13 +10,16 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesDeclaration'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesVertex'
 import type { Scene } from '@babylonjs/core/scene'
-import { CRYSTALS, DROP_DELAY, ORB_CAP, POWER_KINDS, POWERS } from '../config/balance'
+import { ORB_CAP, POWER_KINDS, POWERS } from '../config/balance'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq } from '../core/math'
 import type { Vec3 } from '../core/types'
 import { paths } from '../ui/icons'
 import { Batch } from './Batch'
-import { moonDirection } from './Sky'
+import { crystalPose, orbPose } from './Crystal'
+import { moonDirection, skyFrame } from './Sky'
+import type { Texture } from '@babylonjs/core/Materials/Textures/texture'
+import reflection from './glsl/reflection.glsl?raw'
 
 const glyphColumns = 2 ** Math.ceil(Math.log2(POWER_KINDS.length))
 const colors = POWER_KINDS.map((key) => Number.parseInt(POWERS[key].color.slice(1), 16))
@@ -86,12 +89,14 @@ uniform vec3 cameraPosition;
 varying vec3 local, pos, N, tint;
 varying vec3 origin;
 varying vec2 axis;
-varying float tag;
+varying float tag, spin;
 void main() {
   #include<instancesVertex>
   tint = vec3(1.);
+  spin = 0.;
   #ifdef INSTANCESCOLOR
     tint = instanceColor.rgb;
+    spin = instanceColor.a;
   #endif
   mat3 basis = mat3(finalWorld);
   origin = finalWorld[3].xyz;
@@ -120,7 +125,7 @@ const shared = `
 precision highp float;
 varying vec3 local, pos, N, tint, origin;
 varying vec2 axis;
-varying float tag;
+varying float tag, spin;
 uniform vec3 cameraPosition, moon, haze;
 uniform float seconds;
 uniform vec2 viewSize;
@@ -135,13 +140,25 @@ float density(float d){
   vec2 hand=vec2(-.084,-.106)*focus;
   vec2 nearest=hand*clamp(dot(delta,hand)/max(.0001,dot(hand,hand)),0.,1.);
   float centre=1.-smoothstep(.028,.145,length(delta-nearest));
-  return .96-centre*(.36+.37*focus)*(1.-smoothstep(6.,14.,d));
+  float alpha = .96-centre*(.36+.37*focus)*(1.-smoothstep(6.,14.,d));
+  // Fade the entire sphere, including the glyph and rim, when a nearby
+  // pickup spans the sight line. Per-fragment fading alone left a bright
+  // ring over the drawing hand and half of an enlarged symbol below it.
+  #ifdef POWER
+    float nearGlass = smoothstep(1.9,4.6,length(cameraPosition-origin));
+    alpha *= mix(.01+.21*(1.-focus),1.,nearGlass);
+  #endif
+  return alpha;
 }
 
 float sat(float x) { return clamp(x, 0., 1.); }
 vec3 worldRay(vec3 r) {
   return vec3(axis.x*r.x - axis.y*r.z, r.y, axis.y*r.x + axis.x*r.z);
 }
+#ifndef HALO
+const float PI=3.14159265;
+${reflection}
+#endif
 vec3 illumination(vec3 r) {
   // Individual facets catch either a bright strip of sky, dark stone, or a
   // warm lantern. Keep the moon as a small highlight rather than a wash.
@@ -217,7 +234,8 @@ void main() {
                        transmit(r,hit.xyz,1.554).b);
   float facet = sat(dot(worldRay(hit.xyz),moon)*.72+.45);
   float glint = pow(sat(dot(worldRay(reflect(r,hit.xyz)),moon)),40.);
-  vec3 reflection = illumination(worldRay(reflect(-V,n)));
+  vec3 reflectionRay = worldRay(reflect(-V,n));
+  vec3 reflection = skyReflection(reflectionRay,1.15,illumination(reflectionRay));
   float fresnel = .044 + .956 * pow(1.-sat(dot(n,V)),5.);
   // Fine inclusions cross the interior along oblique cleavage planes.
   // Their apparent positions shift as the view refracts through the cut.
@@ -236,7 +254,26 @@ void main() {
   core += mix(tint,vec3(1.),.28)*inclusion*.54;
   vec3 color = mix(core,reflection + tint*.28,fresnel);
   color += reflection*.19;
-  gl_FragColor = finishGlass(color*.88,d);
+  // Distance to the two inclined ribs and to the girdle on this face.
+  // Use a pixel footprint instead of a fixed-width white wireframe.
+  vec2 radial = normalize(n.xz);
+  float radius = max(.0, dot(local.xz,radial));
+  float rib = radius*.57735 - abs(dot(local.xz,vec2(-radial.y,radial.x)));
+  float joint = min(abs(local.y-.10),abs(local.y+.08));
+  float edge = max(.0,min(rib,joint));
+  float pixel = max(.0001, fwidth(edge));
+  float bevel = (1.-smoothstep(.001,.004+pixel*.88,edge)) * min(1.,.016/pixel);
+  vec3 W = worldRay(n);
+  float sky = sat(.34+.66*dot(W,moon));
+  // A broad, pale reflection from the sky opposite the main light. The
+  // specular streak crosses each face only at grazing angles to the opening.
+  vec3 reflected = worldRay(reflect(-V,n));
+  float window = exp(-18.*abs(reflected.y-.37)) * sat(.61+.39*reflected.z);
+  vec3 pale = mix(tint,vec3(1.),.64);
+  color += pale * ((.20+sky*1.95)*bevel + 1.6*window);
+  color += tint * (.39 + .32*facet) * exp(-13.*abs(caustic));
+  color += pale * (glint*.62 + .59*pow(sat(dot(W,moon)),22.));
+  gl_FragColor = finishGlass(color*1.09,d);
 }
 `
 
@@ -265,7 +302,8 @@ void main() {
   float crescent = exp(-58.*abs(facing-.42));
   float spec = pow(sat(dot(R,normalize(vec3(-.62,.68,-.4)))),110.);
   vec3 c = tint*tint*(.145 + .39*(1.-facing) + .82*filament + .35*plume + .58*crescent);
-  c += illumination(R)*(.35+rim) + vec3(2.6)*spec + rim*(tint + vec3(.27));
+  vec3 sky = skyReflection(R,1.7,illumination(R));
+  c += sky*(.73+rim) + vec3(2.6)*spec + rim*(tint + vec3(.27));
   c += illumination(refracted)*(.16 + .48*tint);
   c += .34*tint*pow(sat(-q.y),3.);
   vec2 tile = q * vec2(.92,-.92) + .5;
@@ -289,8 +327,16 @@ void main() {
     float nearFade = smoothstep(1.2,4.8,length(cameraPosition-pos));
     glow = nearFade * (.52*exp(-11.*r2) + .19*exp(-28.*min(a.x,a.y)-2.8*max(a.x,a.y)));
   } else {
-    float wobble = .5+.5*sin(5.*p.x+seconds+sin(13.*p.y));
-    glow = tag*(.045*exp(-3.6*r2)+(.082+.033*wobble)*exp(-13.*r2));
+    // Intersecting bands of refracted light turn at the angular speed of
+    // their parent gem. Break up the edges where the wet paving is uneven.
+    float wave = .039*sin(19.*p.x+sin(16.*p.y)) + .022*sin(21.*p.y);
+    float phase = spin;
+    vec2 v = vec2(cos(phase),sin(phase));
+    vec2 q = vec2(dot(p,v),dot(p,vec2(-v.y,v.x)));
+    float ridge = max(abs(q.x),dot(abs(q),vec2(.5,.866)));
+    float caustic = exp(-47.*abs(ridge-.365-wave)) + .76*exp(-61.*abs(ridge-.216+wave));
+    float shard = pow(.5+.5*sin(q.x*18.+q.y*5.),4.);
+    glow = tag*(.072*exp(-3.6*r2)+.14*exp(-13.*r2)+.22*caustic*(.21+shard));
   }
   float falloff = exp(-.0013*dot(pos-cameraPosition,pos-cameraPosition));
   gl_FragColor = vec4(tint,falloff*glow*(1.-smoothstep(.55,1.,r2)));
@@ -307,6 +353,7 @@ export class Relics {
     private scene: Scene,
     private game: GameSimulation,
     glow: GlowLayer,
+    horizon: Texture,
   ) {
     const moon = moonDirection(game.actors[0].yaw)
     const shader = (name: string, fragmentSource: string) => {
@@ -326,12 +373,17 @@ export class Relics {
             'seconds',
             'viewSize',
             'focus',
+            'skyFrame',
           ],
           defines: [name],
-          samplers: name === 'POWER' ? ['symbols'] : [],
+          samplers: name === 'POWER' ? ['symbols', 'skyImage'] : name === 'QUARTZ' ? ['skyImage'] : [],
           needAlphaBlending: true,
         },
       )
+      if (name !== 'HALO') {
+        mat.setTexture('skyImage', horizon)
+        mat.setArray4('skyFrame', [...skyFrame])
+      }
       mat.setVector3('moon', moon)
       mat.setColor3('haze', scene.fogColor)
       return mat
@@ -348,19 +400,21 @@ export class Relics {
     this.glints.mat.backFaceCulling = false
     this.glints.mat.alphaMode = Constants.ALPHA_ADD
     glow.addIncludedOnlyMesh(this.gems.mesh)
-    glow.addIncludedOnlyMesh(this.orbs.mesh)
+    // The sphere already has a glowing rim and ground caustic. The
+    // generic glow pass would still draw a solid disk at zero opacity.
   }
 
   private dust(p: Vec3, phase: number, size: number, color: number, intensity: number) {
     const range = distanceSq(this.game.actors[0], p)
     if (range > 26 * 26) return
+    this.glints.slot = phase * (intensity < 1.1 ? 0.48 : -0.2)
     this.glints.add({ x: p.x, y: 0.02, z: p.z }, size, size, intensity, color, this.flat)
     const count = range < 6 ? 1 : range < 144 ? 4 : 2
     for (let i = 0; i < count; i++) {
       const angle = phase * (0.32 + 0.08 * i) + i * 2.4
       const u = (phase * 0.21 + i * 0.62) % 1
       const r = size * (0.19 + 0.074 * Math.sin(angle))
-      const s = (0.065 + 0.021 * (i % 3)) * Math.sin(u * Math.PI)
+      const s = (0.096 + 0.046 * (i % 3)) * Math.sin(u * Math.PI) * Math.min(1, size)
       if (s < 0.005) continue
       const point = { x: p.x + r * Math.cos(angle), y: p.y - 0.48 + u, z: p.z + r * Math.sin(angle) }
       this.glints.add(point, s, s, 0.1, color)
@@ -375,31 +429,25 @@ export class Relics {
       batch.mat.setFloat('focus', clamp(this.game.actors[0].charge / 0.38, 0, 1))
     }
     for (const c of this.game.crystals) {
-      const phase = t * 2.4 + c.id
-      const f = clamp(c.age / DROP_DELAY, 0, 1)
-      const jump = c.natural ? 0 : 4 * f * (1 - f) * 1.14
-      const fade = c.natural ? 1 : clamp(CRYSTALS.ttl - c.age, 0, 1)
+      const p = crystalPose(c, t)
+      const { phase, color } = p
       const eye = this.scene.activeCamera?.position
       const near = eye ? clamp((Math.sqrt(distanceSq(eye, c)) - 0.35) / 1.42, 0, 1) : 1
       const attenuation = near * near * (3 - 2 * near)
-      if (attenuation < 0.005) continue
-      const scale = fade * attenuation * (c.value >= 25 ? 1.8 : c.value >= 10 ? 1.55 : c.value >= 5 ? 1.3 : 1)
-      const color = c.value >= 25 ? 0xffba31 : c.value >= 10 ? 0xda71ff : c.value >= 5 ? 0x4be298 : 0x1bcfff
-      const p = { x: c.x, y: 0.68 + Math.sin(phase) * 0.058 + jump + (scale - 1) * 0.36, z: c.z }
+      const scale = p.scale * attenuation
+      if (scale < 0.005) continue
       this.gems.add(p, scale, scale, scale, color, Quaternion.RotationYawPitchRoll(phase * 0.48, 0, 0))
       this.dust(p, phase, 1.18 * scale, color, c.natural ? 0.9 : 0.36)
     }
     for (const o of this.game.orbs) {
       const i = POWER_KINDS.indexOf(o.kind)
-      const phase = t * 2.65 + o.id
-      const p = { x: o.x, y: 1.02 + Math.sin(phase) * 0.082, z: o.z }
+      const p = orbPose(o, t)
       // The glass shader computes opacity separately. Use the spare channel for the glyph index.
       this.orbs.slot = i
       this.orbs.add(p, 1, 1, 1, colors[i])
-      this.dust(p, phase, 1.98, colors[i], 1.25)
+      this.dust(p, p.phase, 1.98, colors[i], 1.25)
     }
     this.orbs.mat.setFloat('seconds', t)
-    this.glints.mat.setFloat('seconds', t)
     this.gems.flush()
     this.orbs.flush()
     this.glints.flush()

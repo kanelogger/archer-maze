@@ -10,6 +10,8 @@ import { clamp } from '../core/math'
 import type { Actor, Vec3 } from '../core/types'
 import type { Lighting } from './Lighting'
 
+export const scarves = [0xb21c20, 0x8962ad, 0x368f9c, 0x53845c, 0xc1853c, 0xb45878, 0xc85532, 0xb5a557]
+
 // Each cross section closes around the fabric. The two closely spaced outer
 // columns form a woven border, with no coplanar overlay to fight the cloth.
 const across = [-1, -0.95, -0.895, -0.73, -0.56, -0.39, -0.2, 0, 0.19, 0.36, 0.53, 0.71, 0.895, 0.95, 1]
@@ -135,6 +137,7 @@ export class Scarf {
     this.data.applyToMesh(this.mesh, true)
     this.mesh.isPickable = false
     this.mesh.alwaysSelectAsActiveMesh = true
+    this.mesh.doNotSyncBoundingInfo = true
     this.mesh.material = light.surface('scarf')
     light.cast(this.mesh)
   }
@@ -194,8 +197,9 @@ export class Scarf {
       for (let i = 0; i <= segments; i++) {
         const t = i / segments
         const phase = r.flutter * (4.89 + k * 0.51) + actor.id * 2 + k * 1.1 - t * 7.1
+        const pulse = Math.sin(phase)
         const lift =
-          (0.09 + stretch * 0.28 + gust * 0.095) * Math.sin(phase) +
+          (0.09 + stretch * 0.28 + gust * 0.095) * pulse +
           (0.036 + stretch * 0.036) * Math.cos(1.9 * phase - t * 2.1)
         let yaw = -0.15,
           pitch = -0.09 - 0.24 * k + Math.min(stretch, 1.35) * 0.16
@@ -231,8 +235,14 @@ export class Scarf {
           }
           yaw = bend.yaw
           pitch = bend.pitch
-          const dx = -link * Math.cos(yaw) * Math.cos(pitch)
-          const dz = -link * Math.sin(yaw) * Math.cos(pitch)
+        }
+        const sy = Math.sin(yaw),
+          cy = Math.cos(yaw)
+        const sp = Math.sin(pitch),
+          cp = Math.cos(pitch)
+        if (i) {
+          const dx = -link * cy * cp
+          const dz = -link * sy * cp
           const projected = moveCircle(
             this.game.maze,
             world,
@@ -247,14 +257,10 @@ export class Scarf {
           const planar = ((projected.x - world.x) ** 2 + (projected.z - world.z) ** 2) / (scale * scale)
           // A wall redirects excess length downwards instead of stretching through it.
           const slack = Math.max(0, dx * dx + dz * dz - planar)
-          y += slack < 1e-8 ? link * Math.sin(pitch) : -Math.sqrt(Math.max(0, link * link - planar))
+          y += slack < 1e-8 ? link * sp : -Math.sqrt(Math.max(0, link * link - planar))
           world = projected
         }
 
-        const sy = Math.sin(yaw),
-          cy = Math.cos(yaw)
-        const sp = Math.sin(pitch),
-          cp = Math.cos(pitch)
         const twist =
           0.19 -
           0.33 * k +
@@ -266,13 +272,14 @@ export class Scarf {
         const notch = 0.044 * clamp((t - 0.7) / 0.3, 0, 1) ** 2
         for (let j = 0; j < across.length; j++) {
           const v = across[j]
-          const pinch = Math.cos(v * 7.2 - t * 3 + k * 0.47 + 0.68 * Math.sin(phase))
+          const pinch = Math.cos(v * 7.2 - t * 3 + k * 0.47 + 0.68 * pulse)
           const ridge =
-            (0.016 * pinch + 0.006 * Math.sin(v * 11 + t * 4 + 0.54 * Math.sin(phase))) * (1 - 0.62 * v * v)
+            (0.016 * pinch + 0.006 * Math.sin(v * 11 + t * 4 + 0.54 * pulse)) * (1 - 0.62 * v * v)
           const split = notch * (1 - Math.abs(v) + 0.23 * v)
+          const ripple = 0.003 * Math.sin(phase * 2.3 + v) * t
           for (let face = 0; face < 2; face++) {
             const depth = ridge + (face ? -0.003 : 0.003)
-            const rise = v * half * ct - depth * st + 0.003 * Math.sin(phase * 2.3 + v) * t
+            const rise = v * half * ct - depth * st + ripple
             const side = v * half * st + depth * ct
             const along = rise * sp + split * cp
             const p = 3 * (k * count + i * ring + (face ? ring - 1 - j : j))
@@ -290,7 +297,7 @@ export class Scarf {
   }
 
   flush() {
-    this.mesh.updateVerticesData('position', this.data.positions!, true)
+    this.mesh.updateVerticesData('position', this.data.positions!)
     this.mesh.updateVerticesData('normal', this.data.normals!)
     if (this.changed) {
       this.mesh.updateVerticesData('color', this.data.colors!)

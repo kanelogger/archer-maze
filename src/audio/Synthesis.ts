@@ -72,8 +72,9 @@ const effects = {
     ['noise', 395, 110, 0.59, 0.33],
   ],
   confirm: [
-    ['tone', 1360, 740, 0.11, 0.13],
-    ['noise', 3240, 2460, 0.22, 0.073],
+    ['tone', 1360, 740, 0.062, 0.13],
+    ['noise', 3550, 2250, 0.226, 0.069, 0, 0.001],
+    ['noise', 2430, 920, 0.182, 0.078, 0.011, 0.003],
   ],
   kill: [
     ['tone', 222, 50, 0.31, 0.69],
@@ -86,22 +87,47 @@ const effects = {
     ['tone', 310, 830, 0.074, 0.46, 0.06, 0.21],
   ],
   xp: [
-    ['noise', 4480, 2710, 0.105, 0.058, 0, 0.002],
-    ['tone', 1435, 1412, 0.076, 0.224],
-    ['tone', 3275, 3210, 0.028, 0.097, 0.002],
-    ['tone', 2113, 2075, 0.036, 0.28, 0.024],
+    ['noise', 4480, 2710, 0.136, 0.036, 0, 0.001],
+    ['tone', 1435, 1430, 0.049, 0.293],
+    ['tone', 1443, 1438, 0.019, 0.322, 0.003],
+    ['tone', 3275, 3242, 0.024, 0.172, 0.002],
+    ['tone', 2113, 2097, 0.029, 0.34, 0.024],
+    ['noise', 3510, 2670, 0.053, 0.086, 0.056, 0.013],
+    ['tone', 4071, 4052, 0.019, 0.153, 0.058],
   ],
   level: [
-    ['tone', 380, 1580, 0.18, 0.48, 0.03, 0.13],
-    ['noise', 1000, 5300, 0.19, 0.44, 0, 0.14],
+    ['noise', 1832, 421, 0.12, 0.124, 0, 0.005],
+    ['noise', 319, 1090, 0.264, 0.35, 0, 0.112],
+    ['noise', 1130, 4560, 0.128, 0.461, 0, 0.128],
+    ['tone', 478, 1323, 0.038, 0.553, 0.03, 0.136],
+    ['tone', 1119, 1136, 0.092, 0.49, 0.12, 0.029],
+    ['tone', 2268, 2249, 0.043, 0.416, 0.133, 0.031],
+    ['tone', 2782, 2772, 0.03, 0.32, 0.18, 0.021],
+    ['tone', 3393, 3350, 0.02, 0.299, 0.267, 0.014],
+    ['noise', 4800, 3060, 0.093, 0.173, 0.259, 0.021],
   ],
   heal: [
-    ['tone', 460, 1070, 0.16, 0.34],
-    ['noise', 620, 3000, 0.13, 0.28],
+    ['noise', 2480, 1630, 0.115, 0.093, 0, 0.002],
+    ['noise', 492, 1250, 0.17, 0.26, 0, 0.042],
+    ['noise', 1840, 3390, 0.057, 0.22, 0.019, 0.075],
+    ['tone', 460, 950, 0.034, 0.26, 0, 0.024],
+    ['tone', 655, 662, 0.071, 0.408, 0.042, 0.019],
+    ['tone', 1510, 1524, 0.037, 0.302, 0.061, 0.023],
+    ['tone', 2530, 2512, 0.023, 0.169, 0.036, 0.018],
+    ['tone', 2691, 2662, 0.018, 0.215, 0.093, 0.008],
+    ['noise', 3420, 1790, 0.053, 0.092, 0.089, 0.007],
   ],
   leopard: [
-    ['tone', 380, 930, 0.17, 0.16, 0, 0.1],
-    ['tone', 810, 280, 0.23, 0.45, 0.13, 0.07],
+    ['noise', 2380, 480, 0.182, 0.139, 0, 0.007],
+    ['noise', 323, 740, 0.186, 0.311, 0, 0.074],
+    ['tone', 380, 785, 0.026, 0.208, 0, 0.085],
+    ['noise', 1980, 360, 0.153, 0.412, 0.094, 0.049],
+    ['tone', 774, 777, 0.078, 0.58, 0.097, 0.038],
+    ['tone', 1590, 1571, 0.044, 0.406, 0.119, 0.034],
+    ['tone', 3095, 3032, 0.026, 0.346, 0.128, 0.021],
+    ['tone', 224, 149, 0.076, 0.51, 0.117, 0.078],
+    ['noise', 3460, 2860, 0.117, 0.225, 0.215, 0.014],
+    ['tone', 2270, 2230, 0.034, 0.378, 0.221, 0.019],
   ],
   claw: [
     ['noise', 4800, 460, 0.39, 0.32, 0, 0.04],
@@ -155,13 +181,15 @@ const effects = {
   // Smaller contacts have less ringing mass. A pile of crystals scatters
   // multiple brittle edges over time without consuming extra spatial voices.
   splinter: [
-    ['noise', 5070, 3900, 0.12, 0.033, 0, 0.001],
-    ['tone', 2421, 2395, 0.078, 0.119],
+    ['noise', 5070, 3900, 0.131, 0.025, 0, 0.001],
+    ['tone', 2421, 2395, 0.063, 0.115],
+    ['tone', 3627, 3609, 0.038, 0.085, 0.002],
     ['noise', 2100, 3940, 0.077, 0.064, 0.025],
   ],
   shimmer: [
     ['noise', 1200, 3900, 0.078, 0.173, 0, 0.024],
-    ['tone', 1575, 1519, 0.061, 0.206, 0.007, 0.015],
+    ['tone', 1575, 1559, 0.054, 0.244, 0.007, 0.015],
+    ['tone', 2640, 2635, 0.029, 0.191, 0.039, 0.006],
     ['tone', 3771, 3830, 0.031, 0.095, 0.032],
   ],
   cluster: [
@@ -216,14 +244,16 @@ const effects = {
     ['noise', 468, 243, 0.39, 0.212, 0.014],
     ['noise', 1593, 509, 0.17, 0.254, 0.031, 0.032],
   ],
-  // Crisp dual-dagger slash: tight air slice followed by a brisk wind shear
-  // and a subtle high steel edge so it reads as a blade cut, not a bowstring.
+  // A leather grip gives immediate feedback. Air builds as the wrist turns,
+  // then the edge rings across the centre of the swing, around 70 ms.
   slash: [
-    ['noise', 4620, 980, 0.44, 0.145, 0, 0.008],
-    ['noise', 2480, 560, 0.31, 0.175, 0.01, 0.012],
-    ['tone', 2960, 2640, 0.048, 0.115, 0.003, 0.003],
-    ['tone', 4420, 4120, 0.028, 0.088, 0.006, 0.002],
-    ['noise', 1540, 410, 0.18, 0.155, 0.032, 0.014],
+    ['noise', 1150, 480, 0.21, 0.068, 0, 0.004],
+    ['noise', 4320, 1740, 0.18, 0.065, 0.004, 0.005],
+    ['noise', 1410, 3490, 0.23, 0.103, 0.009, 0.039],
+    ['noise', 4450, 810, 0.31, 0.157, 0.033, 0.033],
+    ['tone', 2960, 2770, 0.049, 0.137, 0.053, 0.011],
+    ['tone', 4420, 4280, 0.025, 0.109, 0.055, 0.009],
+    ['noise', 2190, 495, 0.25, 0.157, 0.069, 0.015],
   ],
   // Sharp dagger impact accent: faster metallic entry transient and steel
   // edge bite atop a tighter low thump to distinguish melee hits from arrows.
@@ -233,6 +263,34 @@ const effects = {
     ['tone', 3460, 2740, 0.046, 0.082, 0.002, 0.001],
     ['tone', 184, 59, 0.34, 0.175, 0, 0.002],
     ['noise', 940, 215, 0.42, 0.195, 0.004, 0.003],
+    ['noise', 2850, 970, 0.21, 0.138, 0.027, 0.015],
+    ['noise', 560, 234, 0.29, 0.127, 0.036, 0.011],
+    ['tone', 2790, 2724, 0.033, 0.114, 0.052, 0.002],
+    ['noise', 4320, 1740, 0.119, 0.075, 0.053, 0.004],
+  ],
+  // The shorter return stroke drags over the material before the guard
+  // springs free. Keep that second event in the same spatial source.
+  backcut: [
+    ['noise', 3770, 1890, 0.39, 0.073, 0, 0.001],
+    ['tone', 1700, 1130, 0.076, 0.074, 0.002, 0.003],
+    ['tone', 142, 68, 0.237, 0.148, 0, 0.003],
+    ['noise', 720, 228, 0.31, 0.186, 0.006, 0.008],
+    ['noise', 2180, 690, 0.25, 0.109, 0.004, 0.033],
+    ['noise', 4890, 3280, 0.27, 0.067, 0.038, 0.001],
+    ['tone', 3120, 2960, 0.057, 0.143, 0.038, 0.002],
+    ['tone', 1970, 1920, 0.037, 0.112, 0.043, 0.004],
+  ],
+  // A glancing blade excites the same plate as an arrow but scrapes
+  // across the rim twice. Fracturing the last plate still takes priority.
+  parry: [
+    ['noise', 4850, 3150, 0.314, 0.042, 0, 0.001],
+    ['tone', 615, 577, 0.154, 0.262, 0.002, 0.001],
+    ['tone', 1861, 1842, 0.064, 0.195, 0.003, 0.001],
+    ['noise', 3100, 1600, 0.236, 0.126, 0.004, 0.024],
+    ['tone', 257, 146, 0.106, 0.083, 0.001, 0.004],
+    ['noise', 4970, 2690, 0.157, 0.069, 0.049, 0.003],
+    ['tone', 2562, 2514, 0.048, 0.18, 0.053, 0.002],
+    ['tone', 3810, 3785, 0.024, 0.147, 0.053, 0.002],
   ],
 } satisfies Record<string, Layer[]>
 export type Cue = keyof typeof effects
@@ -285,7 +343,9 @@ export function reflections(samples: Float32Array, rate: number, channel: number
     const spread = clamp((i / rate - 0.042) / 0.086, 0, 1)
     const noise = Math.sqrt(1 - spread) * (common() * 2 - 1) + Math.sqrt(spread) * (side() * 2 - 1)
     diffuse += 0.4 * (noise - diffuse)
-    samples[i] = diffuse * 0.029 * Math.exp((-14 * i) / rate) * Math.sqrt(48000 / rate)
+    // Lift only the decorrelated tail. The first arrivals localise the
+    // strike, while the softer lateral decay carries the scale of the room.
+    samples[i] = diffuse * (0.029 + 0.014 * spread) * Math.exp((-14 * i) / rate) * Math.sqrt(48000 / rate)
   }
   for (const [time, energy] of [
     [0.013, 0.36],
@@ -300,14 +360,19 @@ export function reflections(samples: Float32Array, rate: number, channel: number
 function wind(samples: Float32Array, rate: number, channel: number) {
   const random = rng(909 + channel)
   const body = rng(1148)
+  const overlap = Math.round(rate * 0.12)
+  // Fixed-bandwidth filtered noise loses power at higher device rates.
+  const level = Math.sqrt(rate / 48000)
   let air = 0,
+    canopy = 0,
     slow = 0,
     gust = 0,
     low = 0,
     swell = 0
-  for (let i = 0; i < samples.length; i++) {
+  for (let i = 0; i < samples.length + overlap; i++) {
     const noise = random() * 2 - 1
     air += Math.min(1, 2030 / rate) * (noise - air)
+    canopy += Math.min(1, 7200 / rate) * (noise - canopy)
     slow += Math.min(1, 430 / rate) * (air - slow)
     // The long wavelengths of the breeze arrive almost together at both
     // ears. A shared low band avoids an arbitrary lateral pull in quiet gaps.
@@ -315,8 +380,16 @@ function wind(samples: Float32Array, rate: number, channel: number) {
     gust += Math.min(1, 395 / rate) * (2 * body() - 1 - gust)
     low += Math.min(1, 925 / rate) * (gust - low)
     swell += Math.min(1, 31 / rate) * (noise - swell)
-    const seam = Math.min(1, i / 320, (samples.length - i - 1) / 320)
-    samples[i] = ((air - slow) * (0.067 + swell * 0.5) + low * 0.174) * seam
+    const rustle = (canopy - air) * (0.018 + 0.18 * swell)
+    const sample = ((air - slow) * (0.067 + swell * 0.5) + low * 0.174 + rustle) * level
+    if (i < samples.length) samples[i] = sample
+    else {
+      // Continue the noise stream over its own head at equal power.
+      // Fading both ends to silence produced a little gap every 3.9 s.
+      const j = i - samples.length
+      const phase = (Math.PI * 0.5 * j) / (overlap - 1)
+      samples[j] = samples[j] * Math.sin(phase) + sample * Math.cos(phase)
+    }
   }
 }
 

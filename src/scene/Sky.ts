@@ -105,6 +105,16 @@ void main() {
   float veil = smoothstep(0.40, 0.82, density) * smoothstep(0.11, 0.34, ray.y);
   float silver = exp2(-25.0 * (1.0 - dot(ray, moon)));
   color = mix(color, vec3(0.24, 0.36, 0.53) + silver * 0.34, veil * 0.17);
+  // Streaks of high cloud partly veil the bright lunar limb. Project onto
+  // the same layer so the wisps remain still when the player pans.
+  if (silver > .08) {
+    vec2 wisps = vec2(p.x-.37*p.y, .42*p.x+p.y)*vec2(2.4,9.4);
+    float strand = vapor(wisps+vec2(1.82*density,3.16*density));
+    float depth = smoothstep(.48,.82,.36*density+.64*strand);
+    float veilLight = smoothstep(.08,.95,silver)*depth;
+    vec3 scatter = mix(vec3(.19,.27,.39),vec3(.58,.72,.91),silver*silver);
+    color = mix(color, scatter, veilLight*.34*smoothstep(.14,.25,ray.y));
+  }
 
   // Long paths close to the horizon converge on the maze's fog color.
   float air = exp2(-24.0 * max(0.0, ray.y));

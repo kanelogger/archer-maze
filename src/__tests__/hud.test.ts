@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import { Scene } from '@babylonjs/core/scene'
-import { MAX_CHARGE, STEP } from '../config/balance'
+import { center } from '../core/maze'
+import { ASSASSIN_RANGE, MAX_CHARGE, STEP } from '../config/balance'
 import { aim } from '../core/collision'
 import { applyPower, createActor, die } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
@@ -17,7 +18,7 @@ import {
   killMarkup,
   layoutPlates,
   levelNoticeText,
-  meleeInRange,
+  meleeHighlights,
   playerSilhouette,
   rangeHint,
   StandingsDock,
@@ -378,22 +379,26 @@ it('shows assassin level-up speed notice and shares meleeTargets for crosshair h
   const game = new GameSimulation(3172742380, false, 'assassin')
   const [player, enemy] = game.actors
   game.actors.length = 2
-  player.yaw = 0
-  player.invulnerable = 0
+  Object.assign(player, center(game.maze.plazas[0]), { yaw: 0, invulnerable: 0 })
   enemy.invulnerable = 0
   enemy.x = player.x
   enemy.z = player.z + 2.2
-  expect(meleeInRange(game, player)).toBe(true)
+  expect(meleeHighlights(game, player)).toEqual([enemy])
 
-  enemy.z = player.z + 3.0
-  expect(meleeInRange(game, player)).toBe(false)
+  enemy.z = player.z + 3.5
+  expect(meleeHighlights(game, player)).toEqual([enemy])
+  enemy.invulnerable = 1
+  expect(meleeHighlights(game, player)).toEqual([])
+  enemy.invulnerable = 0
+  enemy.z = player.z + ASSASSIN_RANGE + 0.01
+  expect(meleeHighlights(game, player)).toEqual([])
 
   enemy.z = player.z - 1.0
-  expect(meleeInRange(game, player)).toBe(false)
+  expect(meleeHighlights(game, player)).toEqual([])
 
   enemy.z = player.z + 1.5
   player.role = 'archer'
-  expect(meleeInRange(game, player)).toBe(false)
+  expect(meleeHighlights(game, player)).toEqual([])
 })
 
 it('formats recap accuracy separately for assassin cleave and archer bow shots', () => {

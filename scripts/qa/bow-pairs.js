@@ -73,10 +73,10 @@
     game.maze.walls.fill(0)
     audio.ctx = graph
     audio.prepare(graph)
-    for (let n = 0; n < 60 && (audio.layered.size < 2 || audio.accents.size < 5); n++) {
+    for (let n = 0; n < 60 && !audio.foleyReady; n++) {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
-    if (audio.layered.size !== 2 || audio.accents.size !== 5) throw Error('missing local foley')
+    if (!audio.foleyReady) throw Error('missing local foley')
     // Disable only the new material response in the control condition.
     if (audio.bows.length !== 7) throw Error('missing bow bank')
     if (t.mode === 'shared') audio.bows = []
@@ -96,8 +96,7 @@
       const actor = t.pair[t.swap ? 1 - i : i]
       const x = origin.x + (i ? 1 : -1) * 3 * Math.sin(angle)
       const z = origin.z + 3 * Math.cos(angle)
-      game.arrows.push({ owner: actor, age: 0, velocity: { x: 0, y: 0, z: t.speed } })
-      audio.play({ type: 'shot', actor, x, y: 1.32, z }, listener)
+      audio.play({ type: 'shot', actor, x, y: 1.32, z, shotSpeed: t.speed }, listener)
     }
     if (audio.volley.length !== 2) throw Error('second bow not scheduled')
     if (clash) {

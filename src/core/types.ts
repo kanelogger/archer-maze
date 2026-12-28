@@ -69,10 +69,13 @@ export interface GameEvent extends Vec2 {
   actor: number // victim for hurt and kill, owner for shot, slash and impact
   source?: number // attacker
   value?: number // XP gained or damage
+  crystal?: Crystal // Last position of a collected gem. Absent on converted powers.
+  shotSpeed?: number // Launch speed survives even if the first sweep consumes the arrow.
   power?: Power
   hit?: Vec3
   armorLost?: number
   armorBroken?: boolean
+  lethal?: boolean // Outcome at contact, before any later hit on the same actor.
   y?: number
   yaw?: number
   side?: -1 | 1

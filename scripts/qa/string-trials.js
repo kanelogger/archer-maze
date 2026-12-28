@@ -296,8 +296,8 @@
     if (t.name.startsWith('wall')) walls[tile + SIZE] = 1
     audio.ctx = graph
     audio.prepare(graph)
-    for (let j = 0; j < 35 && (audio.layered.size < 2 || audio.accents.size < 5); j++) await new Promise((r) => setTimeout(r, 10))
-    if (audio.layered.size !== 2 || audio.accents.size !== 5) throw Error('Local foley failed to load')
+    for (let j = 0; j < 35 && !audio.foleyReady; j++) await new Promise((r) => setTimeout(r, 10))
+    if (!audio.foleyReady) throw Error('Local foley failed to load')
     // Fixed pre-mix template captured before the first scene is started.
     // Only this copy and the two final output channels enter the detector.
     if (!detect) detect = createDetector(audio.buffers.get('shot').getChannelData(0).slice())
@@ -318,21 +318,10 @@
         game.tick += 12
         audio.update(game)
       } else if (task.type === 'shot') {
-        game.arrows.push({
-          id: 1,
-          owner: task.actor,
-          age: 0,
-          damage: 1,
-          x: origin.x,
-          z: origin.z + t.distance,
-          y: 1.32,
-          velocity: { x: 0, y: 0, z: -t.speed },
-        })
         audio.play(
-          { type: 'shot', actor: task.actor, x: origin.x, z: origin.z + t.distance, y: 1.32 },
+          { type: 'shot', actor: task.actor, x: origin.x, z: origin.z + t.distance, y: 1.32, shotSpeed: t.speed },
           player,
         )
-        game.arrows.length = 0
       } else {
         const playerCue = task.actor === 0
         const angle = (task.bearing - t.angle) * rad

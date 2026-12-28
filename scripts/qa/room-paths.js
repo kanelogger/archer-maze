@@ -43,10 +43,10 @@
     }
     sound.ctx = graph
     sound.prepare(graph)
-    for (let i = 0; i < 60 && (sound.layered.size < 2 || sound.accents.size < 5); i++) {
+    for (let i = 0; i < 60 && !sound.foleyReady; i++) {
       await new Promise(r => setTimeout(r, 10))
     }
-    if (sound.layered.size !== 2 || sound.accents.size !== 5) throw Error('Missing local foley')
+    if (!sound.foleyReady) throw Error('Missing local foley')
     sound.start(game)
     const air = sound.room.air.level.gain
     air.cancelScheduledValues(0)

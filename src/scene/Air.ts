@@ -74,13 +74,19 @@ export function lampGlass(scene: Scene) {
         vec2 cell=vec2(arc*5.,offset.y*55.);
         float dust=glassNoise(floor(cell*5.+seed));
         float residue=(.06+.21*(1.-clear))*(.37+.63*glassNoise(floor(cell)));
-        float reflection=smoothstep(.91,.992,abs(x));
-        vec3 cold=vec3(.32,.46,.59)*reflection+.18*pow(max(0.,1.-abs(x-.79)*13.),2.);
+        // Thin vertical streaks of cold light slide with the glass curvature.
+        // Soot around the cap softens them as it does the flame behind it.
+        float reflection=smoothstep(.9,.992,abs(x));
+        float roll=x+.008*(dust-.5)+.014*sin(offset.y*32.+seed);
+        float strip=exp2(-564.*(roll-.743)*(roll-.743))+.74*exp2(-300.*(roll+.86)*(roll+.86));
+        vec3 cold=vec3(.24,.37,.55)*reflection+vec3(.13,.22,.34)*strip*clear;
         color=mix(color,color*(.86+.14*clear-residue-.096*dust)+cold,near);
       }
       vec3 high=max(vec3(0.),color-.77);
       color=min(color,vec3(.77))+.22*(1.-exp(-high/.22));
-      float transmission = exp(-.00123 * dot(sight, sight));
+      // The small luminous wick remains visible through a longer column
+      // of mist than the surrounding stone. Ease into the same distant haze.
+      float transmission = exp(-.00061 * dot(sight, sight));
       gl_FragColor = vec4(mix(haze, color, transmission), 1.);
     }
   `
@@ -169,7 +175,9 @@ void main(){
     float scatter;
     if (radii.x > .3) {
       // Broad amber scattering with a tighter core around the glass.
-      scatter = .16 * exp2(-5.8 * r2) + .11 * exp2(-34. * r2);
+      visible = nearFade * (1. - smoothstep(13., 44., distanceToEye));
+      float core = smoothstep(9., 27., distanceToEye);
+      scatter = .15 * exp2(-5.8 * r2) + (.12 + .17 * core) * exp2(-34. * r2);
     } else if (radii.x > .05) {
       scatter = .33 * exp2(-6. * r2) + 1.4 * exp2(-86. * r2);
     } else {
@@ -271,8 +279,9 @@ export class Air {
       this.haze.add(p, p.rx, p.ry * (1 + 0.18 * Math.sin(0.66 * t + p.phase)), p.rz, p.tint)
     }
     for (const a of this.lamps) {
-      if (distanceSq(a, eye) > VISION ** 2 || !hasLineOfSight(this.game.maze, eye, a)) continue
-      this.lantern(a, t)
+      const dist = distanceSq(a, eye)
+      if (dist > 46 ** 2 || !hasLineOfSight(this.game.maze, eye, a)) continue
+      this.lantern(a, t, dist <= VISION ** 2)
     }
     for (const f of this.flies) {
       if (distanceSq(f, eye) > VISION ** 2) continue
@@ -291,7 +300,7 @@ export class Air {
     this.motes.flush()
   }
 
-  private lantern(a: Lamp, t: number) {
+  private lantern(a: Lamp, t: number, nearby: boolean) {
     const { nx, nz, phase } = a
     const at = (depth: number, side: number, rise: number) => ({
       x: a.x + nx * depth + nz * side,
@@ -300,6 +309,7 @@ export class Air {
     })
     const pulse = 0.87 + 0.08 * Math.sin(t * 11 + a.z) + 0.044 * Math.cos(t * 17 + a.x)
     this.motes.add(at(-0.205, 0, 0), 0.67, 0.75, 0.67, amber(pulse, 137, 50))
+    if (!nearby) return
     for (let i = 0; i < 12; i++) {
       const h = phase + i * 4.117
       const u = t * (0.25 + 0.012 * i) + h

@@ -5,12 +5,20 @@ import { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import type { Scene } from '@babylonjs/core/scene'
 import { COOLDOWN, MAX_CHARGE } from '../config/balance'
-import { clamp, distanceSq, rng } from '../core/math'
+import { clamp, rng } from '../core/math'
 import type { Actor } from '../core/types'
 import type { Lighting } from './Lighting'
+import weaponLight from './glsl/weapon.glsl?raw'
+import yewGrain from './glsl/yew.glsl?raw'
 import { media } from '../media'
 import { gloveInput, gloveSurface, type Glove } from './GloveSurface'
 import { HandPattern, linenFold, type HandPiece, type Section as Row } from './ViewHands'
+import { STILL_HANDS } from './Footwork'
+
+const nockZ = -0.234,
+  drawZ = -0.437
+const restX = 0.031,
+  restY = 0.074
 
 // A dedicated view model. Preserve its perspective and self-occlusion, but
 // reserve a thin slice of depth just beyond the camera near plane for it.
@@ -67,11 +75,12 @@ varying float hand;
 varying vec3 glove, hidePos, planeWeight;
 uniform mat4 view;
 uniform vec3 moon;
-uniform vec4 beacons[3];
 uniform sampler2D hideTex, clothTex;
-uniform float claw, pull;
-float sat(float v) { return clamp(v,0.,1.); }
-float sq(float v) { return v*v; }
+uniform float claw, pull, loaded;
+uniform vec3 grip;
+uniform mat4 pose;
+${weaponLight}
+${yewGrain}
 float stripeAt(float dist, float radius) {
   float pixel = max(.000001, .65 * fwidth(dist));
   return 1. - smoothstep(radius - pixel, radius + pixel, abs(dist));
@@ -95,20 +104,6 @@ float barbs(float u) {
   float value=mix(tone.x,tone.y,smoothstep(.08,.9,fract(u)));
   return (value-.5)*(1.-smoothstep(.36,1.,fwidth(u)));
 }
-// Same microfacet model and film response as the world materials. The
-// geometric normal variance broadens highlights on subpixel gilt edges.
-vec3 response(vec3 L, vec3 V, vec3 N, vec3 base, float rough, float metal) {
-  float nl = sat(dot(N,L)), nv = max(.05, dot(N,V));
-  vec3 H = normalize(L+V);
-  float nh = sat(dot(N,H)), a2 = sq(sq(rough));
-  float D = a2 / (3.14159 * sq(nh*nh*(a2-1.)+1.));
-  float k = sq(rough+1.)*.125;
-  float masking = .25/(mix(nl,1.,k)*mix(nv,1.,k));
-  vec3 f0 = mix(vec3(.045),base,metal);
-  vec3 fresnel = f0+(1.-f0)*pow(1.-sat(dot(V,H)),5.);
-  float spec = D*masking;
-  return nl*((1.-metal)*(1.-fresnel)*base/3.14159 + (spec/(1.+.25*spec))*fresnel);
-}
 void main(){
   vec3 v = normalize(-point);
   vec3 n = normalize(surface);
@@ -116,7 +111,7 @@ void main(){
   float detail = texture2D(hideTex,grain).g;
   float scuff = texture2D(hideTex,2.36*grain+vec2(.26,.14)).r;
   float cleft=0., tuck=0., ridge=0., stitches=0., compression=0.;
-  float nap=0., patina=0.;
+  float nap=0., patina=0., gusset=0., tab=0.;
   if(glove.y > .5) {
     // Rest-space triplanar grain continues across the finger webs. A finer
     // projection brings up pores in grazing light without a second texture.
@@ -141,6 +136,41 @@ void main(){
     tuck=panel*fold*(.4+.42*load);
     ridge=panel*(.71*stripeAt(joint-.031,.011)+.54*stripeAt(joint-.068,.006)
         +.38*stripeAt(abs(edge)-.011,.004));
+    // Piecework in millimetres on the relaxed glove follows the deformation
+    // without jumping between the UV charts at the finger roots.
+    vec3 p=hidePos*(1000./8.3)-hand*vec3(31.,74.,-234.);
+    if(hand>.5){
+      float back=smoothstep(34.,51.,p.x)*(1.-smoothstep(77.,88.,p.x));
+      float web=smoothstep(-14.,7.,p.y)*back;
+      float flap=p.z+59.-.021*sq(p.x-58.)-.074*p.y+nap*1.5;
+      float channel=web*stripeAt(flap,1.23);
+      float lip=web*stripeAt(flap+2.06,.58);
+      gusset=web*smoothstep(-1.2,1.3,flap);
+      cleft+=.77*channel;
+      ridge+=.54*lip;
+      float row=(p.x-.12*p.y+.065*p.z)/2.78;
+      stitches+=.57*lip*stripeAt(flap+2.06,.35)*waxedThread(row);
+      // The saddle stitch turns around the thumb. Its inner edge darkens
+      // where the thumb pad presses into the side of the index finger.
+      float thumb=p.z+13.+.48*(p.x-47.)+.015*sq(p.x-47.);
+      float pad=smoothstep(40.,48.,p.x)*(1.-smoothstep(71.,83.,p.x))*smoothstep(-6.,9.,p.y);
+      float binding=pad*stripeAt(thumb-.74,1.14);
+      cleft+=.64*binding;
+      tuck+=.44*pad*stripeAt(thumb+7.,4.6);
+      stitches+=.61*binding*stripeAt(thumb-.72,.38)*waxedThread((p.x-.42*p.z)/3.48);
+      // The serving bears against a dark, replaceable fingertip facing.
+      float tip=grain.y+.15*grain.x+.015*nap;
+      tab=panel*smoothstep(.605,.63,tip);
+      cleft+=.54*panel*stripeAt(tip-.62,.015);
+      stitches+=.68*panel*stripeAt(tip-.641,.0046)*waxedThread((p.y-.61*p.z)/3.7);
+    }
+    float pinch=along-mix(.59,.456,hand)-.078*grain.x-.006*load;
+    float folds=stripeAt(pinch+.043,.009)+.51*stripeAt(pinch+.077,.006);
+    tuck+=panel*folds*(.22+.25*load);
+    ridge+=.42*panel*stripeAt(pinch+.025,.008);
+    stitches=sat(stitches);
+    cleft=sat(cleft);
+    tuck=sat(tuck);
   } else if(dye.w>6.5 && dye.w<8.5) {
     nap=texture2D(hideTex,grain*vec2(3.,3.7)+vec2(.17,.63)).g-.24;
     patina=texture2D(hideTex,grain*vec2(1.,.49)+vec2(.38,.26)).g-.24;
@@ -159,6 +189,17 @@ void main(){
       float stud=(grain.y-.2924)/.0918;
       float eyelet=length(vec2(seam-.31,(fract(stud+.5)-.5)*.56));
       tuck=bound*stripeAt(eyelet,.083);
+      // A rolled forearm guard protects the bow arm against string slap.
+      // The two leather returns flatten underneath the retaining cuffs.
+      float guard=(1.-hand)*smoothstep(.17,.24,grain.y)*(1.-smoothstep(.79,.84,grain.y));
+      float angle=abs(fract(grain.x+.5)-.5)*6.28318;
+      float guardEdge=angle-.723+.084*sin(grain.y*5.41)+.017*nap;
+      gusset=guard*smoothstep(.0,.10,guardEdge);
+      cleft+=.67*guard*stripeAt(guardEdge,.036);
+      ridge+=.42*guard*stripeAt(guardEdge+.065,.026);
+      float puncture=guard*stripeAt(guardEdge+.102,.032);
+      tuck+=.46*puncture;
+      stitches+=.9*puncture*waxedThread(grain.y*59.+.75*guardEdge);
     } else {
       cleft=.6*stripeAt(abs(abs(grain.y-.0578)-.0374)-.009,.0028);
     }
@@ -188,9 +229,12 @@ void main(){
     rough = .89;
   } else if(dye.w < 1.5 || (dye.w > 6.5 && dye.w < 8.5)) {
     float wear = smoothstep(.26,.52,scuff);
-    base *= .46 + 1.81 * detail + .17*wear;
+    base *= .42 + 1.75 * detail + .16*wear;
+    base *= mix(vec3(1.),vec3(.79,1.,1.21),glove.y);
     base *= clamp(.98+.82*patina+.59*nap+.084*ridge-.35*cleft-.228*tuck,.43,1.29);
-    base = mix(base,vec3(.493,.322,.178)*(.89+.28*wear),.84*stitches);
+    base*=mix(vec3(1.),vec3(.65,.74,.8),gusset);
+    base*=mix(vec3(1.),vec3(.58,.66,.72),tab);
+    base=mix(base,vec3(.484,.347,.219)*(.89+.28*wear),.81*stitches);
     // Polished pressure points and dry, open-grained areas have distinct
     // highlights. Leave the seam dull even in the nearest lantern pool.
     rough = clamp(mix(.744,.461,wear)-.093*compression+.14*cleft+.09*tuck-.54*nap,.36,.92);
@@ -204,10 +248,9 @@ void main(){
       goldLine = stripeAt(motif-.028,.00165)+stripeAt(motif-.015,.0007);
     }
   } else if(dye.w < 2.5 || dye.w > 8.5) {
-    float knot = texture2D(hideTex,grain*vec2(1.,.23)).r;
-    float rings = sin(171.*grain.x + 13.*knot + 2.3*sin(grain.y*4.)) * (1.-smoothstep(.014,.031,fwidth(grain.x)));
-    base *= .43 + 1.39 * knot + .095*rings;
-    rough = .67;
+    vec4 wood=varnishedYew(hideTex,grain);
+    base*=wood.rgb*vec3(.87,1.,1.08);
+    rough=wood.w;
     if (dye.w > 8.5) {
       float crossGrain = abs(sin(6.28318*grain.x));
       goldLine = stripeAt(crossGrain-.81,.044);
@@ -218,31 +261,31 @@ void main(){
   }
   goldLine=sat(goldLine);
   vec3 goldTint = dye.w > 6.5 ? vec3(.88,.59,.21) : dye.rgb;
-  base = mix(base,goldTint*(.62+1.27*detail),goldLine);
-  metal = .77*goldLine;
-  rough = mix(rough,.25+detail*.34,goldLine);
+  // Fine polish marks cross the turned cuffs. Recesses that see less
+  // handling keep their darker oxide, especially near the inlaid wire.
+  float polish = smoothstep(.16,.45,detail*.68+scuff*.32);
+  vec3 patinated = mix(vec3(.54,.43,.38),vec3(1.,1.01,1.06),polish);
+  base = mix(base,goldTint*patinated,goldLine);
+  metal = (.71+.18*polish)*goldLine;
+  rough = mix(rough,.45-.22*polish,goldLine);
   rough = min(.98,rough+.23*sat(length(fwidth(n))));
   base = pow(clamp(base,0.,1.),vec3(2.2));
   float up = .5 + .5*dot(n,cameraBasis[1]);
-  vec3 sky = mix(vec3(.135,.164,.224),vec3(.365,.57,.92),up);
-  vec3 lit = base * (.8 * sky + mix(vec3(.18,.12,.08),vec3(.36,.43,.55),up));
-  lit += vec3(1.55,2.01,2.73)*response(light,v,n,base,rough,metal);
-  vec3 bounce = cameraBasis*normalize(vec3(-.3,.72,-.53));
-  lit += .53*vec3(.69,.85,1.)*response(bounce,v,n,base,rough,metal);
-  lit += sky * (.16*grazing+.21*metal*base+.015)*sq(1.-rough);
+  vec3 lit=lightWeapon(v,n,base,rough,metal);
+  // In close view the drawn arrow no longer exists in the world rig.
+  // Reconstruct its emitting point from the same flex as the shaft.
+  vec3 tip = grip + mat3(pose)*vec3(${restX},${restY},${nockZ + .899} + (${drawZ})*pull);
+  vec3 offset = tip-point;
+  float radius2 = max(.0001,dot(offset,offset));
+  float spill = loaded*pow(sat(pull),2.)*sq(sat(1.-radius2/.29))/(.052+radius2);
+  vec3 crystalLight = mix(vec3(.025,.69,1.),vec3(1.,.14,.028),claw);
+  lit += crystalLight*spill*.109*(response(offset*inversesqrt(radius2),v,n,base,rough,metal)+.025*base);
   if(dye.w < .5) lit += vec3(.11,.21,.32)*grazing*(.19+.58*up);
-  for(int i=0; i<3; ++i){
-    if(beacons[i].w <= 0.) continue;
-    vec3 offset = (view*vec4(beacons[i].xyz,1.)).xyz-point;
-    float d2 = max(.001,dot(offset,offset));
-    float falloff = sq(sat(1.-d2/21.16))/(.76+d2);
-    vec3 source = beacons[i].w * falloff * vec3(10.,3.32,.66);
-    lit += source * (response(offset*inversesqrt(d2),v,n,base,rough,metal)+.019*base);
-  }
+  // Hand contact and material occlusion are applied after lighting.
   lit *= 1.23*glove.x;
   lit *= (1.-.29*cleft-.16*tuck+.18*stitches)*(1.-.17*compression*(1.-glove.y));
   lit = pow(clamp((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14),0.,1.),vec3(.454545));
-  if(dye.w > 3.5 && dye.w < 4.5) lit = mix(dye.rgb,lit,.36) * (.65 + .34*diffuse + .055*sin(255.*grain.y));
+  if(dye.w > 3.5 && dye.w < 4.5) lit = mix(dye.rgb,lit,.48) * (.57 + .32*diffuse*handSun + .055*sin(255.*grain.y));
   if(dye.w > 4.5 && dye.w < 5.5) {
     vec3 crystal = mix(vec3(.22,.87,1.), vec3(1.,.17,.055), claw);
     lit = crystal*(.62+.17*pull+.19*diffuse) + vec3(.39)*pow(glint,5.) + .16*grazing;
@@ -279,16 +322,23 @@ const leather = 0x633827,
   darker = 0x3c201a,
   gold = 0xe9ad50,
   copper = 0xb57534
-const nockZ = -0.234,
-  drawZ = -0.437
-const restX = 0.031,
-  restY = 0.074
 const still = V.Zero()
 const row = (p: V, width: number, depth = width, motion = still): Row => ({ p, width, depth, motion })
 
 function makeHand(draw: boolean) {
   const origin = draw ? new V(restX, restY, nockZ) : still
   return { origin, pattern: new HandPattern(draw, origin, draw ? new V(0, 0, drawZ) : still) }
+}
+
+// Both weapon rigs use a closed grip. Keep its immutable CPU surface
+// separate from the WebGL resources owned by a single match.
+let gripSkin: Glove | undefined
+export function closedGrip() {
+  if (!gripSkin) {
+    const { pattern, origin } = makeHand(false)
+    gripSkin = prepared.get(false) ?? gloveSurface(gloveInput(pattern, origin))
+  }
+  return gripSkin
 }
 
 // While the menu is visible, move iso-surface extraction off the UI thread.
@@ -581,7 +631,7 @@ class BowGeometry {
   private hand(draw: boolean) {
     const { origin, pattern } = makeHand(draw)
     const finishes = { fabric, hide, brass, vambrace, cuff }
-    const skin = prepared.get(draw) ?? gloveSurface(gloveInput(pattern, origin))
+    const skin = draw ? prepared.get(draw) ?? gloveSurface(gloveInput(pattern, origin)) : closedGrip()
     this.gloves.push({ skin, origin, draw, shade: pattern.contactShade() })
     for (const piece of pattern.pieces) {
       if (piece.profile === 'finger' || piece.profile === 'palm') continue
@@ -694,8 +744,6 @@ export class ViewBow {
   private raised = 0
   private previousCharge = 0
   private releaseCharge = 0
-  private readonly beacons = new Array<number>(12).fill(0)
-  private readonly nearest = new Array<number>(3)
 
   constructor(
     scene: Scene,
@@ -716,7 +764,9 @@ export class ViewBow {
           'projection',
           'view',
           'moon',
+          'handSun',
           'beacons',
+          'handColors',
           'pose',
           'grip',
           'pull',
@@ -744,34 +794,7 @@ export class ViewBow {
     this.mesh.material = this.material
   }
 
-  private illuminate(actor: Actor, time: number) {
-    // Keep the nearest lamp positions in world coordinates. The shader
-    // converts them with the same view matrix used to render the scene.
-    const ranks = this.nearest,
-      data = this.beacons
-    ranks.fill(36)
-    data.fill(0)
-    for (const lamp of this.light.lamps) {
-      const d = distanceSq(actor, lamp)
-      if (d >= ranks[2]) continue
-      let i = 2
-      while (i > 0 && d < ranks[i - 1]) {
-        ranks[i] = ranks[i - 1]
-        data.copyWithin(i * 4, (i - 1) * 4, i * 4)
-        i--
-      }
-      ranks[i] = d
-      const k = 4 * i
-      data[k] = lamp.x
-      data[k + 1] = lamp.y
-      data[k + 2] = lamp.z
-      data[k + 3] =
-        (1 - d / 196) * (1 + 0.045 * Math.sin(time * 11 + lamp.z) + 0.025 * Math.cos(time * 17 + lamp.x))
-    }
-    this.material.setArray4('beacons', data)
-  }
-
-  render(actor: Actor, time: number, mix: number) {
+  render(actor: Actor, time: number, mix: number, carry = STILL_HANDS) {
     const visible = mix > 0 && actor.hp > 0
     this.mesh.setEnabled(visible)
     const dt = clamp(time - this.previous, 0, 0.1)
@@ -783,9 +806,12 @@ export class ViewBow {
     this.previousCharge = charge
     this.raised += ((actor.charging || age < 0.11 ? 1 : 0) - this.raised) * (1 - Math.exp(-dt * 19))
     if (!visible) return
-    this.illuminate(actor, time)
+    this.material.setArray4('beacons', this.light.handLamps)
+    this.material.setArray3('handColors', this.light.handColors)
+    this.material.setFloat('handSun', this.light.handSun)
 
-    const motion = clamp(Math.hypot(actor.vx, actor.vz) / actor.speed, 0, 1)
+    const { moving, stride, lateral, depth } = carry
+    const motion = moving * (1 - 0.58 * this.raised)
     const relax = actor.cooldown > 0 ? this.releaseCharge * Math.exp(-30 * age) * Math.cos(77 * age) : 0
     const recoil = actor.cooldown > 0 ? Math.sin((Math.PI * age) / COOLDOWN) : 0
     const recover = clamp(1 - actor.cooldown / 0.115, 0, 1)
@@ -793,15 +819,18 @@ export class ViewBow {
     const raised = this.raised
     // Keep the grip, arrow and release motion visible when drawing through
     // a fast turn. Use the existing arm lift so re-aiming stays continuous.
-    const lower = Math.min(1 - clamp(mix, 0, 1), 0.75 - 0.33 * raised) ** 2
+    // Let the empty grip descend after release even while the drawing
+    // arm is still high. Leave the nock, pull and recoil clocks untouched.
+    const support = actor.cooldown ? 1 - clamp(age / 0.1, 0, 1) : 1
+    const lower = Math.min(1 - clamp(mix, 0, 1), 0.75 - 0.33 * raised * support) ** 2
     this.grip.set(
-      -0.31 + 0.128 * raised + 0.014 * Math.sin(time * 8) * motion - 0.18 * lower,
+      -0.31 + 0.128 * raised + 0.014 * Math.sin(stride - 0.53) * motion - 0.18 * lower + 0.018 * lateral,
       -0.24 +
         0.081 * raised +
-        0.009 * motion * Math.sin(time * 16) +
+        0.009 * motion * Math.cos(2 * stride - 1.06) +
         0.003 * Math.cos(time * 3) -
         1.22 * lower,
-      0.916 + 0.009 * raised + 0.024 * recoil,
+      0.916 + 0.009 * raised + 0.024 * recoil + 0.021 * depth,
     )
     Quaternion.RotationYawPitchRoll(
       0.04 + 0.028 * raised,
@@ -819,6 +848,7 @@ export class ViewBow {
   }
 
   dispose() {
+    this.mesh.setEnabled(false)
     this.mesh.dispose()
     this.material.dispose()
     for (const map of this.owned) map.dispose()

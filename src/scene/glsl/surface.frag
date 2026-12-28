@@ -24,6 +24,8 @@ float sq(float v){return v*v;}
 float sat(float v){return clamp(v,0.,1.);}
 float hash(vec2 p){return fract(52.982*fract(dot(p,vec2(.06711056,.00583715))));}
 
+#ifdef CLOAK
+varying vec4 fittings;
 // Short-range occlusion between items of equipment and the cloth beneath.
 float seam(vec3 p,vec3 a,vec3 b,float r){
   vec3 d=b-a;
@@ -31,23 +33,23 @@ float seam(vec3 p,vec3 a,vec3 b,float r){
   return 1.-smoothstep(.62*r,1.82*r,length(p-closest));
 }
 float clothContact(){
-  vec4 body=figures[0];
-  float best=100.;
-  for(int i=0;i<8;i++){
-    vec2 dx=figures[i].xz-pos.xz;
-    float ds=dot(dx,dx);
-    if(ds<best){ body=figures[i]; best=ds; }
+  vec3 p=fittings.xyz;
+  float kit;
+  if(fittings.w>.5){
+    float pack=seam(p,vec3(.15,.91,-.19),vec3(-.13,1.36,-.255),.103);
+    float clasp=seam(p,vec3(-.13,.96,-.125),vec3(.17,1.33,-.20),.051);
+    kit=max(pack,clasp);
+  }else{
+    // Fold around the crossing so both shoulders and both belt loops
+    // share one continuous projection of the empty sheaths.
+    vec3 crossed=vec3(abs(p.x),abs(p.y-1.15),p.z);
+    kit=seam(crossed,vec3(0.,0.,-.172),vec3(.161,.215,-.149),.077);
   }
-  if(body.y<.5)return 1.;
-  vec2 dp=(pos.xz-body.xz)/body.y;
-  vec2 fwd=vec2(sin(body.w),cos(body.w));
-  vec3 p=vec3(dot(dp,vec2(fwd.y,-fwd.x)),pos.y/body.y,dot(dp,fwd));
-  float pack=seam(p,vec3(.15,.91,-.19),vec3(-.13,1.36,-.255),.103);
-  float clasp=seam(p,vec3(-.13,.96,-.125),vec3(.17,1.33,-.20),.051);
   float cinch=1.-smoothstep(.035,.11,abs(p.y-.94));
   float collar=1.-smoothstep(.054,.143,abs(p.y-1.45));
-  return 1.-.61*max(max(pack,clasp),max(cinch,collar));
+  return 1.-.61*max(kit,max(cinch,collar));
 }
+#endif
 
 // Soft contact shadows for local, moving light. Integrate only along the actual
 // fragment-to-light segment. A character behind the emitter casts no shadow.
@@ -87,23 +89,42 @@ float throughMaze(vec3 ray) {
 }
 
 #if defined(PAVING) || defined(IRON) || defined(BRASS)
-uniform sampler2D skyImage;
-uniform vec4 skyFrame;
-// Reflected longitude is relative to the actual moon in this seeded sky.
-// At oblique directions fall back to the diffuse cloud bank.
-vec3 skyReflection(vec3 dir,float blur,vec3 cloud) {
-  float longitude=atan(dir.x*moon.z-dir.z*moon.x,dot(dir.xz,moon.xz)+.000001);
-  float latitude=asin(clamp(dir.y,-1.,1.));
-  vec2 skyUv=skyFrame.xy+vec2(longitude,3.*(skyFrame.w-latitude))*skyFrame.z/(2.*PI);
-  vec3 skyLight=textureLod(skyImage,skyUv,blur).rgb;
-  float sector=1.-smoothstep(.87,1.12,abs(longitude));
-  float visible=smoothstep(.13,.29,dir.y)*sector;
-  return mix(cloud,skyLight*skyLight*1.46,visible);
-}
+/* REFLECTION */
 #endif
 
 #ifdef PAVING
 uniform sampler2D masonry;
+uniform vec3 reflectedDyes[8];
+// Below the surface roughness limit, the reflected cloak and scarf merge
+// into soft bands. Intersect the closest visible body before the wall.
+// The axis and scale are the same as for the moving local-light shadows.
+vec3 reflectedCloth(vec3 ray, vec3 background, float limit) {
+  float inv=1./max(.001,dot(ray.xz,ray.xz));
+  float nearest=min(limit,9.);
+  vec3 shade=background;
+  for(int i=0;i<8;++i){
+    vec2 delta=figures[i].xz-pos.xz;
+    float t=dot(ray.xz,delta)*inv;
+    float s=figures[i].y;
+    if(t<=.015 || t>=nearest || s<.5 || reflectedDyes[i].r<=0.)continue;
+    float y=t*ray.y/s;
+    if(y<0. || y>=1.9)continue;
+    float lateral=length(delta-ray.xz*t)/s;
+    if(lateral>.59)continue;
+    vec2 front=vec2(sin(figures[i].w),cos(figures[i].w));
+    float side=abs(dot(front,ray.xz))*sqrt(inv);
+    float width=.17+.095*side*smoothstep(.55,1.18,y)-.055*smoothstep(1.4,1.64,y);
+    float edge=.045+min(.24,.051*t);
+    float silhouette=(1.-smoothstep(width-edge,width+edge,lateral))*(1.-smoothstep(1.7,1.9,y));
+    if(silhouette<.01)continue;
+    vec3 cloak=mix(vec3(.023,.013,.009),vec3(.011,.02,.043),smoothstep(.15,.72,y));
+    float collar=1.-smoothstep(.054,.153+.018*t,abs(y-1.45));
+    vec3 cloth=mix(cloak,.22*reflectedDyes[i],collar);
+    shade=mix(background,cloth,silhouette*(1.-smoothstep(4.,9.,t)));
+    nearest=t;
+  }
+  return shade;
+}
 // Trace the reflected ray through the same grid as the collision walls.
 // The centre of each 4.5 m cell in the AO atlas is unambiguously solid or
 // open. No screen-space history, second camera or extra geometry pass.
@@ -126,14 +147,15 @@ vec3 reflection(vec3 dir, float blur){
       vec2 wallUv=vec2(alongX?q.z:q.x,height)/vec2(5.27,3.92);
       vec3 stone=textureLod(masonry,wallUv,blur+1.5).rgb;
       stone=stone*stone*vec3(.28,.42,.65)*(.45+.12*height);
-      return mix(stone,air,smoothstep(5.,17.,dist));
+      return reflectedCloth(dir,mix(stone,air,smoothstep(5.,17.,dist)),dist);
     }
   }
-  return skyReflection(dir,blur,air);
+  return reflectedCloth(dir,skyReflection(dir,blur,air),17.);
 }
 #endif
 
 /* ASHLAR */
+/* YEW */
 
 // Short-range relief mapping. Only displace in the tangent plane, and keep
 // the nominal stone face at the collision boundary, including at glancing angles.
@@ -220,6 +242,27 @@ float shadow(vec3 n) {
   return mix(lit/weights,.58,smoothstep(.82,1.,edge));
 }
 
+// Integrate the first metres of air between the eye and the visible surface.
+// The same moon map that lights the ground cuts shafts through the openings.
+// Beyond its stabilized footprint converge to the sky's average visibility.
+float moonThroughAir(vec3 viewDir,float range,float jitter){
+  vec3 along=vec3(dot(viewDir,rightAxis),dot(viewDir,upAxis),-dot(viewDir,moon))/vec3(34.,34.,104.);
+  vec3 eye=.5*(shadowPoint+1.)+along*range;
+  float stride=min(17.,range)*.2;
+  vec3 stepRay=along*stride;
+  vec3 p=eye-stepRay*(.5+.39*jitter);
+  float light=0.;
+  for(int i=0;i<5;i++){
+    vec2 sampleDepth=textureLod(moonDepth,clamp(p.xy,.001,.999),0.).rg;
+    float distanceToLight=104.*(sampleDepth.r+sampleDepth.g/255.-p.z);
+    float edge=max(abs(p.x-.5),abs(p.y-.5));
+    float visible=smoothstep(-.075,.08,distanceToLight);
+    light+=mix(visible,.58,smoothstep(.4,.49,edge));
+    p-=stepRay;
+  }
+  return light*.2;
+}
+
 vec3 relief(vec3 n, vec2 uv, float strength) {
   // Use symmetric texel differences instead of the constant gradient of a
   // 2x2 fragment quad, especially visible in grazing specular reflections.
@@ -284,14 +327,14 @@ void main(){
   float ao=sat(texture2D(ambientMap,pos.xz/85.5).r);
   vec3 dye=tint;
   #ifdef SKIN
-    // The eye and the two lids share the face draw. Only skin uses the
-    // fine-grain part of the existing atlas. Keep the cornea smooth.
+    // The cornea, eyebrows and both moving lids share this draw.
     float eye=step(1.5,tc.x)-step(3.5,tc.x);
     if(eye>.5) dye=eyePigment(dye);
-    uv=fract(tc)*1.12;
+    uv=skinUV(tc.x>3.5);
   #endif
   #ifdef WALL
     vec3 wallNormal=N;
+    float lampEnergy=0.;
     bool front=abs(N.z)>.5;
     vec2 stonePoint=vec2(front?pos.x:pos.z,pos.y);
     float plane=floor(dot(abs(N.xz),pos.xz)/4.5+.03)+(front?0.:23.);
@@ -309,23 +352,38 @@ void main(){
   #ifdef EDGE
     uv=abs(N.y)>.6?pos.xz:vec2(abs(N.z)>.5?pos.x:pos.z,pos.y);
     uv=uv*.405+.31;
-    dye*=.85;
+    float foot=1.-smoothstep(.01,.29,pos.y);
+    dye*=mix(vec3(.85),vec3(.72,.79,.69),foot);
     power=.012;
-    ao=mix(.65,1.,smoothstep(0.,.68,pos.y));
+    ao=mix(.54,1.,smoothstep(0.,.57,pos.y));
   #endif
   #ifdef PAVING
     uv=mat2(.961,.277,-.277,.961)*pos.xz/4.6;
+    // Small, long-wave variations in spacing keep the broken courses from
+    // lining up periodically down an entire corridor.
+    uv+=.039*sin(pos.zx*.53+pos.xz*vec2(.47,-.32));
     power=.013;
-    dye*=.94;
+    dye*=mix(vec3(.68,.765,.72),vec3(.94),smoothstep(.38,.91,ao));
   #endif
   #if defined(CLOTH) || defined(LEATHER) || defined(WOOD) || defined(IRON) || defined(BRASS)
     ao=.86;
+  #endif
+  #if defined(CLOTH) && !defined(BANNER)
+    // Follow the length of both overlapping turns and their free tails.
+    // Keep the warp in rest UVs so the weave moves with the flying ends.
+    bool wool=tc.x>3.5 || freeFabric>.5;
+    if(tc.x>3.5)uv=vec2((tc.x-4.)*2./3.,(tc.y-.064)*1.83+.08);
+    else if(wool)uv=vec2(tc.x*.655,tc.y*1.66+.16);
   #endif
   vec4 texel=texture2D(albedo,uv);
   #ifdef FOLIAGE
     if(texel.a<.5)discard;
     // Deep creases at the root and a less occluded tip on each folded frond.
     texel.rgb/=max(texel.a,.72);
+    if(tc.y<.5) {
+      float leafValue=dot(texel.rgb,vec3(.24,.64,.12));
+      texel.rgb=mix(texel.rgb,vec3(leafValue),.31)*vec3(.79,.72,.87);
+    }
     ao=(.62+.38*ao)*mix(.79,1.,smoothstep(.008,.16,pos.y));
     rough=.79;
     power=.00022;
@@ -333,7 +391,7 @@ void main(){
   #ifdef IVY
     if(texel.a<.64)discard;
     texel.rgb=min(texel.rgb/max(texel.a,.82),vec3(.43,.6,.34));
-    dye*=vec3(.83,1.13,.84);
+    dye*=vec3(.86,1.,.93);
     ao=.76;
     rough=.96;
     power=.00036;
@@ -354,65 +412,116 @@ void main(){
     #ifdef PAVING
       // Water collects in shallow depressions. The dry crowns of the
       // flagstones and moss-filled joints remain diffuse.
-      float basin=texture2D(albedo,uv*.63+.155).g;
-      float level=wet*.66+basin*.34+(h-.27)*.23;
-      float film=(1.-smoothstep(.218,.314,level))*smoothstep(.082,.205,h);
-      rough=mix(.71,.28,film);
-      power*=1.-.78*film;
-      tex*=1.-.24*film;
+      float basin=textureLod(albedo,uv.yx*.63+.155,3.85).g;
+      float level=wet*.48+basin*.52+(h-.3)*.24+.059*(ao-.85);
+      float film=(1.-smoothstep(.247,.329,level))*smoothstep(.108,.226,h);
+      rough=mix(.77,.245,film);
+      power*=1.-.85*film;
+      tex*=mix(vec3(.98,.986,1.),vec3(.69,.745,.79),film);
     #endif
     ao*=.56+.44*smoothstep(.07,.34,h);
   #endif
   #ifdef CLOTH
     // Preserve the weave in pale, saturated cloth instead of flattening
     // the brightest dyed channel against the albedo clamp.
-    tex=vec3(.54+1.31*h);
-    rough=mix(.93,.76,smoothstep(.15,.51,h));
-    power=.0009;
+    float nap=smoothstep(.12,.51,h);
+    tex=vec3(.50+1.33*h);
+    rough=mix(.94,.74,nap);
+    power=.00072;
+    #ifndef BANNER
+      // Larger dye variations survive when the individual threads become
+      // sub-pixel. Keep the variation fixed to the deforming cloth.
+      float mottling=texture2D(albedo,uv/3.+.287).r;
+      tex*=.83+.38*mottling;
+      float pigment=dot(dye,vec3(.23,.67,.1));
+      dye=mix(dye,vec3(pigment),.077);
+      if(wool){
+        float crease=smoothstep(.076,.38,h);
+        tex*=.82+.31*crease;
+        rough=.99-.044*crease;
+        dye=mix(dye,vec3(pigment),.075);
+        power=.00108;
+      }
+    #endif
     #if defined(VERTEXCOLOR) && defined(INSTANCESCOLOR)
-      // Contrast stitching and a weathered woven braid along the hem.
-      float selvedge=min(abs(tc.x-1.),abs(tc.y-.037));
-      float braid=1.-smoothstep(.002,.009+fwidth(selvedge),selvedge);
-      float thread=step(.24,fract((tc.y+tc.x)*44.));
-      dye=mix(dye,vec3(.76,.49,.21),braid*(.4+.5*thread));
+      // Wraps tile three times around the neck. Two narrow courses of
+      // diagonal stitching follow the rolled edges, fading at distance.
+      if(tc.x>3.5){
+        float selvedge=min(abs(tc.y-.176),abs(tc.y-.446));
+        float pixel=fwidth(tc.y);
+        float braid=1.-smoothstep(.002,.006+pixel,selvedge);
+        float thread=.58+.42*sin((tc.y+tc.x)*2.*PI*53.);
+        float stitched=braid*(1.-smoothstep(.005,.018,pixel));
+        dye=mix(dye,vec3(.71,.43,.18),stitched*(.23+.48*thread));
+      }else if(tc.x>1.5){
+        // The texture rows run along the swept and split feather barbs.
+        float line=(tc.y+.025*sq(tc.x-2.))*2.*PI*69.;
+        tex*=1.+.23*sin(line)*(1.-smoothstep(1.,4.,fwidth(line)));
+      }
     #endif
   #endif
   #ifdef CLOAK
-    ao=.96;
-    tex=mix(vec3(h),tex,.74)*1.29;
-    rough=.86;
-    power=.002;
+    ao=.91;
+    tex=mix(vec3(h),tex,.7)*1.36;
+    rough=.95-.17*smoothstep(.1,.32,h);
+    power=.0028;
   #endif
   #ifdef QUIVER
     ao=.86;
-    tex*=1.13;
+    tex*=1.19;
     power=.003;
-    rough=.53;
+    rough=mix(.66,.39,smoothstep(.16,.43,h));
   #endif
   #ifdef LEATHER
-    tex=vec3(.56+h*1.94);
-    rough=mix(.61,.4,smoothstep(.09,.47,h));
-    power=.0016;
+    float burnish=smoothstep(.14,.41,h);
+    tex=vec3(.48+h*2.12)+vec3(.035,.012,-.017)*burnish;
+    rough=mix(.69,.37,burnish);
+    power=.00195;
+    if(tc.x>1.5){
+      // Rolled brass on the two lower lames. Work in metres along the
+      // pressed leather so the linework follows the fluted geometry.
+      float y=(tc.y-.13)/3.73-.09;
+      float pixel=max(.0001,.5*fwidth(y));
+      float roll=min(abs(y+.046)+.0017,abs(y+.016));
+      float rim=1.-smoothstep(.0026,.0042+pixel,roll);
+      float stamp=abs(fract(16.*tc.x)-.5);
+      float score=abs(abs(y-.012)+.023*stamp-.0058);
+      float incision=(1.-smoothstep(.0004,.0014+pixel,score))*(1.-smoothstep(.001,.004,pixel));
+      tex*=1.-.19*incision;
+      vec3 brass=mix(vec3(.53,.29,.11),vec3(.88,.61,.28),burnish);
+      dye=mix(dye,brass,rim*.81);
+      tex=mix(tex,vec3(.96),rim*.57);
+      rough=mix(rough,.39-.14*burnish,rim);
+      metal=.78*rim;
+      power*=1.-.71*rim;
+    }
   #endif
   #ifdef SKIN
     ao=mix(.86,.74,eye);
-    tex=vec3(mix(.86+.68*h,1.,eye));
-    rough=mix(.56,.34,eye);
-    power=.00039*(1.-eye);
+    dye=mix(dye,vec3(dot(dye,vec3(.41,.46,.13))),.19*(1.-eye));
+    tex=mix(complexion(texel.rgb),vec3(1.),eye);
+    rough=mix(.6,.29,eye);
+    power=.00017*(1.-eye);
   #endif
   #ifdef WOOD
-    tex=vec3(.38+h*1.9);
-    rough=.68;
+    vec4 timber=varnishedYew(albedo,uv);
+    tex=timber.rgb;
+    rough=timber.w;
+    power=.00026;
   #endif
   #ifdef LEAF
     tex=vec3(.42+h*1.32);
     rough=.94;
   #endif
   #if defined(IRON) || defined(BRASS)
-    tex=vec3(.62+1.27*h);
-    rough=.22+h*.34;
-    power=.0007;
-    metal=.77;
+    // Longitudinal polishing leaves fine streaks in the conductors. Let
+    // highlights break up across scuffed areas without dimming the edges.
+    float polish=texture2D(albedo,uv*vec2(3.17,.12)+.21).r;
+    float worn=smoothstep(.17,.43,.63*h+.37*polish);
+    tex=vec3(.73+.71*h+.23*polish);
+    rough=.37-.16*worn;
+    power=.00026;
+    metal=.89;
     // The bell, copper roof panels and armillary weather above the parapet.
     // Project streaks in world space so adjacent tiers share the same runoff.
     bool exposed=actorCut.x<.5 && pos.y>3.81;
@@ -443,7 +552,7 @@ void main(){
   #endif
   float up=N.y*.5+.5;
   vec3 sky=mix(vec3(.135,.164,.224),vec3(.365,.57,.92),up);
-  vec3 color=sky*base*ao;
+  vec3 color=sky*base*ao*(1.-.71*metal);
   #ifdef FOLIAGE
     // Warm interreflection between neighbouring leaflets is strongest
     // near the ground, where their orientation hides direct moonlight.
@@ -469,30 +578,34 @@ void main(){
       // lip of the bell and the sides of the polished astronomical rings.
       float rim=exp2(-12.*sq(R.y+.31));
       color+=base*vec3(.38,.18,.068)*rim*(.26+metal*.74);
+    }else{
+      // Steel and brass carried through the maze reflect a bright, narrow
+      // opening between dark walls and a muted stone floor below them.
+      vec3 vault=skyReflection(R,2.3+rough*5.,vec3(.11,.25,.46));
+      env=mix(vec3(.054,.072,.106),2.2*vault,smoothstep(.18,.63,R.y));
+      env+=vec3(.91,1.04,1.24)*exp2(-54.*(1.-dot(R,moon)))*sun;
+      env+=vec3(.24,.109,.04)*exp2(-24.*sq(R.y+.34));
     }
   #endif
   color+=env*(grazing*.7+metal*base+.026)*sq(1.-rough)*ao;
   #if defined(CLOTH) || defined(CLOAK)
-    color+=vec3(.14,.24,.41)*grazing*(.44+.65*sun)*(.38+up*.62);
+    vec3 fuzz=mix(vec3(.135,.239,.399),sqrt(base)*sky,.34);
+    color+=fuzz*grazing*(.25+.75*sun)*(.27+up*.73);
   #endif
   #if defined(CLOTH) || defined(LEATHER) || defined(BRASS) || defined(WOOD) || defined(CLOAK) || defined(QUIVER) || defined(SKIN)
     // Soft cool bounce from the open sky and reflected amber from the courtyard.
-    float bounce=1.;
-    #ifdef BRASS
-      if(exposed)bounce=.48;
-    #endif
+    float bounce=(.49+.36*sun)*(1.-.55*metal);
     color+=bounce*base*(vec3(.36,.43,.55)*up + vec3(.18,.12,.08)*(1.-up));
-    color+=.53*vec3(.69,.85,1.)*brdf(normalize(vec3(-.3,.72,-.53)),V,N,base,rough,metal);
+    color+=.29*vec3(.69,.85,1.)*brdf(normalize(vec3(-.3,.72,-.53)),V,N,base,rough,metal);
   #endif
   #ifdef PAVING
-    vec3 filmNormal=normalize(mix(vec3(0.,1.,0.),N,.35));
+    vec3 filmNormal=normalize(mix(vec3(0.,1.,0.),N,.56-.35*film));
     vec3 filmRay=reflect(-V,filmNormal);
     float water=film*(1.-smoothstep(11.,18.,range));
     float fresnel=.024+.976*pow(1.-sat(dot(V,filmNormal)),5.);
     if(water>.018){
-      vec3 reflected=reflection(filmRay,2.4+3.*(1.-film));
-      float cover=transmissionToLamp(filmRay*min(10.,2./max(.1,filmRay.y)));
-      color=mix(color,reflected*cover,water*ao*fresnel);
+      vec3 reflected=reflection(filmRay,1.9+3.5*(1.-film));
+      color=mix(color,reflected,water*ao*fresnel);
     }
     color+=vec3(.12,.26,.39)*grazing*ao*(1.-rough)*(.21+.46*sun);
   #endif
@@ -504,10 +617,12 @@ void main(){
       vec3 L=delta*inversesqrt(max(d2,.001));
       vec3 irradiance=radiance[i]*(window*window/(.44+d2));
       #ifdef WALL
-        if(i<lampCount && d2<1.4){
+        if(i<lampCount && d2<3.61){
+          vec3 displacement=emitters[i].xyz-fixtureLight.xyz;
+          if(dot(displacement,displacement)<.00001)lampEnergy=radiance[i].r;
           float anchor=mountingShadow(delta,wallNormal);
           irradiance*=1.-anchor;
-          color*=1.-.43*anchor;
+          color*=1.-.43*anchor*sat(radiance[i].r*.1);
         }
       #endif
       if(pos.y<3.8)irradiance*=throughMaze(delta);
@@ -515,10 +630,13 @@ void main(){
         if(range<14.) irradiance*=transmissionToLamp(delta);
       #endif
       #ifdef PAVING
-        // Broaden the reflection of the lantern's vertical glass along Y.
+        // An extended source narrows with distance in the water, but its
+        // radiance does not fall off as quickly as the diffuse light pool.
         vec3 offset=filmRay-L;
-        float miss=dot(offset.xz,offset.xz)+.36*offset.y*offset.y;
-        color+=irradiance*water*(.42+fresnel)*exp2(-miss*82.);
+        float miss=dot(offset.xz,offset.xz)+.24*offset.y*offset.y;
+        float streak=exp2(-miss*(58.+film*min(13.*d2,210.)));
+        float glint=(.25+.97*fresnel)*(.67+.43*d2)*streak;
+        color+=irradiance*water*glint;
       #endif
       color+=irradiance*(brdf(L,V,N,base,rough,metal)+.019*base);
       #ifdef WALL
@@ -528,17 +646,47 @@ void main(){
       #endif
     }
   }
+  #ifdef WALL
+    // The local pool on a mounted lamp's own stones survives beyond the
+    // five mobile light slots. Add only the missing part of that source.
+    if(fixtureLight.w>.5){
+      vec3 delta=fixtureLight.xyz-pos;
+      float d2=dot(delta,delta);
+      float falloff=sat(1.-(dot(delta.xz,delta.xz)-sq(mount.w))*.91-.42*sq(delta.y));
+      if(falloff>0.){
+        float pulse=1.+.045*sin(seconds*11.+fixtureLight.z)+.025*cos(seconds*17.+fixtureLight.x);
+        float excess=max(0.,pulse-.1*lampEnergy);
+        float anchor=mountingShadow(delta,wallNormal);
+        vec3 L=delta*inversesqrt(max(.001,d2));
+        vec3 scatter=brdf(L,V,N,base,rough,metal)+.032*base;
+        color*=1.-.43*anchor*excess;
+        color+=vec3(10.,3.32,.66)*scatter*excess*(1.-anchor)*sq(falloff)/(.44+d2);
+      }
+    }
+  #endif
   #ifdef CLOAK
     color*=clothContact();
+  #endif
+  #ifdef SKIN
+    color*=hoodAperture()*vec3(.94,1.,1.054);
   #endif
   // Filmic shoulder preserves the warm highlight rolloff and cold shadow colour.
   color*=1.23;
   color=clamp((color*(2.51*color+.03))/(color*(2.43*color+.59)+.14),0.,1.);
   color=pow(color,vec3(.454545));
-  float air=1.-exp(-.00123*range*range);
-  vec3 mist=haze+.09*pow(max(0.,dot(-V,moon)),9.);
+  float jitter=hash(gl_FragCoord.xy)-.5;
+  float low=exp2(-.91*max(pos.y,0.));
+  float air=1.-exp(-.00123*range*range*(.78+.51*low));
+  float shafts=.5;
+  // As the visible ray outgrows the shadow frustum, its unresolved length
+  // dominates. Avoid projecting the nearby sample pattern onto distant fog.
+  float resolved=smoothstep(3.,8.,range)*(1.-smoothstep(10.,32.,range));
+  if(resolved>.001)shafts=mix(.5,moonThroughAir(V,range,jitter),resolved*.84);
+  float silver=pow(max(0.,dot(-V,moon)),9.);
+  vec3 mist=haze*(.83+.32*shafts+.11*low);
+  mist+=vec3(.14,.164,.19)*silver*(.31+.69*shafts);
   color=mix(color,mist,air);
-  color+=(hash(gl_FragCoord.xy)-.5)*.006;
+  color+=jitter*.006;
   float coverage=1.;
   if(actorCut.x>.5) {
     bool localRig=actorCut.x>1.9;

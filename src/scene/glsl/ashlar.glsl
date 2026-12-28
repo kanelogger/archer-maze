@@ -3,6 +3,7 @@
 // patina, orientation, edge wear and roughness.
 uniform sampler2D masonry;
 uniform int lampCount;
+varying vec4 fixtureLight;
 uniform vec4 mount; // half width, half height, rise and light probe offset
 
 // The emitter lies 42 cm off the mounting plane. On that plane the wood,
@@ -14,10 +15,16 @@ float mountingShadow(vec3 delta,vec3 faceNormal){
   vec2 panel=abs(vec2(x,delta.y+mount.z))-mount.xy;
   float distanceToWood=length(max(panel,0.));
   float shade=1.-smoothstep(.0,.084,distanceToWood);
-  float cone=smoothstep(.098,.41,abs(delta.y));
-  cone*=1.-smoothstep(.042,.16+.24*abs(delta.y),x);
-  cone*=1.-smoothstep(.41,1.05,abs(delta.y));
-  return max(shade*.94,cone*.74);
+  // Project the rolled iron lips above and below the wick. The shade is
+  // wider than the oil cup. Soften their edges as the penumbra opens.
+  float h=abs(delta.y);
+  float side=delta.y<0.?1.:.83;
+  float cone=smoothstep(.143,.334,h)*(1.-smoothstep(.41,.94,h));
+  cone*=1.-smoothstep(side*(.083+.15*h),side*(.191+.25*h),x);
+  float bracket=(1.-smoothstep(.013,.053,x))*(1.-smoothstep(.092,.147,abs(delta.y+.46)));
+  float lip=1.-smoothstep(.011,.056,abs(h-.264-.16*x));
+  lip*=1.-smoothstep(.12,.207,x);
+  return max(max(shade*.94,bracket*.87),max(cone*.72,lip*.58));
 }
 
 vec3 quarry(vec2 p){
@@ -62,15 +69,39 @@ vec3 dressedStone(vec2 p,float wall,vec2 slope,float nearWeight,vec2 detail,vec3
   vec2 r=radius-edge;
   float dist=radius-(length(max(r,0.))+min(0.,max(r.x,r.y)));
   dist-=.003+.007*cut.x+.037*damage;
+  // A split opens from one bed joint. Carry its broken arris through
+  // a short branching fracture, keyed to this particular block.
+  float pixel=min(.051,.52*(length(dx)+length(dy)));
+  float fracture=0.,lip=0.;
+  if(cut.x<.36 && pixel<.022){
+    float runout=(cut.y<.5?f.y:1.-f.y)*rise;
+    float across=(f.x-.18-.64*fract(cut.z*4.72))*run;
+    float slopeX=(cut.y-.5)*1.33;
+    float drift=(flake.g-.48)*.163+(grain.g-.48)*.026+(bed.r-.46)*.243;
+    float split=across+slopeX*runout+drift;
+    float join=.067+cut.z*.123;
+    float branch=split-(runout-join)*(.4+cut.x)-.052*(flake.b-.43);
+    float taper=1.-smoothstep(.103+.14*cut.y,.29+.33*cut.z,runout);
+    float fork=smoothstep(join-.014,join+.026,runout)*(1.-smoothstep(join+.05,join+.141,runout));
+    float width=.002+.006*taper;
+    float fade=1.-smoothstep(.006,.022,pixel);
+    float close=1.-smoothstep(width-pixel,width+pixel,abs(split));
+    float minor=1.-smoothstep(.003-pixel,.003+pixel,abs(branch));
+    fracture=fade*max(taper*close,fork*minor*.71);
+    lip=taper*fade*sign(split)*(1.-smoothstep(.003,.026,abs(split)));
+    // Widen the split where the exposed corner has flaked away.
+    float chip=.043+.067*cut.z-.78*abs(split)-.91*runout+.081*(flake.r-.51);
+    dist-=max(0.,chip)*fade;
+  }
   float slopeWidth=.017+.033*cut.y+.029*damage;
   float face=smoothstep(.002,slopeWidth,dist);
   vec2 axis=max(r,.0001);
   vec2 direction=normalize(axis)*sign(.5-f);
   float rounding=(1.-smoothstep(.005,slopeWidth,dist))*smoothstep(-.009,.013,dist);
   bevel=direction*rounding*(.38+.58*cut.z+.48*damage);
-  float pixel=min(.051,.52*(length(dx)+length(dy)));
+  bevel.x+=.39*lip;
   float grout=1.-smoothstep(-pixel,.008+pixel,dist);
-  openness=(.61+.39*face)*(1.-.31*grout);
+  openness=(.61+.39*face)*(1.-.31*grout)*(1.-.55*fracture);
   roughness=mix(.55+.32*cut.y,.95,grout);
 
   vec4 atlas=blocks[int(floor(cut.x*14.))];
@@ -83,9 +114,19 @@ vec3 dressedStone(vec2 p,float wall,vec2 slope,float nearWeight,vec2 detail,vec3
   vec3 stone=large*(.91+.22*cut.y)*(.78+.43*salt);
   stone*=mix(vec3(.79,.85,.87),vec3(1.11,1.02,.93),cut.z);
   stone*=mix(.94,1.06,smoothstep(.28,.76,grain.g));
-  // Old lime mortar and pockets of damp moss share the recessed bedding.
-  float moss=(1.-smoothstep(.34,.54,bed.g))*(.25+.75*damage);
-  vec3 mortar=mix(vec3(.26,.247,.22),vec3(.101,.145,.067),moss)*(.44+grain);
+  stone*=1.-.52*fracture+.061*abs(lip);
+  // Water running down from the coping crosses several courses. The stone
+  // stays damp near the footing, with moss spreading out of recessed joints.
+  float runoff=textureLod(albedo,p*vec2(.63,.073)+wall*.23,4.6).g;
+  float splash=1.-smoothstep(.08,1.6,p.y+.53*(bed.g-.46));
+  float soak=smoothstep(.47,.62,.77*runoff+.23*flake.g+.064*splash);
+  float damp=sat(.65*soak+.41*splash+.15*damage);
+  roughness=mix(roughness,.385,damp*(1.-grout));
+  stone*=1.-.19*damp;
+  float moss=(1.-smoothstep(.34,.56,bed.g))*(.25+.75*damage);
+  float colony=smoothstep(.39,.68,.37*(1.-flake.g)+.48*damp+.53*moss+.13*(1.-face));
+  stone=mix(stone,stone*vec3(.69,.91,.51),colony);
+  vec3 mortar=mix(vec3(.26,.247,.22),vec3(.101,.145,.067),max(moss,colony))*(.44+grain);
   stone=mix(stone,mortar,(1.-face)*moss*.6);
   return mix(stone,mortar,grout);
 }

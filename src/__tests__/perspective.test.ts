@@ -6,14 +6,17 @@ import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { Scene } from '@babylonjs/core/scene'
-import { CELL, LEVELS, MAX_CHARGE, SIZE, STEP } from '../config/balance'
+import { BOOST, CELL, LEVELS, MAX_CHARGE, SIZE, STEP } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { die } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
 import { center } from '../core/maze'
 import { statsFor } from '../core/progression'
 import type { Command } from '../core/types'
+import { Doublet } from '../scene/Doublet'
+import { Presentation } from '../scene/Presentation'
 import { ShoulderCamera } from '../scene/ShoulderCamera'
+import { StickmanRig } from '../scene/StickmanRig'
 import { WorldScene } from '../scene/WorldScene'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -126,25 +129,41 @@ it('assembling in idle slices preserves the seeded scene, camera and initial sim
   expect(prepare(true)).toEqual(prepare(false))
 })
 
-// NullEngine does not run GLSL. At rest and during a draw, the entire model
-// shares a single morph weight. Cast the optical axis and four nearby rays
-// through the actual indexed triangles in model space, without reimplementing
-// the camera's projection, shader depth remap or the draw animation.
-function checkReticle(mesh: Mesh) {
+// NullEngine does not run GLSL. Reconstruct vertex positions in model
+// space so the optical axis can be tested against real indexed triangles,
+// including the separate hand and arrow motions after a release.
+function checkReticle(mesh: Mesh, releasing = false) {
   const { matrices, vectors3, floats } = mesh.material!.serialize()
-  expect(floats.loaded).toBe(1)
-  expect(floats.recoil).toBe(0)
-  expect(floats.pull).toBeCloseTo(floats.handPull)
+  if (!releasing) {
+    expect(floats.loaded).toBe(1)
+    expect(floats.recoil).toBe(0)
+    expect(floats.pull).toBeCloseTo(floats.handPull)
+  }
   const transform = Matrix.FromArray(matrices.pose)
   transform.setTranslation(Vector3.FromArray(vectors3.grip))
   expect(transform.determinant()).toBeCloseTo(1)
   const inverse = Matrix.Invert(transform)
   const rest = mesh.getVerticesData('position')!
   const flex = mesh.getVerticesData('flex')!
+  const tailoring = mesh.getVerticesData('tailoring')!
   const indices = mesh.getIndices()!
-  const points = Array.from({ length: mesh.getTotalVertices() }, (_, i) =>
-    Vector3.FromArray(rest, i * 3).addInPlace(Vector3.FromArray(flex, i * 4).scale(floats.pull)),
-  )
+  const part = (i: number) => Math.floor(flex[i * 4 + 3] * 0.1)
+  const points = Array.from({ length: mesh.getTotalVertices() }, (_, i) => {
+    const tag = part(i)
+    let pull = tag === 2 ? floats.handPull : floats.pull
+    if (tailoring[i * 3 + 1] > 0.5) pull = Math.max(0, Math.min(1, pull))
+    const p = Vector3.FromArray(rest, i * 3).addInPlace(Vector3.FromArray(flex, i * 4).scale(pull))
+    if (tag === 2) {
+      const finger = tailoring[i * 3 + 2]
+      p.addInPlaceFromFloats(
+        (0.14 - 0.021 * finger) * floats.recoil,
+        (-0.21 + 0.002 * finger) * floats.recoil,
+        (-0.2 + 0.027 * finger) * floats.recoil,
+      )
+    }
+    if (tag === 1) p.addInPlace(new Vector3(0.135, -0.7, -0.18).scale(1 - floats.loaded))
+    return p
+  })
   expect(points.every((p) => Number.isFinite(p.x + p.y + p.z))).toBe(true)
   expect(indices.length).toBeGreaterThan(0)
   for (const [x, y] of [
@@ -156,6 +175,7 @@ function checkReticle(mesh: Mesh) {
   ]) {
     const ray = Ray.Transform(new Ray(Vector3.Zero(), new Vector3(x, y, 1).normalize()), inverse)
     for (let j = 0; j < indices.length; j += 3) {
+      if (floats.loaded < 0.001 && part(indices[j]) === 1) continue
       if (ray.intersectsTriangle(points[indices[j]], points[indices[j + 1]], points[indices[j + 2]])) {
         throw Error(`Bow triangle ${j / 3} occludes reticle ray (${x}, ${y}) at draw ${floats.pull}`)
       }
@@ -326,6 +346,30 @@ it.each([LEVELS[0], LEVELS[5]])('keeps one bow through ten camera transitions at
   }
 })
 
+it('keeps the sight clear through recoil, stow and the switch to one world bow', () => {
+  stubTextureCanvas()
+  const { near, far, view, step, walk, dispose } = fixture(10)
+  try {
+    walk(0, -1, 48)
+    for (let tick = 0; tick < 55; tick++) step({ draw: true })
+    expect(near.material!.serialize().floats.pull).toBeCloseTo(1)
+    let lowered = 0
+    for (let i = 0; i < 20; i++) {
+      step({ release: i === 0, move: { x: 0, z: 1 }, yaw: i * 0.14 })
+      if (far.isEnabled()) break
+      if (view.weaponMix < 0.98) {
+        checkReticle(near, true)
+        lowered++
+      }
+    }
+    expect(lowered).toBe(3)
+    expect(far.isEnabled()).toBe(true)
+    expect(near.isEnabled()).toBe(false)
+  } finally {
+    dispose()
+  }
+})
+
 function checkDaggersReticle(mesh: Mesh) {
   const { matrices, vectors3 } = mesh.material!.serialize()
   const rest = mesh.getVerticesData('position')!
@@ -436,9 +480,81 @@ it('switches safely between bow and dual daggers before and after assembly with 
     world.render(STEP, view.distance, game.actors, 1, view.weaponMix)
     const nearBow = scene.getMeshByName('first person recurve') as Mesh
     expect(nearBow).toBeTruthy()
+    expect(scene.getMeshByName('first person daggers')).toBeNull()
     expect(nearDaggers.isEnabled()).toBe(false)
     expect(nearBow.isEnabled()).toBe(true)
   } finally {
+    engine.dispose()
+  }
+})
+
+it('applies cleave damage immediately, then recoils in sweep order from the original impact normals', () => {
+  stubTextureCanvas()
+  const engine = new NullEngine()
+  const impacts = vi.spyOn(StickmanRig.prototype, 'impact')
+  const poses = vi.spyOn(Doublet.prototype, 'skin')
+  try {
+    const game = new GameSimulation(88, false, 'assassin')
+    const player = game.actors[0], late = game.actors[6], early = game.actors[7]
+    game.orbs.length = game.crystals.length = 0
+    for (const other of game.actors.slice(1, 6)) die(other, 0)
+    Object.assign(player, center(game.maze.plazas[0]), statsFor(110, 'assassin'), { yaw: 0, speedTime: 10 })
+    const origin = player.z + player.speed * BOOST * STEP
+    // The +45° edge is hit first by a right-hand stroke even though this
+    // victim comes last in the simulation. Both victims are initially idle.
+    Object.assign(early, { x: player.x + 2.5, z: origin + 2.5, yaw: 0 })
+    Object.assign(late, { x: player.x - 0.8, z: origin + 0.8, yaw: 0 })
+    const scene = new Scene(engine)
+    const view = new ShoulderCamera(scene, game.maze)
+    const world = new WorldScene(scene, game, 88)
+    const motion = new Presentation(game.actors)
+    const step = () => {
+      motion.save()
+      game.step({
+        move: { x: 0, z: 1 }, yaw: 0, pitch: 0, draw: true, release: false,
+        pressed: !game.tick, held: true,
+      })
+      for (const event of game.events) world.event(event)
+      view.update(player, STEP)
+      world.step()
+    }
+    const render = (alpha: number) => {
+      const pose = motion.sample(alpha)
+      view.present(pose[0])
+      poses.mockClear()
+      world.render(STEP, view.distance, pose, alpha, view.weaponMix)
+    }
+    step()
+    expect(game.events.filter(e => e.type === 'hurt').map(e => e.actor)).toEqual([6, 7])
+    expect([early.hp, late.hp]).toEqual([3, 3])
+    expect(game.history).toMatchObject({ slashes: 1, hits: 1, hitTargets: 2 })
+    step()
+    step()
+    render(0.4) // 23 ms into the stroke
+    render(0.4) // rendering the same simulation instant cannot advance contact
+    expect(impacts).not.toHaveBeenCalled()
+    render(0.8) // 30 ms
+    expect(impacts.mock.calls.map(([, e]) => e.actor)).toEqual([7])
+    // Group several simulation ticks into a single presentation frame.
+    for (let i = 0; i < 5; i++) step()
+    render(0.5) // 108 ms
+    expect(player.z).toBeGreaterThan(late.z)
+    expect(impacts).toHaveBeenCalledTimes(1)
+    render(0.9) // 115 ms
+    expect(impacts.mock.calls.map(([, e]) => e.actor)).toEqual([7, 6])
+    const [, event] = impacts.mock.calls[1]
+    expect(event.hit!.z).toBeLessThan(event.z)
+    expect(event.hit!.x).toBeGreaterThan(event.x)
+    for (let i = 0; i < 3; i++) step()
+    render(1)
+    const [, torso] = poses.mock.calls.find(([id]) => id === late.id)!
+    expect(torso.upper.z - late.z).toBeGreaterThan(0.05)
+    expect(torso.upper.x - late.x).toBeLessThan(-0.04)
+    expect(impacts).toHaveBeenCalledTimes(2)
+    expect([early.hp, late.hp]).toEqual([3, 3])
+  } finally {
+    poses.mockRestore()
+    impacts.mockRestore()
     engine.dispose()
   }
 })
@@ -470,6 +586,76 @@ it('does not allocate ViewBow or ViewDaggers for the inactive role when launchin
     archerWorld.render(0, archerView.distance, archerGame.actors, 1, archerView.weaponMix, true)
     expect(archerScene.getMeshByName('first person daggers')).toBeNull()
     expect(archerScene.getMeshByName('first person recurve')?.isEnabled()).toBe(true)
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('retires a warmed bow even when the player picks daggers during the final assembly steps', () => {
+  stubTextureCanvas()
+  const engine = new NullEngine()
+  try {
+    const scene = new Scene(engine)
+    const game = new GameSimulation(3172742380)
+    new ShoulderCamera(scene, game.maze)
+    const world = new WorldScene(scene, game, 3172742380, true)
+    for (let step = 0; step < 20 && !scene.getMeshByName('first person recurve'); step++)
+      expect(world.prepare(0)).toBe(false)
+    expect(scene.getMeshByName('first person recurve')).toBeTruthy()
+    game.setPlayerRole('assassin')
+    world.setPlayerRole('assassin')
+    expect(world.prepare(Infinity)).toBe(true)
+    expect(scene.getMeshByName('first person recurve')).toBeNull()
+    expect(scene.getMeshByName('first person daggers')).toBeTruthy()
+    const baseline = [scene.meshes.length, scene.materials.length, scene.textures.length]
+    for (const role of ['archer', 'assassin', 'archer', 'assassin'] as const) {
+      game.setPlayerRole(role)
+      world.setPlayerRole(role)
+      expect([scene.meshes.length, scene.materials.length, scene.textures.length]).toEqual(baseline)
+    }
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('keeps the last armor shell continuous between a melee input, wrist contact and the afterglow', () => {
+  stubTextureCanvas()
+  const engine = new NullEngine()
+  try {
+    const scene = new Scene(engine)
+    const game = new GameSimulation(1, false, 'assassin')
+    const [player, target] = game.actors
+    game.orbs.length = game.crystals.length = 0
+    for (const other of game.actors.slice(2)) die(other, 0)
+    Object.assign(player, center(game.maze.plazas[0]), { yaw: 0 })
+    Object.assign(target, { x: player.x, z: player.z + 2, armor: 2, armorTime: 7 })
+    const view = new ShoulderCamera(scene, game.maze)
+    const world = new WorldScene(scene, game, 1)
+    const shield = scene.getMeshByName('shield') as Mesh
+    const render = (alpha: number) => {
+      view.present(player)
+      world.render(STEP, view.distance, game.actors, alpha, view.weaponMix)
+      if (!shield.isEnabled()) return undefined
+      expect(shield.thinInstanceCount).toBe(1)
+      return (shield.getVertexBuffer('wardHit')!.getData() as Float32Array)[3]
+    }
+    view.update(player, STEP)
+    expect(render(1)).toBe(-1)
+    game.step({ move: { x: 0, z: 0 }, yaw: 0, pitch: 0, pressed: true, draw: false, release: false })
+    for (const event of game.events) world.event(event)
+    expect(target.armor).toBe(0)
+    expect(target.hp).toBe(target.maxHp)
+    expect(render(1)).toBe(-1)
+    // The simulation has crossed the deadline, but the presented wrist
+    // is still at 66.7 ms. Only crossing 69 ms can trigger the wave.
+    game.tick += 5
+    expect(render(0)).toBe(-1)
+    expect(render(0.5)).toBeCloseTo(game.time)
+    const contact = game.time
+    game.tick += 7
+    expect(render(1)).toBeCloseTo(contact)
+    game.tick += 6
+    expect(render(1)).toBeUndefined()
   } finally {
     engine.dispose()
   }

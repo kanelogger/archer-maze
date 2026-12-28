@@ -1,3 +1,5 @@
+import { pickRole } from './pick-role.mjs'
+
 // For ego-lite only. Call with a dedicated tab on the local dev title page.
 // The crowd scenario intentionally changes the test match; never use on a player's tab.
 async function begin(page) {
@@ -28,18 +30,7 @@ async function begin(page) {
     await page.click(ref)
   }
   await click('开始游戏')
-  await page.waitForFunction(
-    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
-    undefined,
-    { timeout: 5000 },
-  )
-  {
-    const snap = await page.snapshot()
-    const row = snap.split('\n').find((r) => /button\[name="[^"]*弓箭手/.test(r))
-    const ref = row?.match(/@\d+/)?.[0]
-    if (!ref) throw new Error(snap)
-    await page.click(ref)
-  }
+  await pickRole(page)
   await page.waitForFunction(() => __debug.stats().time > 1, undefined, { timeout: 8000 })
 }
 

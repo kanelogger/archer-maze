@@ -8,6 +8,7 @@ import type { GameSimulation } from '../core/GameSimulation'
 import type { Actor } from '../core/types'
 import { COOLDOWN } from '../config/balance'
 import { Palette, Skin, perpendicular, type Binding } from './LimbSkin'
+import { patterns } from './Doublet'
 import { garmentIndices, garmentNormals } from './GarmentNormals'
 import type { Lighting } from './Lighting'
 
@@ -21,6 +22,7 @@ type Options = {
   square?: number
   gather?: number
   crease?: number
+  sleeveEdge?: number
   digit?: number
 }
 
@@ -35,6 +37,14 @@ const hide = 0x5b3829,
 const brass = 0xb07b42,
   gilt = 0xe8b563
 
+// Carry a muted shade of each doublet onto its sleeves. Precompute the
+// multipliers so changing a pose never rewrites the static colour stream.
+const sleeveDyes = patterns.map(({ dye }) => [
+  0.39 + 0.94 * ((dye >> 16) / 255),
+  0.28 + 0.9 * (((dye >> 8) & 255) / 255),
+  0.14 + 0.81 * ((dye & 255) / 255),
+])
+
 // The pattern is built once in a neutral pose. Positive Y points from the hinge
 // to the shoulder/hip. The glove and foot patterns have their own local frame.
 class Pattern {
@@ -48,9 +58,11 @@ class Pattern {
   readonly corrections: number[] = []
   private seams: number[] = []
 
+  constructor(readonly sleeve = false) {}
+
   loft(
     rows: Section[],
-    { sides, tone, x = V.Right(), axis, square = 1, gather = 0, crease = 0, digit }: Options,
+    { sides, tone, x = V.Right(), axis, square = 1, gather = 0, crease = 0, sleeveEdge, digit }: Options,
   ) {
     const path = rows.map(([a, b, c]) => new V(a, b, c))
     const initial = this.positions.length / 3
@@ -71,6 +83,7 @@ class Pattern {
           angle = 2 * Math.PI * t
         const sx = Math.sin(angle),
           cz = Math.cos(angle)
+        let shade = 1
         let crimp =
           gather *
           (0.43 * Math.sin(angle * 6 + length * 11) +
@@ -80,9 +93,18 @@ class Pattern {
           // Wrinkles run diagonally from the compressed inside of the joint.
           // Vary their angle by side, and leave the stretched outside smooth.
           const compression = clamp(0.54 + cz * Math.sign(crease) * 0.51, 0, 1)
-          const bias = p.y - 0.039 * sx * crease
+          const bias = p.y - 0.039 * sx * crease + (sleeveEdge ? 0.017 * Math.sin(2 * angle + crease) : 0)
           const relief = (h: number) => {
             const fold = (y: number, width: number) => Math.exp(-(((h - y) / width) ** 2))
+            if (sleeveEdge) {
+              // Broad buckles at the biceps narrow into the elbow. The
+              // dynamic part of each fold follows the inside of the bend.
+              return (
+                0.064 * fold(0.132, 0.023) - 0.081 * fold(0.104, 0.014) +
+                0.076 * fold(0.062, 0.02) - 0.079 * fold(0.041, 0.012) -
+                0.059 * fold(-0.009, 0.017)
+              )
+            }
             return (
               0.065 * fold(0.094, 0.022) -
               0.089 * fold(0.06, 0.017) +
@@ -96,6 +118,21 @@ class Pattern {
           crimp += compression * inset * 0.31
           this.corrections.push(inset, (w * (relief(bias + 0.002) - relief(bias - 0.002))) / 0.004)
           crimp -= 0.05 * Math.exp(-(((p.y + sx * 0.076 * crease - 0.162) / 0.021) ** 2)) * (1 - compression)
+          if (sleeveEdge) {
+            // A gathered, padded opening follows the tilted edge of the
+            // guard. Leave the layer underneath pinched and in shadow.
+            const hem = p.y - sleeveEdge + 0.008 * sx * sx - 0.006 * cz
+            const gather = hem + 0.012 * Math.sin(2 * angle + crease)
+            const tuck = clamp((hem + 0.008) / 0.028, 0, 1)
+            const pleat = (v: number, width: number) => Math.exp(-((v / width) ** 2))
+            const roll = pleat(gather + 0.019, 0.012)
+            const welt = pleat(gather + 0.034, 0.009)
+            const bunch = 0.32 + 0.68 * Math.max(0, Math.cos(2 * angle - crease))
+            const diagonal = p.y - 0.087 + 0.058 * sx * crease + 0.022 * Math.sin(2 * angle + 1.1)
+            const fold = pleat(diagonal, 0.016) - 0.82 * pleat(diagonal - 0.023, 0.012)
+            crimp += (0.082 * roll - 0.053 * welt) * bunch - 0.137 * tuck + 0.056 * fold * (1 - 0.6 * bunch)
+            shade = 1 - 0.35 * tuck - 0.17 * pleat(hem, 0.012) - 0.088 * welt * bunch
+          }
         }
         const u = w * (1 + crimp) * Math.sign(sx) * Math.abs(sx) ** square
         const v = d * (1 + crimp) * Math.sign(cz) * Math.abs(cz) ** square
@@ -105,7 +142,7 @@ class Pattern {
           p.z + across.z * u + outward.z * v,
         )
         if (digit !== undefined) this.weights[first + j] = this.skin.finger(digit, k / (rows.length - 1))
-        const value = clamp(1 + crimp * 2.6, 0.6, 1.19) / 255
+        const value = shade * clamp(1 + crimp * 2.6, 0.6, 1.19) / 255
         this.colors.push((rgb >> 16) * value, ((rgb >> 8) & 255) * value, (rgb & 255) * value, 1)
         this.uv.push(t, length * 2.4)
         if (k && j) {
@@ -205,15 +242,23 @@ class Pattern {
   }
 }
 
-function sleeve(isArm: boolean, near: boolean, side: number) {
-  const cloth = new Pattern()
+// Spend the existing sleeve rings on the exposed folds. The buried part
+// between the shoulder cup and the upper arm is nearly straight.
+const armSections = [
+  0.328, 0.286, 0.249, 0.232, 0.218, 0.208, 0.197, 0.187, 0.18, 0.173, 0.166,
+  0.158, 0.151, 0.143, 0.134, 0.124, 0.114, 0.104, 0.094, 0.084, 0.074, 0.064,
+  0.054, 0.044, 0.034, 0.023, 0.011, 0, -0.015, -0.033, -0.055, -0.083, -0.116,
+]
+
+function sleeve(isArm: boolean, near: boolean, side: number, lowerGuard = false) {
+  const cloth = new Pattern(isArm)
   const upper = isArm ? 0.328 : 0.445
   const width = isArm ? 0.072 : 0.096
   const rows: Section[] = []
   const n = near ? 32 : 13
   for (let i = 0; i <= n; i++) {
-    const t = i / n
-    const y = upper - t * (upper + 0.116)
+    const y = isArm && near ? armSections[i] : upper - (i / n) * (upper + 0.116)
+    const t = (upper - y) / (upper + 0.116)
     const muscle = 1 + 0.12 * Math.sin(t * 5.3) - 0.04 * t
     const taper = 1 - 0.27 * clamp((-y - 0.039) / 0.055, 0, 1)
     const radius = width * muscle * taper
@@ -232,6 +277,7 @@ function sleeve(isArm: boolean, near: boolean, side: number) {
     axis: down,
     gather: near ? 0.061 : 0.041,
     crease: (isArm ? 1 : -1) * (side < 0 ? 0.74 : 1.12),
+    sleeveEdge: isArm ? (lowerGuard ? 0.177 : 0.217) : undefined,
   })
   return cloth.finish(isArm ? 'arm' : 'leg')
 }
@@ -528,6 +574,7 @@ function wardrobe(near: boolean) {
   return [left, right].map((side) => ({
     thigh: sleeve(false, near, side),
     arm: sleeve(true, near, side),
+    guardedArm: sleeve(true, near, side, true),
     boot: shoe(side, near),
     glove: glove(side, near),
     legwear: guards(false, side, near),
@@ -662,7 +709,13 @@ class Sling {
     return {
       buckle: [at(lower, 2, 0.003), at(lower, 14, 0.003), at(upper, 14, 0.003), at(upper, 2, 0.003)],
       tongue: [at(lower, 8, 0.007), at(upper, 8, 0.007)],
-      rivets: [at(5 * steps, 7, 0.002), at(5 * steps, 9, 0.002), at(upper + 1, 8, 0.002)],
+      rivets: [
+        at(5 * steps, 7, 0.002),
+        at(5 * steps, 9, 0.002),
+        at(upper + 1, 8, 0.002),
+        at(rings - 1 - steps, 7, 0.002),
+        at(rings - 1 - steps, 9, 0.002),
+      ],
     }
   }
 }
@@ -736,6 +789,14 @@ class Stream {
       // Store the owner in the stream only. Templates are shared by all actors.
       const alpha = 1 - (actorId + 1) / 16
       const end = this.vertices * 4
+      if (actorId && piece instanceof Pattern && piece.sleeve) {
+        const [red, green, blue] = sleeveDyes[actorId]
+        for (let i = base * 4; i < end; i += 4) {
+          this.colors[i] *= red
+          this.colors[i + 1] *= green
+          this.colors[i + 2] *= blue
+        }
+      }
       for (let i = base * 4 + 3; i < end; i += 4) this.colors[i] = alpha
       for (let i = 0; i < piece.indices.length; i++) this.indices[i + this.index] = piece.indices[i] + base
     }
@@ -855,20 +916,22 @@ export class Limbs {
     this.leather.append(gear.boot, this.pose, actor.id)
   }
 
-  arm(actor: Actor, side: number, shoulder: V, elbow: V, hand: V, axis: V, scale: number): void {
+  arm(actor: Actor, side: number, shoulder: V, elbow: V, hand: V, axis: V, scale: number, lowerGuard = false): void {
     const gear = this.outfit(actor, side)
     const right = new V(Math.cos(actor.yaw), 0, -Math.sin(actor.yaw))
-    const fwd = new V(-right.z, 0, right.x)
+    // The knife can point straight ahead. Roll its knuckles down so the
+    // wrist frame remains well defined as the blade crosses that axis.
+    const fwd = new V(-right.z, actor.role === 'assassin' ? -0.8 : 0, right.x)
     const x = V.Cross(axis, fwd).normalize()
     const z = V.Cross(x, axis).normalize()
     const wrist = hand.add(x.scale(side * 0.041 * scale)).subtractInPlace(z.scale(0.025 * scale))
     this.pose.bend(shoulder, elbow, wrist, right, scale, 0.328, 0.342, z.negate())
-    this.cloth.append(gear.arm, this.pose, actor.id)
+    this.cloth.append(lowerGuard ? gear.guardedArm : gear.arm, this.pose, actor.id)
     this.leather.append(gear.vambrace.leather, this.pose, actor.id)
     this.brass.append(gear.vambrace.brass, this.pose, actor.id)
     const elapsed = COOLDOWN - actor.cooldown
     const release =
-      side < 0 || !actor.cooldown
+      actor.role !== 'archer' || side < 0 || !actor.cooldown
         ? 0
         : clamp((elapsed + 0.011) / 0.045, 0, 1) * clamp((COOLDOWN - elapsed) / 0.15, 0, 1)
     this.pose.hand(hand, x, axis, z, scale, release)

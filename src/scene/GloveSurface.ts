@@ -78,7 +78,7 @@ class Volume {
       const p = this.point(i)
       // Blend across the metacarpals, preserving the channels for the
       // shaft, the leather-wrapped grip and the swept line of the string.
-      let d = smoothUnion(palm, digit, draw ? 0.006 : 0.007)
+      let d = smoothUnion(palm, digit, draw ? 0.0045 : 0.006)
       if (draw) {
         const h = Math.abs(p.y)
         // The four knuckles fan out from the narrower wrist. Raise each
@@ -93,12 +93,12 @@ class Volume {
           )
           const weight =
             smooth((p.x - 0.038) / 0.017) * smooth((0.092 - p.x) / 0.021) * smooth((-0.05 - p.z) / 0.014)
-          d += weight * (0.0014 - 0.0036 * smooth(1 - offset / 0.009))
+          d += weight * (0.0017 - 0.0044 * smooth(1 - offset / 0.009))
         }
         // A narrow slot between the two lowest pairs of fingers lets
         // the middle and ring fingers slide independently off the string.
         const gap = Math.min(Math.abs(p.y + 0.0265), Math.abs(p.y + 0.0465))
-        d = Math.max(d, 0.00195 - gap - Math.max(0, -0.042 - p.z, p.x - 0.042))
+        d = Math.max(d, 0.00195 - gap - Math.max(0, -0.047 - p.z, p.x - 0.047))
         const channel = Math.hypot(p.x + h * 0.045, Math.max(0, -p.z, p.z - 0.87 * h))
         d = Math.max(d, 0.00292 - channel, 0.0064 - Math.hypot(p.x, p.y))
       } else {
@@ -372,7 +372,27 @@ function finish(volume: Volume): Glove {
       const obstacle = volume.draw ? air : Math.min(air, Math.sqrt(qx * qx + qz * qz) - 0.023)
       dark += clamp(1 - obstacle / distance, 0, 1)
     }
-    traits[k] = 1 - 0.24 * dark
+    // A shallow gap can face open air while its sides are pressed against
+    // the next finger. Sample six offsets around the normal, relative to
+    // their expected clearance from a flat panel. No random tangent frame.
+    const reach = 0.0085
+    const aperture = 0.007
+    const qx = x + reach * nx, qy = y + reach * ny, qz = z + reach * nz
+    let side = 0
+    for (let axis = 0; axis < 3; axis++) {
+      const component = normals[k + axis]
+      for (let sign = -1; sign <= 1; sign += 2) {
+        const delta = aperture * sign
+        const expected = reach + component * delta
+        const clearance = volume.sample(
+          axis === 0 ? qx + delta : qx,
+          axis === 1 ? qy + delta : qy,
+          axis === 2 ? qz + delta : qz,
+        )
+        side += clamp(1 - clearance / expected, 0, 1) * smooth(expected / reach)
+      }
+    }
+    traits[k] = (1 - 0.24 * dark) * (1 - 0.086 * side)
     const nearest = closest[i],
       bone = volume.segments[volume.bone[nearest] - 1]
     if (!bone) continue

@@ -62,3 +62,39 @@ A photorealistic high-resolution game material cutout atlas, transparent backgro
 
 - 拉弓提示词为 “Close isolated production foley of an archer slowly drawing a yew longbow. Natural dry studio recording. A very detailed short grainy flex of bending wood with faint leather glove friction gathers tension, several small irregular wooden creaks and taut string fibers flexing back, then a little brush of goose fletching and worn sleeve cloth. No shot, music, voices, wind or reverb. Extreme realism, clean quiet studio, game sound effect.”
 - 脚步提示词为 “Close mic recording of an adult in heavy leather medieval boots walking on an uneven damp flagstone path. Four distinctly isolated heavy footfalls, spaced at about a second apart. Natural heel thump, scuffing grit, some tiny sprinkles of water, rich individual stone textures. Each step is short and separate with silence between them. Pristine dry foley, no room reverb, no talking, no crowd, no voices, no music, no other sounds.”
+
+## 双刃
+
+[双刃拟音](../public/foley/blades.wav) 由 Sound 生成。原始录音中有两次清晰的挥切，第二次末尾可听到短促的撞击。分别取 0.798–0.898 秒和 3.240–3.346 秒作左右手的掠风声，取 3.344–3.523 秒的撞击作无甲命中声。下混为单声道并以 32 kHz 采样，滤除 132 Hz 以下的低频干扰，修整首尾，调整增益，分三段收在同一个 0.5 秒的 WAV 中。
+
+游戏解码后把三段分别混入原有的挥刀和命中声，播放时不增加声源。挥刀的声像跟随出刀方向越过身体中线，击中护甲时使用独立的格挡或破甲音。未加载录音时仍有合成音效。
+
+原始提示词如下。
+
+Dry professional Foley session, three cleanly isolated one-shot effects with long dead silence between. Close microphone, dead quiet studio, intricate textures and short transients. A real short steel dagger swung quickly past the mic with a soft leather sleeve snap, then a separate reverse swish, then a sharp cut biting into a taut leather training pad with a quick bright metal guard tick. Only real physical sounds, no music, voices, grunts, room tone, background, electronic effects or reverb.
+
+- 0–1.55 s. At 0.5 seconds a single very fast close blade whoosh with a short woven sleeve whip, then silence.
+- 1.55–3.05 s. At 2 seconds a different, slightly heavier airy knife slash, gritty leather turning and a tiny metallic edge zing. Silence.
+- 3.05–5 s. At 3.6 seconds one sharp, solid dagger impact into tough taut leather over wood. A tight steel tang, dry rip and small padded thud together. Silence to the end.
+
+## 选角与角色近景
+
+### [roles.webp](../public/art/roles.webp)
+
+选角画面使用内置 ImageGen 生成的双职业横幅，保存为 WebP。上下两幅分别对应弓箭手和刺客，游戏内仍由实时网格驱动角色。原始提示词如下。
+
+Create a single original game art background atlas in 3:2 LANDSCAPE format. Exactly TWO distinct dramatic ultra wide movie stills STACKED vertically, each taking exactly half the image height, full bleed, the division exactly at 50%, no dividing line. Each half has aspect ratio 3:1. They will be used separately as banners. No text, symbols, typography, graphic frames or UI. Uncannily photoreal live action action-adventure period film photography from a midnight alpine medieval castle labyrinth. Same hero costume for two different classes, shot with practical costumes, soft natural lens bloom, physically accurate fabrics, hand-stitched charcoal navy cowl, shadow-black face mask over nose and mouth, intense brown human eyes, dark auburn weathered archery gloves with dull bronze detail, wind-whipped crimson scarf. Rough wet stone walls, gothic castle and snowy mountains receding in moonlight behind. Punchy luminous exposure with rim light, deep cool shadows, fine photographic texture. Strong reads at thumbnail size.
+TOP HALF is a close chest-up dynamic action shot of a lone hooded adult male ARCHER, hooded face exactly at 36% across and halfway down the TOP half. Three quarter profile looking RIGHT along his horizontal nocked arrow, drawing the taut bowstring with right fingers to cheek. Long arrow with luminous icy cyan crystal tip on the right, tall ornate gold-trimmed recurve bow in his extended left arm at 78% across. Quiver of feathered arrows on his back, silver moon, cold bright cyan-blue moonlight through mist, flying raindrops.
+BOTTOM HALF is a dramatic chest-up low angle shot of a different lone agile hooded adult male ASSASSIN with a PAIR OF STEEL DAGGERS. Hooded face centered at 64% across and halfway down the BOTTOM half, facing LEFT. Dynamic low crouching attack stance, gripping a short pointed sharp silver dagger in EACH gloved hand on either side of his face. Both steel blades clearly visible. Fiery bronze amber rim lighting from torchlight, fire sparks and embers, against cold dark cobalt blue night castle ruins. No bow, no arrows in this panel. Keep anatomy natural. No full bodies. The two images are equally tall strips one above the other, no overlap, no margins.
+
+### [brow.webp](../public/art/brow.webp)
+
+内置 ImageGen 生成的局部皮肤贴图。游戏取额头、眉弓与眼周的色彩和细节，保留独立的眼睑、眼球和眉毛网格，视线仍由角色动作控制。原始提示词如下。
+
+Generate an ultra sharp cross-polarised albedo texture for a 3D game character's eye region ONLY. Landscape 2:1 wide rectangular image, full bleed, an extreme close up studio photograph cropped tightly from the bare forehead at top to the bridge of the nose and the tops of the cheeks at bottom, temple to temple. Only ONE adult man's upper face, absolutely straight on, face perfectly front-facing, camera at eye level, 200mm macro lens. Eyes directly facing camera, center of left eye at 30% of width and center of right eye at 70% of width, BOTH eye centers at 60% of image height, eyebrows visible. Entire image is skin. NO hair on forehead, no hairline, no clothes, NO nose tip, no mouth, NO ears or background. Rugged weathered 34 year old man with naturally tanned beige skin, pronounced brow ridges, dark slightly furrowed eyebrows, deep set brown eyes. Real uneven pores, tiny freckles and sparse blemishes, faint lines of expression, a fine healed vertical scar through his left brow. Detailed expressive neutral gaze. Diffuse even light from both sides of the camera, no hot spots, no directional shadows, no dark vignetting, no color grading, no retouching, no makeup. Maximum photographic realism, natural human detail including skin pores, stray fine vellus hairs and small wrinkles. No labels, no text.
+
+### [wool.webp](../public/art/wool.webp)
+
+围巾与披巾采用内置 ImageGen 生成的羊毛灰度纹理。角色颜色、针脚和褶皱明暗由着色器计算，纹理沿布料经线展开。原始提示词如下。
+
+Generate a single seamless horizontal game cloth texture, a 3:1 wide edge-to-edge photographic textile scan of a rugged archer's tightly wrapped long strip of weathered matte wool gauze. Neutral charcoal mid gray, no color, brightness around 35%. Surface of worn, damp natural wool scarf fabric, broad loose layered HORIZONTAL folds compressed into one long wrinkled strip running parallel with the top and bottom edges. About 3 to 5 soft diagonal ripples lengthwise, smaller puckering tension lines and subtle creasing where the fabric twists back on itself. Pronounced soft ambient occlusion in wrinkles, very fine slubby worn fibers. Frame contains ONLY textile surface. No borders, NO seams, NO exposed edges, NO decorations, no jewelry or fasteners, no human, no face, no sky, no objects, no labels or frames. True orthographic photo lit in broad diffuse neutral daylight, no cast shadows. Seamlessly repeat along the horizontal axis. High resolution micro details, photorealism, weathered neutral tone, high dynamic range. Fabric viewed head on from 50 centimeters.

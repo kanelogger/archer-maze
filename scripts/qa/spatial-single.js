@@ -40,7 +40,7 @@
   const engine = new SoundEngine()
   engine.ctx = ctx
   engine.prepare(ctx)
-  for (let i = 0; i < 200 && (engine.layered.size < 2 || engine.accents.size < 5); i++) await new Promise((r) => setTimeout(r, 10))
+  for (let i = 0; i < 200 && !engine.foleyReady; i++) await new Promise((r) => setTimeout(r, 10))
   engine.start(test)
   const wind = engine.room.air.level.gain
   wind.cancelScheduledValues(0)

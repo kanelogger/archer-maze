@@ -109,27 +109,30 @@ export function flightPlumes(scene: Scene) {
     uv: number[] = [],
     colors: number[] = [],
     indices: number[] = []
-  const slices = [0, 0.42, 0.82, 1]
+  // The crest flattens these same three vanes around a wider quill.
+  const slices = [0, 0.34, 0.74, 1]
+  const rows = 29
   for (let vane = 0; vane < 3; vane++) {
     const random = rng(0xc3af + vane)
     let previous: number[] = []
-    for (let i = 0; i <= 21; i++) {
-      const u = (i + (i && i < 21 ? 0.34 * (random() - 0.5) : 0)) / 21
-      const sweep = 0.37 * u * (1 - u)
-      const breadth = 0.016 + Math.sin(Math.PI * u) ** 0.59 * (0.62 + 0.52 * u)
-      const barb = (random() - 0.52) * 0.074
-      const gap = i > 1 && i < 20 && random() < 0.26 ? 0.007 + 0.012 * random() : 0
+    for (let i = 0; i <= rows; i++) {
+      const u = (i + (i && i < rows ? 0.26 * (random() - 0.5) : 0)) / rows
+      const sweep = 0.42 * u * (1 - u)
+      const breadth = 0.016 + Math.sin(Math.PI * u) ** 0.78 * (0.72 + 0.33 * u)
+      const barb = (random() - 0.52) * 0.084
+      const gap = i > 1 && i < rows - 1 && random() < 0.43 ? 0.0015 + 0.006 * random() : 0
       const mark = Math.exp(-(((u - 0.77 - 0.021 * vane) / 0.074) ** 2))
-      const shade = (0.96 + 0.072 * random()) * (1 - mark * (vane ? 0.22 : 0.43))
+      const shade = (0.86 + 0.18 * random()) * (1 - mark * (vane ? 0.33 : 0.51))
       const add = (v: number, edge: number) => {
-        const slit = gap * Math.max(0, (v - 0.49) / 0.51)
-        const reach = v * (1 + barb * v - (edge < 0 ? 3.4 * slit : 0))
+        const slit = gap * Math.max(0, (v - 0.34) / 0.66)
+        const reach = v * (1 + barb * v - (edge < 0 ? 6.2 * slit : 0))
         const arc = (vane * tau) / 3 + 0.26 * u + 0.158 * v * v
         const radius = 0.216 + breadth * reach
         const index = p.length / 3
         p.push(Math.sin(arc) * radius, u + sweep * reach + edge * slit - 0.5, Math.cos(arc) * radius)
-        uv.push(0.14 + 0.61 * v, 0.18 + 0.65 * u)
-        const light = (0.71 + 0.33 * v) * shade
+        // U in [2,3] follows a barb from root to tip in the cloth shader.
+        uv.push(2 + v, u)
+        const light = (0.59 + 0.51 * v) * shade
         colors.push(light, light * (vane ? 1 : 0.913), light * (vane ? 1.035 : 0.761), 1)
         return index
       }

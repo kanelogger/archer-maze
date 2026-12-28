@@ -1,4 +1,4 @@
-import { ARMOR, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWER_KINDS, POWERS, VISION } from '../config/balance'
+import { ARMOR, ASSASSIN_COOLDOWN, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWER_KINDS, POWERS, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { clamp, distance, forward } from '../core/math'
 import { meleeTargets } from '../core/combat'
@@ -381,8 +381,10 @@ export function killMarkup(killer: Actor, victim: Actor) {
   }
 }
 
-export function meleeInRange(game: Pick<GameSimulation, 'maze' | 'actors'>, player: Actor) {
-  return player.role === 'assassin' && player.hp > 0 && meleeTargets(game.maze, player, game.actors).length > 0
+const noTargets: readonly Actor[] = []
+
+export function meleeHighlights(game: Pick<GameSimulation, 'maze' | 'actors'>, player: Actor) {
+  return player.role === 'assassin' && player.hp > 0 ? meleeTargets(game.maze, player, game.actors) : noTargets
 }
 
 const panel = `
@@ -421,7 +423,10 @@ const panel = `
   <div class="crosshair">
     <svg viewBox="-30 -30 60 60">
       <circle class="charge" r="24" pathLength="1" transform="rotate(-90)"/>
-      <g class="melee-arc"><path d="M-17 -9A19 19 0 0 1 17 -9"/><path d="M-17 9A19 19 0 0 0 17 9"/></g>
+      <g class="melee-arc">
+        <path pathLength="1" d="M-17 -9A19 19 0 0 1 17 -9"/>
+        <path pathLength="1" d="M17 9A19 19 0 0 1 -17 9"/>
+      </g>
       <g class="ticks"><path d="M0 -19V-12 M0 19V12 M-19 0H-12 M19 0H12"/></g>
       <circle class="point" r="2.4"/>
       <path class="obstacle" d="M-4 -4L4 4M4 -4L-4 4"/>
@@ -459,6 +464,7 @@ export class HudOverlay {
   private lastHurt = -1
   private incoming = 0
   private unclaimedConversion = 0
+  private withinReach: readonly Actor[] = noTargets
   private xp = 0
   private xpUntil = 0
   private defeatedBy = ''
@@ -711,6 +717,7 @@ export class HudOverlay {
       if (tag.hidden === !!pos) tag.hidden = !pos
       if (!pos) continue
       tag.classList.toggle('through', !!pos.through)
+      tag.classList.toggle('in-reach', this.withinReach.includes(a))
       const transform = `translate3d(${pos.left}px, ${pos.top}px, 0px)`
       if (tag.style.transform !== transform) tag.style.transform = transform
       if (tag.style.fontSize !== pos.font + 'px') tag.style.fontSize = pos.font + 'px'
@@ -774,14 +781,19 @@ export class HudOverlay {
   private reticle(p: Actor, aim: Aim) {
     const { time } = this.game
     const isAssassin = p.role === 'assassin'
-    const inRange = isAssassin && meleeInRange(this.game, p)
+    this.withinReach = meleeHighlights(this.game, p)
     const charge = isAssassin ? 0 : Math.min(1, p.charge / MAX_CHARGE)
     const sight = this.node('.crosshair')
     if (sight.hidden === !!p.hp) sight.hidden = !p.hp
     if (sight.style.getPropertyValue('--charge') !== String(charge))
       sight.style.setProperty('--charge', String(charge))
     sight.classList.toggle('assassin', isAssassin)
-    sight.classList.toggle('target', inRange)
+    sight.classList.toggle('target', this.withinReach.length > 0)
+    if (isAssassin) {
+      const recovery = String(clamp(p.cooldown / ASSASSIN_COOLDOWN, 0, 1))
+      if (sight.style.getPropertyValue('--recovery') !== recovery)
+        sight.style.setProperty('--recovery', recovery)
+    }
     sight.classList.toggle('full', !isAssassin && charge >= 1 - 1e-8)
     sight.classList.toggle('blocked', !isAssassin && aim.blocked)
     sight.classList.toggle('short', !isAssassin && p.charging && aim.outOfRange && !aim.blocked)

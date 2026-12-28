@@ -181,6 +181,20 @@
 #hud .enemy.armored i+i { visibility: visible }
 #hud .enemy i+i::before, #hud .enemy i+i::after { transform: scaleX(var(--armor)) }
 #hud .enemy i+i::after { background: var(--mint) }
+#hud .enemy.in-reach::after {
+  /* Draw outside the health segment mask, which clips an inline glow. */
+  content: '';
+  position: absolute; inset: 1.42em 0 auto; height: .42em;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1.5px #ffdf7c, 0 0 8px #ff9022;
+}
+#hud .enemy.in-reach em {
+  --accent: #ffdf7c;
+  filter: drop-shadow(0 0 2px #ff9a24);
+}
+#hud .enemy.in-reach em::after {
+  border-width: .37em .35em 0;
+}
 #hud .enemy.protected { --accent: #9affed }
 #hud .enemy.protected i {
   box-shadow: 0 0 0 1.5px var(--cyan), 0 0 8px var(--cyan);
@@ -201,6 +215,10 @@
 #hud .melee-arc { display: none; stroke-width: 2.1; opacity: .55; transition: opacity .1s, stroke .1s, transform .1s }
 #hud .assassin .charge, #hud .assassin .obstacle, #hud .assassin span { display: none !important }
 #hud .assassin .melee-arc { display: block }
+#hud .assassin .melee-arc path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: var(--recovery, 0);
+}
 #hud .assassin .ticks { opacity: .65; stroke-width: 2.2 }
 #hud .assassin.target { color: #ffcf56 }
 #hud .assassin.target .melee-arc {

@@ -63,7 +63,7 @@ function headRays(parts: ReturnType<typeof atelier>) {
   }
 }
 
-it.each([4, 6])('keeps the hood inside the hat or wrap at the close portrait angle on outfit %i', (id) => {
+it.each([4, 6, 7])('keeps the hood inside the hat or wrap at the close portrait angle on outfit %i', (id) => {
   const { parts } = clothes()
   const actor = new GameSimulation(811).actors[id]
   // The viewer looks down +Z. The other archer stands a metre in front,
@@ -75,7 +75,7 @@ it.each([4, 6])('keeps the hood inside the hat or wrap at the close portrait ang
   const eye = new V(0, 1.741, 0)
   drawCowl(parts, actor, head, look, 1, 0xffffff, 0xf39942)
   const first = headRays(parts)
-  const expected = id === 4 ? [parts.pauldron, parts.hide, parts.brass, parts.rivet] : [parts.neck]
+  const expected = id === 6 ? [parts.neck] : [parts.hat, parts.cut, parts.rivet]
   for (let x = -0.07; x <= 0.07; x += 0.007) {
     for (let y = 0.082; y <= 0.121; y += 0.004) {
       const brow = new V(x, y, 0.19).applyRotationQuaternionInPlace(look).addInPlace(head)
@@ -111,6 +111,31 @@ it.each([0, 1, 2, 3, 4, 5, 6, 7])('keeps the near eye and the face covering visi
     expect(front(eye, 0)).toBe(parts.gaze.mesh.name)
     expect(front(eye, side * 0.7)).toBe(parts.gaze.mesh.name)
     expect(front(new V(side * 0.04, -0.052, 0.12), 0)).toBe(parts.veil.mesh.name)
+  }
+})
+
+it('joins the nape and shoulder seams with continuous normals and whole fabric repeats', () => {
+  const { neck, pauldron } = clothes().parts
+  for (const { mesh } of [neck, pauldron]) {
+    const positions = mesh.getVerticesData('position')!
+    const normals = mesh.getVerticesData('normal')!
+    const uv = mesh.getVerticesData('uv')!
+    const repeats = mesh === neck.mesh ? 3 : 2
+    let previous = -Infinity
+    let seams = 0
+    for (let i = 0; i < mesh.getTotalVertices(); i++) {
+      if (uv[i * 2] !== uv[0]) continue
+      let j = i + 1
+      while (j < mesh.getTotalVertices() && uv[2 * j + 1] === uv[2 * i + 1]) j++
+      j--
+      expect(uv[2 * j] - uv[2 * i]).toBeCloseTo(repeats)
+      expect(V.Distance(V.FromArray(positions, 3 * i), V.FromArray(positions, 3 * j))).toBeLessThan(1e-6)
+      expect(V.Distance(V.FromArray(normals, 3 * i), V.FromArray(normals, 3 * j))).toBeLessThan(1e-6)
+      expect(positions[3 * i + 1]).toBeGreaterThan(previous)
+      previous = positions[3 * i + 1]
+      seams++
+    }
+    expect(seams).toBeGreaterThan(15)
   }
 })
 

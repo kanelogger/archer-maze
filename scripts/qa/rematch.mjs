@@ -1,6 +1,10 @@
+import { pickRole } from './pick-role.mjs'
+
 // Run in ego-lite on the local development server. Like startup.mjs, this uses the
 // development-only inspection surface. Fast forward only between measurements.
-export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
+export async function rematch(page, origin = 'http://127.0.0.1:5189/', roles = ['archer', 'archer', 'archer', 'archer']) {
+  if (roles.length !== 4 || roles.some(role => !['archer', 'assassin'].includes(role)))
+    throw Error('Specify four playable roles')
   await page.goto(origin + '?seed=3172742380')
   await page.cdp('Emulation.setDeviceMetricsOverride', {
     width: 1920,
@@ -76,24 +80,11 @@ export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
     if (!ref) throw new Error(snap)
     await page.click(ref)
   }
-  const pickRole = async (role = 'archer') => {
-    await page.waitForFunction(
-      (r) => !!document.querySelector(`#role-select[open] [data-action="pick-role"][data-role="${r}"]`),
-      role,
-      { timeout: 5000 },
-    )
-    const label = role === 'assassin' ? '刺客' : '弓箭手'
-    const pattern = new RegExp(`button\\[name="[^"]*${label}`)
-    const snap = await page.snapshot()
-    const row = snap.split('\n').find((r) => pattern.test(r))
-    const ref = row?.match(/@\d+/)?.[0]
-    if (!ref) throw new Error(snap)
-    await page.click(ref)
-  }
   const runs = []
   for (let i = 0; i < 4; i++) {
     await click(i ? '再来一局' : '开始游戏')
-    await pickRole('archer')
+    const role = roles[i]
+    await pickRole(page, role)
     await page.waitForFunction(() => window.__debug.stats().time > 0.5)
     await page.keyboard.down('w')
     try {
@@ -101,8 +92,13 @@ export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
     } finally {
       await page.keyboard.up('w')
     }
-    await page.mouse.click(570, 390, { button: 'left', label: '试射近距离箭矢' })
-    await page.waitForFunction(() => window.__debug.game.history.shots > 0, undefined, { timeout: 1200 })
+    await page.mouse.click(570, 390, { button: 'left', label: role === 'archer' ? '试射近距离箭矢' : '轻点挥刀' })
+    await page.waitForFunction(() => {
+      const { history: h, actors } = window.__debug.game
+      // The history counter changes on the attack tick. Compare observers
+      // only once the delayed blade wake has actually rendered and retired.
+      return h.shots + h.slashes > 0 && actors[0].cooldown === 0
+    }, undefined, { timeout: 1200 })
     runs.push(
       await page.evaluate(() => {
         const st = window.__debug.stats(),
@@ -113,7 +109,8 @@ export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
           seed: st.seed,
           draws: st.drawCalls,
           clock: st.time,
-          quickShot: __debug.game.history.shots === 1,
+          role: st.role,
+          quickShot: (st.role === 'archer' ? __debug.game.history.shots : __debug.game.history.slashes) === 1,
           xp: a.xp,
           sound: window.measure(),
           errors: window.issues.slice(-1),
@@ -121,16 +118,21 @@ export async function rematch(page, origin = 'http://127.0.0.1:5189/') {
       }),
     )
     const run = runs[i]
+    // First-person daggers and the blade wake compile two additional
+    // shader effects. Check effect observers against the same role, and
+    // all other scene resources against the very first match.
+    const sameRole = runs.find(sample => sample.role === role)
     if (
       run.errors.length ||
       run.timing.firstTick !== 0 ||
+      run.role !== role ||
       !run.quickShot ||
       run.xp <= 10 ||
       run.resources[4] !== 1 ||
-      run.resources.some((count, j) => count !== runs[0].resources[j]) ||
+      run.resources.some((count, j) => count !== (j === 3 ? sameRole : runs[0]).resources[j]) ||
       run.seed !== runs[0].seed
     )
-      throw Error(JSON.stringify(run))
+      throw Error(JSON.stringify({ first: runs[0], run }))
     if (i === 3) break
     await page.evaluate(() => {
       const g = window.__debug.game

@@ -189,6 +189,7 @@ export class Doublet {
     data.applyToMesh(this.mesh, true)
     this.mesh.material = light.surface('cloak')
     this.mesh.alwaysSelectAsActiveMesh = true
+    this.mesh.doNotSyncBoundingInfo = true
     this.mesh.isPickable = false
     light.cast(this.mesh)
     glow.addIncludedOnlyMesh(this.mesh)
@@ -221,7 +222,7 @@ export class Doublet {
   }
   flush() {
     garmentNormals(this.xyz, this.indices, this.normals)
-    this.mesh.updateVerticesData('position', this.xyz, true)
+    this.mesh.updateVerticesData('position', this.xyz)
     this.mesh.updateVerticesData('normal', this.normals)
   }
 }

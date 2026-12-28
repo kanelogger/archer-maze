@@ -24,9 +24,9 @@ export async function measureAudioStartup(page) {
           const start = performance.now()
           audio.prepare(graph)
           const main = performance.now() - start
-          for (let i = 0; i < 60 && (audio.accents.size < 5 || audio.layered.size < 2); i++)
+          for (let i = 0; i < 60 && !audio.foleyReady; i++)
             await new Promise((ready) => setTimeout(ready, 10))
-          if (audio.layered.size !== 2 || audio.accents.size !== 5) throw Error('Foley decode incomplete')
+          if (!audio.foleyReady) throw Error('Foley decode incomplete')
           const st = audio.stats()
           await graph.startRendering()
           audio.ctx = undefined

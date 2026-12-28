@@ -25,7 +25,7 @@ function duel() {
     updateBow(hunter, command)
     return command
   }
-  return { game, tick, origin, player, hunter }
+  return { game, tick, origin, player, hunter, controller }
 }
 
 it('tracks a strafing opponent without snapping to the lead angle on release', () => {
@@ -47,15 +47,17 @@ it('tracks a strafing opponent without snapping to the lead angle on release', (
 })
 
 it('requires a fresh reaction after even brief cover interrupts the draw', () => {
-  const { game, tick, player, hunter } = duel()
+  const { game, tick, player, hunter, controller } = duel()
   const hidden = game.maze.open
     .map(center)
     .find((point) => distance(hunter, point) < VISION && !hasLineOfSight(game.maze, hunter, point))!
   const exposed = { x: player.x, z: player.z }
   for (let i = 0; i < 60 && !hunter.charging; i++) tick()
   expect(hunter.charging).toBe(true)
+  expect(controller.isAlert(hunter.id)).toBe(true)
   Object.assign(player, hidden)
   expect(tick().cancel).toBe(true)
+  expect(controller.isAlert(hunter.id)).toBe(false)
   Object.assign(player, exposed)
   for (let i = 0; i < 11; i++) expect(tick().draw).toBe(false)
   for (let i = 0; i < 60 && !hunter.charging; i++) tick()
@@ -76,4 +78,25 @@ it('chooses reachable armor over a heal behind an enemy, then switches back to o
   game.orbs.length = 0
   game.tick += 23
   expect(tick().move.z).toBeGreaterThan(0)
+})
+
+it('sidesteps away from a blade instead of rushing into its reach, without firing any sooner', () => {
+  const blade = duel()
+  const bow = duel()
+  blade.player.role = 'assassin'
+  for (const match of [blade, bow]) {
+    match.player.z = match.origin.z + 4.5
+    match.game.tick = 3
+  }
+  const first = blade.tick()
+  expect(first.move.z).toBeLessThan(0)
+  expect(Math.abs(first.move.x)).toBeGreaterThan(0.5)
+  expect(bow.tick().move.z).toBeGreaterThan(0)
+  let shots = 0
+  for (let i = 0; i < 120; i++) {
+    const { draw, release } = blade.tick()
+    expect(bow.tick()).toMatchObject({ draw, release })
+    if (release) shots++
+  }
+  expect(shots).toBeGreaterThanOrEqual(2)
 })

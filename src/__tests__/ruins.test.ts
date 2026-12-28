@@ -39,6 +39,24 @@ it('aligns each sconce shadow with its mount, wick and four attachment studs', (
   const bases = transforms('lantern oak').filter((m) => m.m[5] > 0.8)
   const glass = transforms('lamps')
   const studs = transforms('lantern brass').filter((m) => Math.abs(m.m[5]) < 0.001)
+  const fixtures = scene.getMeshByName('walls')!.getVertexBuffer('fixtures')!.getData() as Float32Array
+  const mounted: V[] = []
+  transforms('walls').forEach((frame, i) => {
+    for (let side = 0; side < 4; side++) {
+      const code = fixtures[i * 4 + side]
+      if (!code) continue
+      const angle = Math.PI * side / 2
+      const offset = Math.floor(code / 4096) * 0.001 - CELL / 2
+      const depth = CELL / 2 + lampMount.emitterDepth
+      const origin = frame.getTranslation()
+      mounted.push(new V(
+        origin.x + Math.sin(angle) * depth + Math.cos(angle) * offset,
+        (code % 4096) * 0.001,
+        origin.z + Math.cos(angle) * depth - Math.sin(angle) * offset,
+      ))
+    }
+  })
+  expect(mounted).toHaveLength(lamps.length)
   expect(lamps.length).toBeGreaterThan(40)
   expect(bases.length).toBe(lamps.length)
   expect(glass.length).toBe(lamps.length)
@@ -53,6 +71,7 @@ it('aligns each sconce shadow with its mount, wick and four attachment studs', (
     expect(base.m[5]).toBeCloseTo(lampMount.height, 5)
     expect(p.y - lamp.y).toBeCloseTo(lampMount.rise, 4)
     const probe = new V(lamp.x, lamp.y, lamp.z).subtract(wall)
+    expect(mounted.some(p => Math.hypot(p.x - lamp.x, p.y - lamp.y, p.z - lamp.z) < 0.00071)).toBe(true)
     expect(V.Dot(probe, normal)).toBeCloseTo(lampMount.emitterDepth, 4)
     expect(V.Dot(probe, tangent)).toBeCloseTo(0, 4)
     expect(V.Dot(wick.subtract(wall), normal)).toBeCloseTo(0.119, 4)
@@ -159,4 +178,32 @@ it('splits the moss on return stones into short clumps in one batch', () => {
   expect(widest).toBeLessThan(0.17)
   expect(tallest).toBeLessThan(0.042)
   expect(brightest).toBeLessThan(0.31)
+})
+
+it('breaks up the outer skyline with varied merlons seated behind the wall face', () => {
+  const { scene } = courtyard(3172742380)
+  // Same maze as the visual regression capture. Count the complete
+  // instanced terrain, not just the triangles in its source meshes.
+  const triangles = scene.meshes.reduce(
+    (n, mesh) => n + ((mesh as Mesh).thinInstanceCount * mesh.getTotalIndices()) / 3, 0,
+  )
+  expect(scene.meshes).toHaveLength(17)
+  expect(triangles).toBeLessThan(536000)
+  const stones = scene.getMeshByName('masonry') as Mesh
+  const transforms = stones.thinInstanceGetWorldMatrices()
+  const caps = transforms.filter(({ m }) => {
+    const inset = CELL - Math.min(m[12], m[14], CELL * SIZE - m[12], CELL * SIZE - m[14])
+    return inset > 0.5 && inset < 0.6 && m[13] > WALL_HEIGHT + 0.28
+  })
+  expect(caps.length).toBeGreaterThan(20)
+  const heights = new Set(caps.map(({ m }) => Math.round((m[13] - WALL_HEIGHT) * 10)))
+  expect(heights.size).toBeGreaterThan(3)
+  const p = stones.getVerticesData('position')!
+  for (const frame of caps) {
+    for (let i = 0; i < p.length; i += 3) {
+      const v = V.TransformCoordinates(V.FromArray(p, i), frame)
+      const outside = Math.min(v.x, v.z, CELL * SIZE - v.x, CELL * SIZE - v.z)
+      if (outside >= CELL || v.y <= WALL_HEIGHT - 0.1) throw Error('Merlon over the lane')
+    }
+  }
 })

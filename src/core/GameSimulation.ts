@@ -137,6 +137,10 @@ export class GameSimulation {
     return [...this.actors].sort(compareRank)
   }
 
+  botAlert(id: number) {
+    return this.bots.isAlert(id)
+  }
+
   cancelDraw() {
     cancelDraw(this.actors[0])
   }
@@ -215,7 +219,7 @@ export class GameSimulation {
       id: this.nextId++, owner: actor.id, damage: attackDamage(actor),
       ...start, velocity, age: 0,
     })
-    this.events.push({ type: 'shot', actor: actor.id, ...start })
+    this.events.push({ type: 'shot', actor: actor.id, ...start, shotSpeed: Math.hypot(velocity.x, velocity.y, velocity.z) })
   }
 
   private resolveSlashes() {
@@ -228,7 +232,14 @@ export class GameSimulation {
       const targets = meleeTargets(this.maze, attacker, this.actors)
       const amount = attackDamage(attacker)
       for (const victim of targets) {
-        this.applyHit(attacker.id, amount, victim, { x: victim.x, y: victim.height * 0.55, z: victim.z })
+        // Put sparks, reflected light and the impact sound on the near
+        // surface of the struck capsule, facing the source of the blow.
+        const dx = attacker.x - victim.x
+        const dz = attacker.z - victim.z
+        const reach = victim.radius / Math.max(victim.radius, Math.hypot(dx, dz))
+        this.applyHit(attacker.id, amount, victim, {
+          x: victim.x + dx * reach, y: victim.height * 0.55, z: victim.z + dz * reach,
+        })
       }
     }
     this.pendingSlashes.length = 0
@@ -285,7 +296,10 @@ export class GameSimulation {
     if (!dealt) return
     const { id, x, z, xp } = victim
     const target = { actor: id, source: sourceId, value: dealt, x, z }
-    this.events.push({ type: 'hurt', ...target, hit, armorLost: armor - victim.armor, armorBroken: !!armor && !victim.armor })
+    this.events.push({
+      type: 'hurt', ...target, hit, lethal: victim.hp <= 0,
+      armorLost: armor - victim.armor, armorBroken: !!armor && !victim.armor,
+    })
     if (victim.hp > 0) return
     this.actors[sourceId].kills++
     this.events.push({ type: 'kill', ...target })
@@ -305,12 +319,12 @@ export class GameSimulation {
     die(victim, this.time)
   }
 
-  private credit(actor: Actor, value: number) {
+  private credit(actor: Actor, value: number, crystal?: Crystal) {
     const oldLevel = actor.level
     Object.assign(actor, statsFor(actor.xp + value, actor.role))
     actor.scoreTime = this.time
     const event = { actor: actor.id, x: actor.x, z: actor.z, value }
-    this.events.push({ type: 'xp', ...event })
+    this.events.push({ type: 'xp', ...event, crystal })
     if (actor.level > oldLevel) {
       actor.hp = actor.maxHp
       Object.assign(actor, moveCircle(this.maze, actor, zero, actor.radius))
@@ -399,7 +413,7 @@ export class GameSimulation {
         const speed = owner.role === 'assassin' ? Math.max(CRYSTALS.speed, moveSpeed(owner) + 4) : CRYSTALS.speed
         const step = STEP * speed
         if (dist - step < 0.5) {
-          this.credit(owner, c.value)
+          this.credit(owner, c.value, c)
           continue
         }
         c.x += (owner.x - c.x) * step / dist

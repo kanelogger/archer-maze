@@ -1,3 +1,5 @@
+import { pickRole } from './pick-role.mjs'
+
 // Navigation check on the real single-file build. No module imports,
 // game telemetry, visibility bypasses, fixed seeds or script-injected input.
 // Infer terrain, facing and the three public plaza positions from the HUD.
@@ -98,17 +100,7 @@ export async function tour(page, capture) {
   const ref = line?.match(/@\d+/)?.[0]
   if (!ref) throw Error('Expected the title')
   await page.click(ref)
-  await page.waitForFunction(
-    () => !!document.querySelector('#role-select[open] [data-action="pick-role"][data-role="archer"]'),
-    undefined,
-    { timeout: 5000 },
-  )
-  {
-    const roleLine = (await page.snapshot()).split('\n').find((s) => /button\[name="[^"]*弓箭手/.test(s))
-    const roleRef = roleLine?.match(/@\d+/)?.[0]
-    if (!roleRef) throw Error('Missing role button archer')
-    await page.click(roleRef)
-  }
+  await pickRole(page)
   await page.waitForFunction(
     () => document.querySelector('.clock b') && document.querySelector('#loading').hidden,
   )

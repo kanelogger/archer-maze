@@ -1,5 +1,6 @@
 import { MAX_CHARGE, SPEEDS, STEP, TAP_SPEED, FULL_SPEED, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
+import { cadence } from '../core/gait'
 import { media } from '../media'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
@@ -7,7 +8,7 @@ import { cell, neighbors } from '../core/maze'
 import type { Actor, Arrow, GameEvent, Maze, Vec2, Vec3 } from '../core/types'
 import { matchRelease } from './BowBody'
 import { ListenerMotion } from './ListenerMotion'
-import { enclosure, NEAR_RANGE, RoomBranches, stoneRoom } from './StoneRoom'
+import { NEAR_RANGE, RoomBranches, soundscape, stoneRoom } from './StoneRoom'
 import { acceptsBank, cues, synthesizeBank, type Cue, type SampleBank } from './Synthesis'
 
 export { cues, synthesize, reflections } from './Synthesis'
@@ -25,6 +26,8 @@ export function acoustics(maze: Maze, listener: Actor, at: Vec2 & { y?: number; 
   const ahead = sn * dx + cs * dz
   const behind = Math.max(0, -ahead / Math.max(range, 1))
   const v = at.velocity
+  const vx = v ? v.x - listener.vx : 0,
+    vz = v ? v.z - listener.vz : 0
   const near = !blocked && range <= NEAR_RANGE
   return {
     // Only the muffled, non-directional spill reaches the listener through
@@ -37,7 +40,7 @@ export function acoustics(maze: Maze, listener: Actor, at: Vec2 & { y?: number; 
     near,
     origin: near && !v ? { x: at.x, z: at.z } : undefined,
     presence: blocked ? 0 : clamp((13 - range) / 7, 0, 1),
-    velocity: v && !blocked ? { x: cs * v.x - sn * v.z, y: v.y, z: -sn * v.x - cs * v.z } : undefined,
+    velocity: v && !blocked ? { x: cs * vx - sn * vz, y: v.y, z: -sn * vx - cs * vz } : undefined,
     gain: 0.84 * (1 - range / VISION) ** 1.5 * (blocked ? 0.19 : 1),
     cutoff: blocked ? 770 : 15500 - 370 * range - 4200 * behind,
   }
@@ -50,6 +53,7 @@ type Voice = {
   direct: AudioNode
   nodes: AudioNode[]
   motion?: ListenerMotion
+  flight?: Arrow
 }
 type Release = { actor: number; at: number; onset: number; x: number; z: number; gain: number; voice: Voice }
 type Room = {
@@ -57,6 +61,7 @@ type Room = {
   distant: GainNode
   incidental: GainNode
   ambience: GainNode
+  shelter: BiquadFilterNode
   output: GainNode
   wet: GainNode
   air: Voice
@@ -71,6 +76,31 @@ const NEAR_COOLDOWN = 0.092
 const FOOTSTEP_GAIN = 0.32
 const footsteps = ['step', 'grit', 'tread', 'scuff'] as const
 
+// These contacts move with the player. Pan the actual impact on the body
+// without using the current location of a possibly unseen shooter.
+function localPan(ctx: AudioContext, ear: Actor, event: GameEvent, now: number) {
+  if (typeof ctx.createStereoPanner !== 'function') return
+  if (event.type === 'slash') {
+    const blade = ctx.createStereoPanner()
+    const side = 0.44 * (event.side ?? 1)
+    // Match the first-person and third-person cuts in bladeStroke().
+    blade.pan.setValueAtTime(side, now)
+    blade.pan.setValueAtTime(side, now + 0.025)
+    blade.pan.linearRampToValueAtTime(-side, now + 0.113)
+    blade.pan.linearRampToValueAtTime(0, now + 0.2)
+    return blade
+  }
+  if (event.type === 'hurt' && event.hit) {
+    const impact = ctx.createStereoPanner()
+    const dx = event.hit.x - event.x,
+      dz = event.hit.z - event.z
+    const across = (Math.cos(ear.yaw) * dx - Math.sin(ear.yaw) * dz) / ear.radius
+    impact.pan.setValueAtTime(0.52 * clamp(across, -1, 1), now)
+    impact.pan.linearRampToValueAtTime(0, now + 0.09)
+    return impact
+  }
+}
+
 // Each foot contact begins with a different attack. Decode the shared set
 // once and mix at device rate, never while a foot is touching the ground.
 export function layerContact(
@@ -80,6 +110,7 @@ export function layerContact(
   start: number,
   duration: number,
   wet: number,
+  dry = 0.73,
 ) {
   const offset = Math.round(frequency * start)
   const n = Math.min(source.length - offset, Math.round(frequency * duration))
@@ -87,7 +118,7 @@ export function layerContact(
   for (let i = 0; i < mixed.length; i++) {
     const edge = i < n ? Math.min(1, i / (frequency * 0.003), (n - 1 - i) / (frequency * 0.026)) : 0
     const detail = i < n ? source[offset + i] * edge * wet : 0
-    mixed[i] = Math.tanh((base[i] ?? 0) * 0.73 + detail)
+    mixed[i] = Math.tanh((base[i] ?? 0) * dry + detail)
   }
   return mixed
 }
@@ -100,6 +131,7 @@ export class SoundEngine {
   private readonly waveform = new Float32Array(4096)
   private readonly buffers = new Map<Cue | 'wind', AudioBuffer>()
   private bows: AudioBuffer[] = []
+  private leftBlade?: AudioBuffer
   private readonly prepared = new Map<number, SampleBank>()
   private finishPrime?: (completed: boolean) => void
   private usedPreparedRate = 0
@@ -116,6 +148,7 @@ export class SoundEngine {
   private readonly random = rng(6042)
   private readonly passed = new WeakSet<Arrow>()
   private readonly strides = new WeakMap<GameSimulation, Float64Array>()
+  private readonly lastStep = new Int8Array(8)
   private readonly armors = new Uint8Array(8)
   private readonly absorbed = new Uint8Array(8)
   private tension?: Voice
@@ -128,6 +161,10 @@ export class SoundEngine {
 
   private get audible() {
     return !this.muted && this.volume > 0
+  }
+
+  get foleyReady() {
+    return this.layered.size === 3 && this.accents.size === 5
   }
 
   /** Precompute the two common output rates while the title is visible.
@@ -226,18 +263,19 @@ export class SoundEngine {
       void this.foley(ctx, 'stone', 'stone')
       void this.contacts(ctx, 'steps')
       void this.contacts(ctx, 'tension')
+      void this.contacts(ctx, 'blades')
     }
     this.impulse = upload(...bank.impulse)
     this.openRoom()
   }
 
-  private async contacts(ctx: AudioContext, key: 'steps' | 'tension') {
+  private async contacts(ctx: AudioContext, key: 'steps' | 'tension' | 'blades') {
     try {
       const file = await fetch(media('/foley/' + key + '.wav'))
       if (!file.ok) return
       const decoded = await ctx.decodeAudioData(await file.arrayBuffer())
       if (ctx !== this.ctx) return
-      const mix = (cue: Cue, offset: number, duration: number, gain: number) => {
+      const layer = (cue: Cue, offset: number, duration: number, gain: number, dry?: number) => {
         const pcm = layerContact(
           decoded.getChannelData(0),
           this.buffers.get(cue)!.getChannelData(0),
@@ -245,20 +283,43 @@ export class SoundEngine {
           offset,
           duration,
           gain,
+          dry,
         )
         const out = ctx.createBuffer(1, pcm.length, ctx.sampleRate)
         out.getChannelData(0).set(pcm)
-        this.buffers.set(cue, out)
+        return out
+      }
+      if (key === 'blades') {
+        // Two different sleeve swishes precede the separate leather bite.
+        // Build from the same clean attack before replacing either hand.
+        if (decoded.getChannelData(0).length < ctx.sampleRate * 0.499) return
+        const left = layer('slash', 0, 0.16, 0.76, 0.55)
+        const right = layer('slash', 0.16, 0.16, 0.615, 0.55)
+        const bite = layer('cleave', 0.32, 0.18, 1.79, 1.01)
+        const rebound = layer('backcut', 0.32, 0.18, 1.48, 1.08)
+        this.leftBlade = left
+        this.buffers.set('slash', right)
+        this.buffers.set('cleave', bite)
+        this.buffers.set('backcut', rebound)
+        this.layered.add('slash')
+        return
+      }
+      const mix = (cue: Cue, offset: number, duration: number, gain: number, dry?: number) => {
+        this.buffers.set(cue, layer(cue, offset, duration, gain, dry))
         this.accents.add(cue)
       }
       if (key === 'steps') {
-        const marks = [0.996, 1.944, 2.965, 3.889]
-        footsteps.forEach((cue, i) => mix(cue, marks[i], 0.258, 0.84))
+        // The second take is a much quieter brush of grit. Bring it within
+        // 5 dB of the heels without turning up the entire footstep bus.
+        mix('step', 0.996, 0.258, 0.84)
+        mix('grit', 1.944, 0.258, 2.65, 0.96)
+        mix('tread', 2.965, 0.258, 0.84)
+        mix('scuff', 3.889, 0.258, 1.03)
       } else {
         mix('draw', 0, MAX_CHARGE, 0.55)
       }
     } catch {
-      // Decoding is optional. All five cues already have synthesized buffers.
+      // Decoding is optional. All contacts already have synthesized buffers.
     }
   }
 
@@ -311,6 +372,7 @@ export class SoundEngine {
     this.game = game
     if (!this.strides.has(game)) this.strides.set(game, new Float64Array(game.actors.length))
     for (const a of game.actors) this.armors[a.id] = a.armor
+    this.lastStep.fill(-1)
     this.steps = this.occluded = 0
     this.nextChirp = game.time + 3.2
     this.nextRustle = game.time + 1.8
@@ -337,18 +399,26 @@ export class SoundEngine {
     const echoes = ctx.createConvolver()
     echoes.normalize = false
     echoes.buffer = this.impulse
-    wet.gain.value = 0.22 + 0.27 * enclosure(this.game.maze, this.game.actors[0])
+    const field = soundscape(this.game.maze, this.game.actors[0])
+    wet.gain.value = field.wet
     input.connect(output).connect(this.mix)
     input.connect(echoes).connect(wet).connect(output)
 
-    const air = this.voice('wind', ambience, 0.001)!
-    air.level.gain.setTargetAtTime(0.56, ctx.currentTime, 0.27)
+    const shelter = ctx.createBiquadFilter()
+    shelter.type = 'lowpass'
+    shelter.Q.value = -4
+    shelter.frequency.value = Math.min(field.cutoff, ctx.sampleRate * 0.45)
+    shelter.connect(ambience)
+    const air = this.voice('wind', shelter, 0.001)!
+    air.level.gain.setTargetAtTime(0.53 * field.wind, ctx.currentTime, 0.27)
     const stone = stoneRoom(ctx, output, input, echoes)
+    if (stone) stone.floor.value = field.floor
     this.room = {
       input,
       distant,
       incidental,
       ambience,
+      shelter,
       output,
       wet,
       air,
@@ -373,7 +443,7 @@ export class SoundEngine {
         room.output.disconnect()
         room.branches.dispose()
         room.stone?.disconnect()
-        for (const bus of [room.input, room.distant, room.incidental, room.ambience, room.wet, room.echoes])
+        for (const bus of [room.input, room.distant, room.incidental, room.ambience, room.shelter, room.wet, room.echoes])
           bus.disconnect()
       }
       if (this.ctx.state === 'closed') disconnect()
@@ -414,16 +484,21 @@ export class SoundEngine {
 
   // Separate budgets keep distant and occluded cues from saturating the
   // foreground. Six voices stay available to the player in a crowded plaza.
-  private voice(cue: Cue | 'wind', output: AudioNode, gain: number, rate = 1, space?: Spatial, archer = 0) {
+  private voice(
+    cue: Cue | 'wind', output: AudioNode, gain: number, rate = 1,
+    space?: Spatial, event?: GameEvent, delay = 0,
+  ) {
     const ctx = this.ctx
     const release = cue === 'shot' && space ? space.presence : 0
     const priority = space?.near || release > 0.5
-    const budget = !space ? MAX_VOICES : priority ? MAX_VOICES - 6 : MAX_VOICES - 11
+    const ownHit = event?.type === 'hurt' && event.source === 0 && !space?.blocked
+    const budget = !space || ownHit ? MAX_VOICES : priority ? MAX_VOICES - 6 : MAX_VOICES - 11
     if (!ctx || !this.audible || this.voices.size >= budget) return
     const source = ctx.createBufferSource()
     // The shared release remains on the player, distant shots and wall spill.
-    const bow = cue === 'shot' && space?.near ? this.bows[archer - 1] : undefined
-    source.buffer = bow ?? this.buffers.get(cue)!
+    const bow = cue === 'shot' && space?.near && event ? this.bows[event.actor - 1] : undefined
+    const blade = cue === 'slash' && event?.side === -1 && !space?.blocked ? this.leftBlade : undefined
+    source.buffer = bow ?? blade ?? this.buffers.get(cue)!
     source.playbackRate.value = rate
     source.loop = cue === 'wind'
     const level = ctx.createGain()
@@ -433,6 +508,7 @@ export class SoundEngine {
     let motion: ListenerMotion | undefined
     const branches = this.room?.branches
     const nodes = branches?.track() ?? []
+    const start = ctx.currentTime + delay + (space?.delay ?? 0)
     if (space) {
       const filter = ctx.createBiquadFilter()
       filter.type = 'lowpass'
@@ -442,7 +518,6 @@ export class SoundEngine {
       panner.panningModel = space.blocked ? 'equalpower' : 'HRTF'
       panner.rolloffFactor = 0
       // A passing arrow sweeps across the listener during its audible leading edge.
-      const start = ctx.currentTime + space.delay
       const position = (param: AudioParam, axis: keyof Vec3) => {
         param.setValueAtTime(space[axis], start)
         if (space.velocity)
@@ -455,7 +530,7 @@ export class SoundEngine {
       if (world && this.game && space.origin && output !== world.ambience && cue !== 'whizz') {
         motion = new ListenerMotion(space.origin, this.game.actors[0], panner, start)
       }
-      const audible = world && !priority && output === world.input ? world.distant : output
+      const audible = world && !priority && !ownHit && output === world.input ? world.distant : output
       if (release > 0) {
         // Keep the directional attack of a close string above the lower
         // thump of stone without scaling the whole mix or adding a voice.
@@ -469,7 +544,17 @@ export class SoundEngine {
       filter.connect(panner).connect(audible)
       direct = panner
       if (space.blocked) this.occluded++
-    } else level.connect(output)
+    } else {
+      const side = event && this.game && localPan(ctx, this.game.actors[0], event, start)
+      if (side) {
+        // Match the power of the mono bus after equal-power stereo panning.
+        level.gain.value *= Math.SQRT2
+        level.connect(side)
+        nodes.push(side)
+        direct = side
+      }
+      direct.connect(output)
+    }
     const voice: Voice = { source, level, direct, nodes, motion }
     this.voices.add(voice)
     source.onended = () => {
@@ -480,7 +565,7 @@ export class SoundEngine {
       level.disconnect()
       branches?.ended(nodes)
     }
-    source.start(ctx.currentTime + (space?.delay ?? 0))
+    source.start(start)
     return voice
   }
 
@@ -550,15 +635,18 @@ export class SoundEngine {
     return count
   }
 
-  private footfall(a: Actor, speed: number, room: Room, space?: Spatial) {
+  private footfall(a: Actor, speed: number, room: Room, space?: Spatial, right = false) {
     const channel = !space ? 'self' : space.near ? 'near' : 'far'
     if (!this.ready('step/' + channel, !space || space.near ? 0.095 : 0.24)) return
-    const cue = footsteps[Math.floor(this.random() * footsteps.length)]
+    const previous = this.lastStep[a.id]
+    const choices = footsteps.length - Number(previous >= 0)
+    const sample = (previous + 1 + Math.floor(this.random() * choices)) % footsteps.length
     const level = (0.44 + 0.48 * speed) * FOOTSTEP_GAIN * (0.74 + 0.34 * this.random())
     const rate = (0.83 + this.random() * 0.32) / Math.sqrt(a.scale)
-    const dry = !space && room.stone ? room.stone.direct : room.input
-    const foot = this.voice(cue, dry, level, rate, space)
+    const dry = !space && room.stone ? room.stone.boot(right) : room.input
+    const foot = this.voice(footsteps[sample], dry, level, rate, space)
     if (!foot) return
+    this.lastStep[a.id] = sample
     this.steps++
     if (this.game && (!space || space.near)) {
       room.stone?.reflect(
@@ -575,6 +663,14 @@ export class SoundEngine {
 
   private orient(game: GameSimulation, listener: Actor, now: number) {
     for (const voice of this.voices) {
+      if (voice.flight) {
+        // The 110 ms sweep is only a prediction. Don't let a shaft continue
+        // past the ear after sticking in stone or hitting its target.
+        if (game.arrows.includes(voice.flight) && hasLineOfSight(game.maze, listener, voice.flight)) continue
+        voice.flight = undefined
+        voice.level.gain.setTargetAtTime(0, now, 0.006)
+        continue
+      }
       if (!voice.motion || voice.motion.update(game.maze, listener, now)) continue
       // The emission point has gone behind cover. Fade the directional
       // remainder once and never reacquire it on the other side of the wall.
@@ -602,10 +698,12 @@ export class SoundEngine {
       const pace = Math.min(2.0, Math.hypot(a.vx, a.vz) / SPEEDS[0])
       const speed = Math.min(1, pace)
       const phase = phases[a.id]
-      phases[a.id] += STEP * pace * 14
-      if (!room || speed < 0.1 || Math.cos(phase) * Math.cos(phases[a.id]) > 0) continue
+      phases[a.id] += STEP * cadence(pace)
+      if (!room || speed < 0.1) continue
+      const approach = Math.cos(phase)
+      if (approach * Math.cos(phases[a.id]) > 0) continue
       if (!a.id) {
-        this.footfall(a, speed, room)
+        this.footfall(a, speed, room, undefined, approach > 0)
       } else if (distanceSq(player, a) <= 15 ** 2) {
         const space = acoustics(game.maze, player, { x: a.x, z: a.z, y: 0.09 })
         if (space && (!contact || space.gain > contact.space.gain)) contact = { actor: a, speed, space }
@@ -616,19 +714,29 @@ export class SoundEngine {
     if (contact) this.footfall(contact.actor, contact.speed, room, contact.space)
     for (const arrow of game.arrows) {
       if (arrow.owner === 0 || this.passed.has(arrow) || distanceSq(player, arrow) > 2.1 ** 2) continue
-      this.passed.add(arrow)
       const space = acoustics(game.maze, player, arrow)
-      if (space && !space.blocked && this.ready('pass', 0.11)) {
-        const speed = Math.hypot(arrow.velocity.x, arrow.velocity.z)
-        this.voice('whizz', room.input, 0.45 + speed / 90, 0.74 + speed / 130, space)
-      }
+      if (!space?.velocity) continue
+      this.passed.add(arrow)
+      const v = space.velocity
+      const closing = -(space.x * v.x + space.y * v.y + space.z * v.z)
+      if (closing <= 0) continue
+      // Distance to the line of flight at closest approach, in ear space.
+      const speed = Math.hypot(v.x, v.y, v.z)
+      const distance2 = space.x ** 2 + space.y ** 2 + space.z ** 2 - (closing / speed) ** 2
+      const proximity = clamp(1 - distance2 / 2.1 ** 2, 0, 1)
+      if (proximity < 0.05 || !this.ready('pass', 0.11)) continue
+      const gain = proximity * Math.min(1, 0.45 + speed / 90)
+      const pass = this.voice('whizz', room.input, gain, 0.74 + speed / 130, space)
+      if (pass) pass.flight = arrow
     }
     if (game.tick % 12 !== 0) return
-    const open = neighbors(game.maze, cell(player)).length >= 3
+    const field = soundscape(game.maze, player)
+    const now = this.ctx.currentTime
     const gust = 0.53 + 0.14 * Math.sin(0.83 * game.time) + 0.1 * Math.sin(0.33 * game.time)
-    room.air.level.gain.setTargetAtTime(gust * (open ? 1.3 : 0.82), this.ctx.currentTime, 0.34)
-    const amount = enclosure(game.maze, player)
-    room.wet.gain.setTargetAtTime(0.22 + 0.27 * amount, this.ctx.currentTime, 0.18)
+    room.air.level.gain.setTargetAtTime(gust * field.wind, now, 0.34)
+    room.shelter.frequency.setTargetAtTime(Math.min(field.cutoff, this.ctx.sampleRate * 0.45), now, 0.24)
+    room.wet.gain.setTargetAtTime(field.wet, now, 0.18)
+    room.stone?.floor.setTargetAtTime(field.floor, now, 0.18)
     if (game.time >= this.nextChirp) {
       this.nextChirp = game.time + 5 + this.random() * 10
       this.voice('cricket', room.ambience, 0.28, 0.82 + this.random() * 0.25)
@@ -653,7 +761,10 @@ export class SoundEngine {
     const space = local ? undefined : acoustics(this.game.maze, listener, event)
     if (!local && !space) return
     if (type === 'power' && event.value && event.power !== 'leopard') return
-    const channel = local ? 'self/' : space?.near ? 'near/' : space?.blocked ? 'blocked/' : 'far/'
+    // A bot hitting another bot must not spend our material-contact slot.
+    // Keep one cue per sweep when the player strikes several targets at once.
+    const ownHit = type === 'hurt' && source === listener.id && !space?.blocked
+    const channel = local ? 'self/' : ownHit ? 'contact/' : space?.near ? 'near/' : space?.blocked ? 'blocked/' : 'far/'
     const broken = type === 'hurt' && event.armorBroken
     // Compare bearings in world axes. Head-space X/Z belong to different
     // frames when the player turns between releases. Panning stays local.
@@ -676,11 +787,11 @@ export class SoundEngine {
     }
     let cue: Cue,
       volume = 1,
+      delay = 0,
       rate = 0.95 + this.random() * 0.1
     switch (type) {
       case 'shot': {
-        const arrow = this.game.arrows.find((a) => a.owner === actor && a.age <= STEP)
-        const speed = arrow ? Math.hypot(arrow.velocity.x, arrow.velocity.y, arrow.velocity.z) : TAP_SPEED
+        const speed = event.shotSpeed ?? TAP_SPEED
         const pull = clamp((speed - TAP_SPEED) / (FULL_SPEED - TAP_SPEED), 0, 1)
         volume = (0.68 + 0.42 * pull) * (local ? 1 : 0.85 + 0.28 * (space?.presence ?? 0))
         rate *= (1.08 - 0.22 * pull) * (local || space?.blocked ? 1 : 0.88 + (actor % 4) * 0.075)
@@ -711,20 +822,30 @@ export class SoundEngine {
         break
       }
       case 'hurt': {
-        const count = this.contact('hit/' + actor, 0.54)
+        const count = this.contact('hit/' + actor + '/' + source, 0.54)
+        const returning = count % 2 === 1
         const armor = event.armorLost ?? (this.absorbed[actor] || this.game.actors[actor].armor)
         const heavy = (event.value ?? 1) > 1
         const melee = source !== undefined && this.game.actors[source]?.role === 'assassin'
+        // Start the swing and the hit marker immediately. Only the actual
+        // blade contact arrives as the wrist sweeps across the body.
+        if (melee) delay = returning ? 0.043 : 0.052
         if (broken) cue = 'fracture'
-        else if (armor) {
-          cue = count % 2 && !heavy ? 'deflect' : 'shield'
-          if (melee) rate *= 1.08
-        } else if (melee) cue = 'cleave'
-        else cue = count % 2 && !heavy ? 'brush' : 'hurt'
+        else if (armor) cue = melee ? 'parry' : returning ? 'deflect' : 'shield'
+        else if (melee) cue = returning ? 'backcut' : 'cleave'
+        else {
+          cue = returning ? 'brush' : 'hurt'
+          if (heavy) rate *= returning ? 0.81 : 0.92
+        }
         if (!local) volume = source === listener.id ? 0.79 : 0.55
-        volume *= heavy || broken ? 1.09 : count > 0 ? 0.84 : 1
+        if (broken || (heavy && !returning)) volume *= 1.09
+        else if (returning && !heavy) volume *= 0.84
         break
       }
+      case 'kill':
+        cue = 'kill'
+        if (source !== undefined && this.game.actors[source]?.role === 'assassin') delay = 0.078
+        break
       case 'power':
         switch (event.power) {
           case 'armor':
@@ -753,6 +874,8 @@ export class SoundEngine {
         cue = 'slash'
         rate *= (event.side === -1 ? 0.96 : 1.04) * (claw ? 0.94 : 1)
         volume = (local ? 0.92 : 0.78) * (claw ? 1.08 : 1)
+        // Leave room for the material transient when a swing connects.
+        if (local && this.game.events.some((e) => e.type === 'hurt' && e.source === actor)) volume *= 0.68
         break
       }
       default:
@@ -760,13 +883,13 @@ export class SoundEngine {
     }
     // Remote debris and bot-on-bot hits yield to a nearby threat. Keep both
     // the player's direct hits and their own missed shots on the normal path.
-    if (!local && type === 'hurt') volume *= 0.65
+    if (!local && type === 'hurt' && source !== listener.id) volume *= 0.65
     const background =
       space?.near && actor !== listener.id && source !== listener.id && (type === 'impact' || type === 'hurt')
     if (background && type === 'impact') volume *= 0.76
     const physical = local && (type === 'shot' || type === 'hurt' || type === 'slash')
     const dry = physical && this.room.stone ? this.room.stone.direct : this.room.input
-    const played = this.voice(cue, background ? this.room.incidental : dry, volume, rate, space, actor)
+    const played = this.voice(cue, background ? this.room.incidental : dry, volume, rate, space, event, delay)
     if (played && directBow) this.placeBow(actor, directBow, played)
     if (played && (physical || directBow || (type === 'slash' && space?.near))) {
       this.room.stone?.reflect(
@@ -831,6 +954,7 @@ export class SoundEngine {
     this.accents.clear()
     this.buffers.clear()
     this.bows.length = 0
+    this.leftBlade = undefined
     void this.ctx?.close().catch(() => {})
     this.ctx = undefined
   }

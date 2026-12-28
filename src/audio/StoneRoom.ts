@@ -104,6 +104,18 @@ export function enclosure(maze: Maze, ear: Vec2) {
   return clamp(sum / lane, 0, 1)
 }
 
+// A narrow lane shelters the listener from high leaf noise, but returns
+// more of the boot and bow energy. All four sends follow the same opening.
+export function soundscape(maze: Maze, ear: Vec2) {
+  const shelter = enclosure(maze, ear)
+  return {
+    wind: 1.47 - 0.58 * shelter,
+    cutoff: 690 + 3830 * (1 - shelter),
+    wet: 0.18 + 0.35 * shelter,
+    floor: 0.26 + 0.28 * shelter,
+  }
+}
+
 /** Mirror a source across each plane, then verify the intersection actually
  * lands on stone and that both legs are open. No sound bends round corners. */
 export function firstReturns(maze: Maze, ear: Actor, source: Source, local: boolean) {
@@ -158,12 +170,30 @@ export function stoneRoom(ctx: AudioContext, output: GainNode, room: GainNode, e
   if (typeof ctx.createDelay !== 'function' || typeof ctx.createStereoPanner !== 'function') return
   const direct = ctx.createGain()
   const floor = ctx.createGain()
-  floor.gain.value = 0.35
+  const boots: StereoPannerNode[] = []
+  const stride = ctx.createGain()
+  stride.gain.value = Math.SQRT2 // Match the power of the dry mono path.
+  stride.connect(direct)
   direct.connect(output)
   direct.connect(floor).connect(echoes)
   return {
     direct,
+    floor: floor.gain,
+    // Reuse the two dry routes, even at a sprint. The contact still sends
+    // its own mono signal to the stone reflections before this subtle pan.
+    boot(right: boolean) {
+      const i = Number(right)
+      if (!boots[i]) {
+        const pan = ctx.createStereoPanner()
+        pan.pan.value = right ? 0.13 : -0.13
+        pan.connect(stride)
+        boots[i] = pan
+      }
+      return boots[i]
+    },
     disconnect() {
+      for (const boot of boots) boot?.disconnect()
+      stride.disconnect()
       direct.disconnect()
       floor.disconnect()
     },

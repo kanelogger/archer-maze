@@ -110,9 +110,9 @@
     if (name.startsWith('wall')) walls[tile + SIZE] = 1
     audio.ctx = graph
     audio.prepare(graph)
-    for (let n = 0; n < 30 && (audio.layered.size < 2 || audio.accents.size < 5); n++)
+    for (let n = 0; n < 30 && !audio.foleyReady; n++)
       await new Promise((resolve) => setTimeout(resolve, 10))
-    if (audio.layered.size !== 2 || audio.accents.size !== 5) throw Error('Local foley did not load within 300ms.')
+    if (!audio.foleyReady) throw Error('Local foley did not load within 300ms.')
     audio.start(game)
     // The game calls start(currentTime+propagationDelay). Feed its scheduler
     // explicit timestamps before native offline rendering, never changing the

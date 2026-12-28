@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { enclosure, firstReturns } from '../audio/StoneRoom'
+import { enclosure, firstReturns, soundscape } from '../audio/StoneRoom'
 import { CELL, SIZE } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { createActor } from '../core/combat'
@@ -35,6 +35,18 @@ it('centres the early returns between parallel walls and opens up in the plaza',
   maze.walls.fill(0)
   expect(firstReturns(maze, ear, source(), true)).toHaveLength(0)
   expect(enclosure(maze, ear)).toBe(0)
+})
+
+it('opens up the wind and reduces diffuse stone returns on entering a courtyard', () => {
+  const { maze, ear, tile } = corridor()
+  const lane = soundscape(maze, ear)
+  maze.walls.fill(0)
+  for (const d of [2, -2, 2 * SIZE, -2 * SIZE]) maze.walls[tile + d] = 1
+  const plaza = soundscape(maze, ear)
+  expect(plaza.wind / lane.wind).toBeGreaterThan(1.4)
+  expect(plaza.cutoff / lane.cutoff).toBeGreaterThan(4)
+  expect(lane.wet * lane.floor).toBeGreaterThan(3 * plaza.wet * plaza.floor)
+  expect(lane.wet * lane.floor).toBeLessThan(0.3)
 })
 
 it('preserves wall distances on a turn and mirrors the stronger echo when sidestepping', () => {

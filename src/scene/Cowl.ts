@@ -238,6 +238,41 @@ export function hoodShell(scene: Scene) {
   return shell.mesh(scene, 'hood')
 }
 
+// Hand-blocked felt: the brim turns up at one ear and droops over
+// the eyes. The short crown is pinched at the temples and hollow at
+// the top. The folded welt and leather band follow its outline.
+export function feltHat(scene: Scene) {
+  const hat = new Panels()
+  // Vertical station, transverse and longitudinal radii, shade and finish.
+  const profile = [
+    [-.012,.128,.174,.40], [-.014,.188,.212,.53], [-.013,.237,.254,.69],
+    [-.012,.246,.257,.74], [-.008,.249,.26,.93,1], [-.003,.248,.26,1.11,1],
+    [.000,.245,.257,.81], [.001,.241,.254,.78], [.002,.235,.25,1.07],
+    [.003,.2,.232,1.0], [.006,.166,.197,.62], [.009,.164,.194,.41],
+    [.011,.168,.198,.75,2], [.014,.168,.198,.97,2], [.017,.167,.197,1.1,1],
+    [.019,.166,.197,.75,2], [.041,.163,.194,.74,2], [.044,.163,.194,1.11,1],
+    [.047,.162,.193,.82,2], [.048,.156,.189,.54], [.067,.153,.177,.91],
+    [.087,.147,.166,1.02], [.103,.137,.15,1.11], [.113,.12,.131,1.21],
+    [.117,.105,.115,1.09], [.112,.089,.094,.96], [.102,.07,.075,.75],
+    [.097,.043,.05,.68], [.098,0,0,.72],
+  ]
+  hat.patch(72, profile.length - 1, (u, _v, col, k) => {
+    const [h, w, d, shade, trim] = profile[k]
+    const a = Math.PI * 2 * u
+    const x = Math.sin(a), z = Math.cos(a)
+    const brim = clamp((w - .169) / .08, 0, 1)
+    const pinch = bump((Math.abs(x) - .57) / .29) * Math.max(0, z) * bump((h - .09) / .03)
+    const roll = (.033 * x * x + .015 * x - .012 * z + .009 * Math.sin(3 * a + .29)) * brim
+    const dent = .014 * x * x * bump((h - .112) / .016) * (w / .147)
+    const ripple = (.003 * Math.cos(4 * a) + .002 * Math.sin(7 * a + 12 * h)) * w / .15
+    const tint = trim === 2 ? 0x512f23 : trim === 1 ? 0xd29954 : 0xffffff
+    const stitch = trim === 1 && col % 2 ? .55 : 1
+    const edge = 1 - .15 * pinch
+    return [x * (w + ripple) * edge, h + roll + dent, z * (d + ripple) * edge, tint, shade * stitch]
+  })
+  return hat.mesh(scene, 'blocked felt')
+}
+
 export function faceWrap(scene: Scene) {
   const cloth = new Panels()
   for (const edge of [0, 1]) {
@@ -279,25 +314,32 @@ export function faceWrap(scene: Scene) {
           front = Math.cos(theta)
         const nose = bump(cheek * 3.6)
         const offset = edge[i]
-        const bridge = -0.024 + 0.021 * nose + 0.006 * cheek
+        const tension = Math.sin(cheek * 6.1 + 0.65) * .0033
+        const bridge = -0.022 + 0.020 * nose + 0.006 * cheek + tension
         const y = bridge - layer * (0.047 + 0.026 * cheek) - offset
         const seam = i === 3
         const roll = 0.0032 * bump((offset - 0.0027) / 0.0022) - 0.002 * bump((offset - 0.008) / 0.0018)
-        const diagonal = offset + 0.013 * cheek + 0.014 * cheek * cheek + 0.003 * Math.sin(cheek * 8)
+        const diagonal = offset + 0.023 * cheek + 0.009 * cheek * cheek + 0.005 * Math.sin(cheek * 8)
         const tuck =
           0.006 * bump((diagonal - 0.028) / 0.008) -
           0.004 * bump((diagonal - 0.043) / 0.009) +
           0.003 * bump((diagonal - 0.057) / 0.013)
+        const jaw = clamp((offset + layer * .046 - .033) / .09, 0, 1)
+        const dart = bump((offset - .026 + .049 * cheek - .014 * layer) / .007)
+        const gather = (Math.sin(23 * cheek - 54 * offset) + .58 * Math.cos(39 * cheek + 68 * offset)) *
+          (.0018 + jaw * .0014) * bump((Math.abs(cheek) - .51) / .32)
         const depth =
-          0.133 +
+          .133 + gather - .0043 * dart +
           0.02 * nose * Math.exp(-offset * 22) +
           0.006 * layer +
           tuck +
           roll -
           (0.019 * offset) / 0.116
         const light =
-          0.81 + tuck * 23 + roll * 55 - 0.19 * Math.abs(cheek) - 0.18 * bump((offset - 0.012) / 0.003)
-        return [0.113 * cheek, y, front * depth, seam ? 0x7a7066 : layer ? 0x292e3b : 0x353d50, light]
+          .92 + tuck * 31 + roll * 55 - .28 * Math.abs(cheek) - .15 * bump((offset - .012) / .003) -
+          .19 * dart + gather * 45 - .19 * jaw
+        const binding = seam ? (i + Math.floor(84 * u)) % 2 ? 0x947f63 : 0x514838 : 0
+        return [.113 * cheek * (1 - .16 * jaw), y, front * depth, binding || (layer ? 0x343944 : 0x41485b), light]
       },
       0.68,
     )
@@ -312,7 +354,7 @@ function faceDepth(x: number, y: number) {
   const skull = 0.111 * Math.sqrt(Math.max(0, 1 - (x / 0.111) ** 2))
   const brow = 0.011 * bump((y - 0.026 - 0.12 * r) / 0.014) * bump((r - 0.032) / 0.043)
   const nose = 0.02 * bump(x / 0.016) * bump((y + 0.011) / 0.04)
-  const socket = 0.006 * bump((y - 0.007) / 0.014) * bump((r - 0.035) / 0.024)
+  const socket = 0.009 * bump((y - 0.007) / 0.014) * bump((r - 0.035) / 0.024)
   const cheek = 0.009 * bump((y + 0.016) / 0.018) * bump((r - 0.057) / 0.026)
   return skull + brow + nose - socket + cheek
 }
@@ -341,8 +383,9 @@ export function eyesInShadow(scene: Scene) {
         const t = side > 0 ? u : 1 - u
         const x = side * (0.012 + 0.059 * t + 0.0025 * v * (1 - t))
         const root = bump(t / 0.137)
-        const breadth = (0.0073 - 0.0065 * t * t) * (1 - 0.71 * root)
-        const y = 0.02 + 0.0095 * Math.sin(t * 2.42) + v * breadth
+        const breadth = (0.0089 - 0.0078 * t * t) * (1 - 0.55 * root)
+        const tufts = 0.00062 * Math.cos(t * 53 + side * 2.7 + v * 4)
+        const y = 0.014 + 0.0052 * Math.sin(t * 2.68) + v * breadth + tufts
         return [
           x,
           y,
@@ -357,8 +400,8 @@ export function eyesInShadow(scene: Scene) {
     const lid = (u: number) => {
       const t = (u - 0.5) * 2
       const x = side * 0.035 + t * 0.0186
-      const h = 0.00494 * (1 - 0.984 * t * t) ** 0.76
-      const y = 0.0066 + side * 0.0017 * t
+      const h = 0.0056 * (1 - 0.984 * t * t) ** 0.76 * (1 - side * t * 0.11)
+      const y = 0.0066 + side * 0.0011 * t - 0.00062 * t * t
       return { x, y, h, t }
     }
     face.patch(
@@ -445,8 +488,7 @@ export function drawCowl(
   const side = a.id % 2 ? 1 : -1
   const [x, y, z] = hoodPoint(side > 0 ? 0 : 1, 6)
   b.rivet.add(p(x, y, z + 0.003), 0.014 * s, 0.017 * s, 0.01 * s, 0xb8894d, look)
-  // Keep the silhouette on the head frame even when the archer pitches
-  // down. A shallow shoulder shell doubles as a shaped brim or helmet dome.
+  // All headwear stays in the pitched head frame.
   const band = (height: number, h: number, roll: number) => {
     const q = look.multiply(Quaternion.RotationAxis(V.Forward(), roll))
     // The feathered archer wears the sash lower, across the deep nape
@@ -455,46 +497,36 @@ export function drawCowl(
     const wrap = style === 'headwrap'
     b.neck.add(
       p(0, height, wrap ? 0.029 : crest ? 0.023 : 0.02),
-      (crest ? 0.808 : 0.883) * width * s,
+      (crest ? 0.767 : 0.883) * width * s,
       h * s,
-      (crest || wrap ? 1.248 : 1.122) * s,
-      accent,
+      (crest ? 1.19 : wrap ? 1.248 : 1.122) * s,
+      crest ? 0x503452 : accent,
       q,
     )
   }
-  if (style === 'helm' || style === 'brim' || style === 'felt') {
-    const helm = style === 'helm',
-      wide = style === 'brim'
-    const color = helm ? 0x415462 : wide ? 0x643923 : 0x414725
-    const brim = helm ? 1.57 : wide ? 2.26 : 1.978
-    const pitch = wide ? 0.087 : helm ? 0 : -0.045
-    const q = look.multiply(Quaternion.RotationYawPitchRoll(0, pitch, wide ? -0.08 : 0))
-    const centre = p(0, 0.084, 0.012)
-    b.pauldron.add(centre, brim * s, (helm ? 0.313 : 0.204) * s, Math.max(2.04, brim) * s, color, q)
-    b.pauldron.add(
-      p(0, helm ? 0.12 : 0.134, 0.022),
-      1.295 * width * s,
-      (helm ? 0.9 : wide ? 1.04 : 1.14) * s,
-      1.69 * s,
-      color,
-      look,
-    )
-    if (wide) {
-      // The sloped brim sits lower than the crown at the brow. Fit a
-      // leather hatband across the joint, including the hood's front peak.
-      b.hide.add(p(0, 0.095, 0.021), 0.332 * s, 0.066 * s, 0.417 * s, 0x4e291b, look)
-      b.brass.add(p(0, 0.108, 0.021), 0.336 * s, 0.004 * s, 0.421 * s, 0xaa723d, look)
-    } else band(0.129, 0.193, 0)
-    if (helm) {
-      b.brass.add(p(0, 0.094, 0.017), 0.367 * s, 0.008 * s, 0.424 * s, 0xb88448, look)
-      for (const j of [-1, 1]) {
-        const lower = p(0.141 * j, -0.052, 0.065)
-        b.hide.link(p(0.129 * j, 0.085, 0.077), lower, 0.05 * s, 0x3a4656)
-        b.rivet.add(lower, 0.043 * s, 0.047 * s, 0.047 * s, 0x997448, look)
-      }
+  if (style === 'brim' || style === 'felt') {
+    const wide = style === 'brim'
+    const cant = Quaternion.RotationYawPitchRoll(0, wide ? .013 : -.02, wide ? -.047 : .065)
+    const q = look.multiply(cant)
+    const w = wide ? 1.08 : .937
+    const hat = p(0, .079, .023)
+    b.hat.add(hat, width * w * s, (wide ? 1 : 1.04) * s, s, wide ? 0x80502b : 0x56603c, q)
+    // Strap clasp sits over the temple instead of the centre of the face.
+    const clasp = new V(.116 * w * width, .031, .142).scaleInPlace(s).applyRotationQuaternionInPlace(q).addInPlace(hat)
+    const mount = q.multiply(Quaternion.RotationAxis(V.Up(), .68))
+    b.cut.add(clasp, .037 * s, .033 * s, .007 * s, 0xb58849, mount)
+    b.rivet.add(clasp, .018 * s, .016 * s, .02 * s, 0x653821, mount)
+  } else if (style === 'helm') {
+    const steel = 0x526473
+    b.pauldron.add(p(0, .084, .012), 1.57 * s, .313 * s, 2.04 * s, steel, look)
+    b.pauldron.add(p(0, .12, .022), 1.295 * width * s, .9 * s, 1.69 * s, steel, look)
+    b.brass.add(p(0, .094, .017), .367 * s, .008 * s, .424 * s, 0xb88448, look)
+    for (const j of [-1, 1]) {
+      const lower = p(.141 * j, -.052, .065)
+      b.hide.link(p(.129 * j, .085, .077), lower, .05 * s, 0x3a4656)
+      b.rivet.add(lower, .043 * s, .047 * s, .047 * s, 0x997448, look)
     }
-    const pin = wide ? p(0, 0.108, 0.229) : p(0, 0.129, 0.214)
-    b.rivet.add(pin, 0.029 * s, 0.035 * s, 0.018 * s, 0xd9a44b, look)
+    b.rivet.add(p(0, .095, .227), .024 * s, .026 * s, .014 * s, 0xb38957, look)
   } else if (style === 'headwrap') {
     band(0.095, 0.52, 0.09)
     band(0.129, 0.45, -0.079)
@@ -502,7 +534,7 @@ export function drawCowl(
   } else if (style === 'crest' || style === 'plume') {
     const tall = style === 'crest'
     const side = tall ? 1 : -1
-    if (tall) band(0.094, 0.337, -0.066)
+    if (tall) band(0.094, 0.266, -0.105)
     const socket = p(0.13 * side, 0.049, -0.024)
     const across = V.Right().applyRotationQuaternionInPlace(look)
     for (let k = 0; k < (tall ? 3 : 2); k++) {
@@ -514,7 +546,7 @@ export function drawCowl(
       axis.normalize()
       const facing = V.Cross(across, axis).normalize()
       const q = Quaternion.RotationQuaternionFromAxis(V.Cross(axis, facing), axis, facing)
-      b.plumes.add(V.Lerp(socket, end, 0.5), 0.046 * s, length, 0.022 * s, k === 0 ? accent : 0xdac89f, q)
+      b.plumes.add(V.Lerp(socket, end, 0.5), 0.038 * s, length, 0.007 * s, k === 0 ? accent : 0xdac89f, q)
       b.hide.link(socket, V.Lerp(socket, end, 0.91), 0.0045 * s, 0x6d4730)
     }
     b.rivet.add(socket, 0.056 * s, 0.067 * s, 0.049 * s, 0xcd9246, look)

@@ -27,7 +27,9 @@ export function recap(history: MatchHistory, ranks: Actor[]) {
   return `
     <section class="recap" hidden>
       <div class="metrics">
-        <div>本局峰值<strong>${history.peak} XP</strong></div>
+        <div>本局峰值<strong>${history.peak} XP</strong>${history.bestChain > 1
+          ? `<small>最高 ${history.bestChain} 连杀 · 达成于 ${Math.floor(history.bestChainAt / 60)}:${String(history.bestChainAt % 60).padStart(2, '0')}</small>`
+          : ''}</div>
         <div>命中率<strong>${accuracy}</strong><small>${detail}</small></div>
         <div>拾取能力球<strong>${history.powers} 个</strong></div>
       </div>

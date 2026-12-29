@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { CELL, SIZE } from '../config/balance'
+import { CELL, POWER_KINDS, POWERS, SIZE } from '../config/balance'
 import { die, respawn } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
 import { center } from '../core/maze'
 import { crownOffset, MinimapRenderer } from '../ui/MinimapRenderer'
+import { paths } from '../ui/icons'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -37,7 +38,7 @@ function setup() {
       if (shape?.source) symbols(shape, this.fillStyle, rule)
       else if (lastArc) fills.push({ ...lastArc, fill: this.fillStyle })
     }),
-    fillRect() {},
+    fillRect: vi.fn(),
     save() {},
     restore() {},
     clip() {},
@@ -59,6 +60,7 @@ function setup() {
     symbols.mockClear()
     fills.length = 0
     ctx.transform.mockClear()
+    ctx.fillRect.mockClear()
     ctx.translate.mockClear()
     ctx.arc.mockClear()
     ctx.lineTo.mockClear()
@@ -93,6 +95,7 @@ it('renders all 361 cells and all three landmarks with +Z up, including unseen r
 
 it('distinguishes all three plazas at both sizes without covering the heading or crown', () => {
   const { game, ctx, draw, symbols } = setup()
+  game.orbs.length = 0
   Object.assign(game.actors[0], center(game.maze.plazas[0]), { xp: 55 })
   const sites = game.maze.plazas.map(center)
   function emblems(expanded: boolean) {
@@ -116,6 +119,72 @@ it('distinguishes all three plazas at both sizes without covering the heading or
   expect(emblems(false)).toEqual(compact)
 })
 
+it('shows every supply beyond walls at both scales while leaving crystals under fog', () => {
+  const { game, ctx, draw, symbols } = setup()
+  const [player, leader, enemy] = game.actors
+  Object.assign(player, center(SIZE + 1))
+  game.maze.walls.fill(1, 2 * SIZE, 3 * SIZE)
+  game.orbs.length = game.crystals.length = 0
+  for (const [id, kind] of POWER_KINDS.entries()) {
+    const p = center(17 * SIZE + 1 + id * 2)
+    game.orbs.push({ ...p, kind, id })
+  }
+  const near = { x: player.x + 1, z: player.z }
+  const hidden = center(3 * SIZE + 1)
+  const far = center(SIZE + 17)
+  for (const [id, point] of [near, hidden, far].entries()) {
+    game.crystals.push({ ...point, id, natural: true, value: 1, age: 0 })
+  }
+  Object.assign(leader, game.orbs[0], { id: 1, xp: 30 })
+  Object.assign(enemy, game.orbs[1], { id: 2 })
+  draw()
+  const mini = symbols.mock.calls.slice(3)
+  expect(new Set(mini.map(([glyph]) => glyph.source)).size).toBe(POWER_KINDS.length)
+  for (const [i, { x, z, kind }] of game.orbs.entries()) {
+    expect(ctx.fillRect).toHaveBeenCalledWith(x - 1.83, z - 1.83, 3.66, 3.66)
+    expect(mini[i][1]).toBe(POWERS[kind].color)
+    expect(ctx.transform.mock.calls[3 + i]).toEqual([.125, 0, 0, -.125, x - 1.5, z + 1.5])
+  }
+  expect(ctx.fillRect.mock.invocationCallOrder.at(-1)).toBeLessThan(ctx.translate.mock.invocationCallOrder[0])
+  draw(true)
+  expect(ctx.moveTo).toHaveBeenCalledWith(near.x, near.z + 0.95 * 1.25)
+  for (const point of [hidden, far]) expect(ctx.moveTo).not.toHaveBeenCalledWith(point.x, point.z + 0.95 * 1.25)
+  const badges = symbols.mock.calls.slice(3)
+  expect(badges.map(([glyph, color]) => [glyph.source, color])).toEqual(
+    POWER_KINDS.map((kind) => [paths[kind], POWERS[kind].color]),
+  )
+  expect(new Set(badges.map(([glyph]) => glyph.source)).size).toBe(POWER_KINDS.length)
+  for (const [i, { x, z }] of game.orbs.entries()) {
+    const [sx, , , sy, tx, tz] = ctx.transform.mock.calls[3 + i]
+    expect(sy).toBe(-sx)
+    const d = Math.hypot(tx + sx * 12 - x, tz + sy * 12 - z)
+    if (i < 2) {
+      expect(d).toBeGreaterThan(i === 0 ? 5 : 4)
+      expect(ctx.moveTo).toHaveBeenCalledWith(x, z)
+    }
+    expect(d).toBeLessThanOrEqual(6)
+  }
+  expect(symbols.mock.invocationCallOrder.at(-1)).toBeLessThan(ctx.translate.mock.invocationCallOrder[0])
+  game.orbs.shift()
+  draw(true)
+  expect(symbols.mock.calls.slice(3).map(([glyph]) => glyph.source)).toEqual(
+    POWER_KINDS.slice(1).map((kind) => paths[kind]),
+  )
+})
+
+it('attaches each opening plaza supply without replacing its emblem', () => {
+  const { game, ctx, draw, symbols } = setup()
+  draw(true)
+  for (const [i, index] of game.maze.plazas.entries()) {
+    const { x, z } = center(index)
+    const [sx, , , sy, tx, tz] = ctx.transform.mock.calls[3 + i]
+    const distance = Math.hypot(tx + 12 * sx - x, tz + 12 * sy - z)
+    expect(distance).toBeGreaterThan(5.35)
+    expect(distance).toBeLessThan(6)
+    expect(symbols.mock.calls[3 + i][0].source).toBe(paths[game.orbs[i].kind])
+  }
+})
+
 it('keeps the same landmark shapes and placement when unseen items or rivals move onto them', () => {
   const { game, draw, ctx, symbols } = setup()
   const [player, leader, other] = game.actors
@@ -125,7 +194,7 @@ it('keeps the same landmark shapes and placement when unseen items or rivals mov
   game.maze.walls.fill(1, 2 * SIZE, 3 * SIZE)
   const snapshot = () => {
     const pins = draw()
-    return { pins, sites: ctx.transform.mock.calls.slice(), ink: symbols.mock.calls.slice() }
+    return { pins, sites: ctx.transform.mock.calls.slice(0, 3), ink: symbols.mock.calls.slice(0, 3) }
   }
   const before = snapshot()
   const site = center(game.maze.plazas[1])
@@ -139,6 +208,8 @@ it('keeps the same landmark shapes and placement when unseen items or rivals mov
   expect(before.pins.enemies).toEqual([])
   expect(after.pins.enemies).toEqual([])
   expect(after.pins.hiddenEnemies).toEqual([[site.x, site.z]])
+  const centerRadii = ctx.arc.mock.calls.filter(([x, y]) => x === site.x && y === site.z).map(v => v[2])
+  expect(centerRadii.slice(-2)).toEqual([1.43, 1.3])
 })
 
 it('moves the crown off visible red dots while keeping its true anchor and drawing contacts over the line', () => {
@@ -312,4 +383,29 @@ it('shows nearby non-leaders behind a wall as dimmed dots while keeping the crow
     enemies: [],
     hiddenEnemies: [[leader.x, leader.z]],
   })
+})
+
+it('keeps an expanded pickup still during a close pass and recentres it once the path clears', () => {
+  const { game, draw, ctx } = setup()
+  const site = center(1 + SIZE)
+  const [player, enemy] = game.actors
+  for (const a of game.actors.slice(2)) a.hp = 0
+  Object.assign(player, center(17 * SIZE + 17))
+  Object.assign(enemy, site)
+  game.orbs.splice(0, game.orbs.length, { ...site, id: 700, kind: 'speed' })
+  const badge = () => {
+    draw(true)
+    const [sx, , , sy, tx, tz] = ctx.transform.mock.calls[3]
+    return { x: tx + sx * 12, z: tz + sy * 12 }
+  }
+  const first = badge()
+  expect(Math.hypot(first.x - site.x, first.z - site.z)).toBeGreaterThan(4)
+  expect(first.x).toBeGreaterThan(2)
+  expect(first.z).toBeGreaterThan(2)
+  enemy.x -= .1
+  expect(badge()).toEqual(first)
+  enemy.x += 10
+  const clear = badge()
+  expect(clear.x).toBeCloseTo(site.x)
+  expect(clear.z).toBeCloseTo(site.z)
 })

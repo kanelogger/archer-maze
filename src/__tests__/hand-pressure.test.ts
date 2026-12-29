@@ -4,7 +4,10 @@ import { Ray } from '@babylonjs/core/Culling/ray.core'
 import { Scene } from '@babylonjs/core/scene'
 import { Vector3 as V } from '@babylonjs/core/Maths/math.vector'
 import type { Lighting } from '../scene/Lighting'
-import { ViewBow } from '../scene/ViewBow'
+import { ViewBow, closedGrip } from '../scene/ViewBow'
+import { ViewDaggers } from '../scene/ViewDaggers'
+import { COOLDOWN, MAX_CHARGE } from '../config/balance'
+import { createActor } from '../core/combat'
 import { HandPattern } from '../scene/ViewHands'
 import { gloveInput, gloveSurface } from '../scene/GloveSurface'
 
@@ -86,7 +89,7 @@ it('contracts both hands under load with three distinct contact pads and a clear
   const engine = new NullEngine()
   const scene = new Scene(engine)
   try {
-    new ViewBow(scene, { moon: V.Up(), lamps: [] } as unknown as Lighting)
+    const bow = new ViewBow(scene, { moon: V.Up(), lamps: [] } as unknown as Lighting)
     const mesh = scene.getMeshByName('first person recurve')!
     const p = mesh.getVerticesData('position')!,
       flex = mesh.getVerticesData('flex')!,
@@ -95,17 +98,7 @@ it('contracts both hands under load with three distinct contact pads and a clear
       (i) => flex[4 * i + 3] === 4,
     )
     expect(strings.length).toBe(28)
-    let previousWidth = Infinity,
-      previousSpread = Infinity
-    for (const pull of [0, 0.25, 0.5, 0.75, 1]) {
-      const at = (i: number) => V.FromArray(p, i * 3).addInPlace(V.FromArray(flex, i * 4).scale(pull))
-      // Read the two real bowstring segments from their opposing tube
-      // vertices. The nock is where the two halves meet at every draw.
-      const centre = (i: number) => V.Lerp(at(strings[i]), at(strings[i + 3]), 0.5)
-      const nock = centre(7)
-      const axes = [centre(0), centre(14)]
-        .map((tip) => tip.subtract(nock).normalize())
-        .sort((a, b) => a.y - b.y)
+    function checkClearance(at: (i: number) => V, phase: string) {
       // Trace each vertex and edge midpoint of both real hexagonal strings.
       // Sample the indexed glove triangles too: a surface can cross the
       // string even if the three vertices of its triangle stay outside it.
@@ -127,11 +120,24 @@ it('contracts both hands under load with three distinct contact pads and a clear
               b = surface[idx[k + 1]],
               c = surface[idx[k + 2]]
             if (a && b && c && ray.intersectsTriangle(a, b, c))
-              throw Error('Glove intersects the bowstring at ' + pull)
+              throw Error('Glove intersects the bowstring at ' + phase)
           }
         }
       }
       expect(surface.some(Boolean)).toBe(true)
+    }
+    let previousWidth = Infinity,
+      previousSpread = Infinity
+    for (const pull of [0, 0.25, 0.5, 0.75, 1]) {
+      const at = (i: number) => V.FromArray(p, i * 3).addInPlace(V.FromArray(flex, i * 4).scale(pull))
+      // Read the two real bowstring segments from their opposing tube
+      // vertices. The nock is where the two halves meet at every draw.
+      const centre = (i: number) => V.Lerp(at(strings[i]), at(strings[i + 3]), 0.5)
+      const nock = centre(7)
+      const axes = [centre(0), centre(14)]
+        .map((tip) => tip.subtract(nock).normalize())
+        .sort((a, b) => a.y - b.y)
+      checkClearance(at, 'pull ' + pull)
       let minGrip = Infinity,
         minShaft = Infinity,
         gripWidth = -Infinity,
@@ -163,8 +169,159 @@ it('contracts both hands under load with three distinct contact pads and a clear
       expect(minShaft).toBeGreaterThan(0.0051)
       for (const gap of pads) expect(gap).toBeLessThan(0.0045)
     }
+    // Sample the actual release uniforms. The string springs forward
+    // independently of the arm, then the fingers return for a fresh arrow.
+    const actor = createActor(0, 'Player', { x: 0, z: 0 }, 0)
+    Object.assign(actor, { charging: true, charge: MAX_CHARGE })
+    bow.render(actor, 1, 1)
+    Object.assign(actor, { charging: false, charge: 0 })
+    for (const age of [.002, .008, .016, .048, .096, .18, .22, .247]) {
+      actor.cooldown = COOLDOWN - age
+      bow.render(actor, 1 + age, 1)
+      const { floats } = mesh.material!.serialize()
+      checkClearance(i => {
+        const stringHand = flex[4*i+3] >= 20
+        const pull = stringHand ? floats.handPull : floats.pull
+        const point = V.FromArray(p, 3*i).addInPlace(V.FromArray(flex, 4*i).scale(pull))
+        if (stringHand) {
+          const hook = tags[3*i+2]
+          point.addInPlace(new V(.14 - .021*hook, -.21 + .002*hook, -.20 + .027*hook).scale(floats.recoil))
+        }
+        return point
+      }, 'release ' + age)
+    }
   } finally {
     scene.dispose()
     engine.dispose()
+  }
+})
+
+it('holds the grip cylinder fixed while the heel counters the four curling digits', () => {
+  const { positions: p, pressure } = closedGrip()
+  let anchors = 0, heel = 0
+  const digits = [0, 0, 0, 0]
+  for (let k = 0; k < p.length; k += 3) {
+    const x = p[k], y = p[k+1], z = p[k+2]
+    if (Math.hypot(x, z) < .024) {
+      anchors++
+      if (pressure[k] || pressure[k+1] || pressure[k+2]) throw Error('Grip contact moved')
+    }
+    if (x < -.03) heel = Math.max(heel, pressure[k])
+    if (x <= .03 || y > .037) continue
+    const finger = y > .018 ? 0 : y > -.002 ? 1 : y > -.021 ? 2 : 3
+    digits[finger] = Math.max(digits[finger], -pressure[k+2])
+  }
+  expect(anchors).toBeGreaterThan(100)
+  expect(heel).toBeGreaterThan(.0015)
+  expect(digits.every(d => d > .0015)).toBe(true)
+  expect(digits[3]).toBeGreaterThan(digits[0])
+})
+
+it('holds pressure past bowstring release and checks only the striking fingers against armour', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const light = { moon: V.Up() } as Lighting
+    const actor = createActor(0, 'Player', { x: 0, z: 0 }, 0)
+    const bow = new ViewBow(scene, light)
+    const bowMesh = scene.getMeshByName('first person recurve')!
+    Object.assign(actor, { charging: true, charge: MAX_CHARGE })
+    bow.render(actor, 1, 1)
+    Object.assign(actor, { charging: false, charge: 0 })
+    const release = (age: number) => {
+      actor.cooldown = COOLDOWN - age
+      bow.render(actor, 1 + age, 1)
+      return bowMesh.material!.serialize().floats
+    }
+    expect(release(0).gripPressure).toBe(1)
+    const snap = release(.024)
+    expect(snap.pull).toBeLessThan(.1)
+    expect(snap.gripPressure).toBeCloseTo(1)
+    expect(release(.084).gripPressure).toBeCloseTo(.5)
+    expect(release(.16).gripPressure).toBe(0)
+    const daggers = new ViewDaggers(scene, light)
+    actor.role = 'assassin'
+    const mesh = scene.getMeshByName('first person daggers')!
+    const sample = (time: number) => {
+      daggers.render(actor, time, 1)
+      return mesh.material!.serialize().floats
+    }
+    const idle = sample(2)
+    for (const side of [-1, 1] as const) {
+      const active = side === 1 ? 'squeezeR' : 'squeezeL'
+      const other = side === 1 ? 'squeezeL' : 'squeezeR'
+      daggers.slash(2, side)
+      const miss = sample(2.095)
+      daggers.slash(3, side, 1, .069)
+      expect(sample(3.025)[active]).toBeGreaterThan(idle[active])
+      const contact = sample(3.095)
+      expect(contact[active]).toBeGreaterThan(miss[active] + .24)
+      expect(contact[other]).toBe(miss[other])
+      expect(sample(3.23)[active]).toBe(idle[active])
+    }
+    // Reconstruct the view shader's motion at both endpoints. The fixed
+    // inner pads remain seated while the glove curls around the handle.
+    const positions = mesh.getVerticesData('position')!
+    const flex = mesh.getVerticesData('color')!
+    const tags = mesh.getVerticesData('partInfo')!
+    let anchored = 0, travel = 0
+    for (let i = 0; i < mesh.getTotalVertices(); i++) {
+      const j = i*3, k = i*4
+      if (Math.abs(tags[k] - 1.22) > .001) continue
+      const radius = Math.hypot(positions[j], positions[j+2])
+      const delta = Math.hypot(flex[k], flex[k+1], flex[k+2])
+      if (radius < .0225) {
+        anchored++
+        if (delta > 1e-6) throw Error('Dagger contact moved')
+      }
+      travel = Math.max(travel, delta)
+      if (tags[k+3] >= 0) throw Error('Missing relaxed normal')
+    }
+    expect(anchored).toBeGreaterThan(100)
+    expect(travel).toBeGreaterThan(.004)
+    expect(travel).toBeLessThan(.007)
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})
+
+it('fans the hook fingers off the serving without dragging the thumb or opening the little finger', () => {
+  const origin = V.Zero()
+  const { positions: p, pressure, traits } = gloveSurface(
+    gloveInput(new HandPattern(true, origin, origin), origin),
+  )
+  const opening = [0, 0, 0, 0]
+  let thumb = 0, contacts = 0
+  for (let k = 0; k < p.length; k += 3) {
+    const x = p[k], y = p[k + 1], z = p[k + 2]
+    const lift = traits[k + 2]
+    if (x > .042 && y > .008 && z > -.024) thumb = Math.max(thumb, lift)
+    if (x > .025 || z < -.009) continue
+    const finger = y > 0 ? 0 : y > -.0265 ? 1 : y > -.0465 ? 2 : 3
+    opening[finger] = Math.max(opening[finger], lift)
+    if (x < .006 && Math.abs(z) < .004) {
+      contacts++
+      if (pressure[k] || pressure[k + 1] || pressure[k + 2]) throw Error('A hook shifted at the serving')
+    }
+  }
+  expect(contacts).toBeGreaterThan(50)
+  expect(thumb).toBeLessThan(.01)
+  expect(opening[0]).toBeGreaterThan(.95)
+  expect(opening[1]).toBeLessThan(opening[0] - .1)
+  expect(opening[2]).toBeLessThan(opening[1] - .1)
+  expect(opening[3]).toBeLessThan(.45)
+})
+
+it('keeps the middle knuckle proud of the little finger on both hands', () => {
+  for (const draw of [false, true]) {
+    const hand = new HandPattern(draw, V.Zero(), V.Zero())
+    const fingers = hand.pieces.filter(piece => piece.profile === 'finger').slice(0, 4)
+    const reach = fingers.map(f => f.rings.reduce((sum, r, i) =>
+      i ? sum + V.Distance(r.p, f.rings[i-1].p) : 0, 0))
+    expect(reach[1]).toBeGreaterThan(reach[0])
+    expect(reach[1]).toBeGreaterThan(reach[3] + .012)
+    const roots = fingers.map(f => f.rings[0].p.x)
+    expect(Math.max(...roots) - Math.min(...roots)).toBeGreaterThan(.008)
   }
 })

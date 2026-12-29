@@ -281,8 +281,8 @@ export class GameSimulation {
       }
       const hit = sweep(this.maze, arrow, next, this.actors, arrow.owner)
       if (hit) {
-        if (hit.actor) this.applyHit(arrow.owner, arrow.damage, hit.actor, hit.point, arrow.charged)
-        else this.events.push({ type: 'impact', actor: arrow.owner, ...hit.point })
+        if (hit.actor) this.applyHit(arrow.owner, arrow.damage, hit.actor, hit.point, arrow.charged, v)
+        else this.events.push({ type: 'impact', actor: arrow.owner, ...hit.point, incoming: v })
       } else if (arrow.age < ARROW_TTL - 1e-9) {
         Object.assign(arrow, next)
         this.arrows[count++] = arrow
@@ -291,14 +291,14 @@ export class GameSimulation {
     this.arrows.length = count
   }
 
-  private applyHit(sourceId: number, amount: number, victim: Actor, hit: Vec3, charged = false) {
+  private applyHit(sourceId: number, amount: number, victim: Actor, hit: Vec3, charged = false, incoming?: Vec3) {
     const armor = victim.armor
     const dealt = damage(victim, amount)
     if (!dealt) return
     const { id, x, z, xp } = victim
     const target = { actor: id, source: sourceId, value: dealt, x, z }
     this.events.push({
-      type: 'hurt', ...target, hit, lethal: victim.hp <= 0,
+      type: 'hurt', ...target, hit, incoming, lethal: victim.hp <= 0,
       armorLost: armor - victim.armor, armorBroken: !!armor && !victim.armor,
       ...(charged ? { charged: true } : {}),
     })

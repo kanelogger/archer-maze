@@ -2,7 +2,7 @@ import { pickRole } from './pick-role.mjs'
 
 // Dedicated ego-lite dev page. Test the actual CSS geometry through a
 // sequence of resizes with a drawn bow, then release using the real mouse.
-export async function sightLabel(page) {
+export async function sightLabel(page, claw = false) {
   const url = new URL(await page.url())
   if (!['127.0.0.1', 'localhost'].includes(url.hostname)) throw Error('Expected local development host')
   const click = async (name) => {
@@ -21,7 +21,7 @@ export async function sightLabel(page) {
   await page.waitForFunction(() => window.__debug.stats().time > 1)
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => window.__debug.stats().state === 'paused')
-  await page.evaluate(() => {
+  await page.evaluate((claw) => {
     const g = window.__debug.game,
       [p, near, far] = g.actors,
       i = g.maze.plazas[0]
@@ -37,7 +37,7 @@ export async function sightLabel(page) {
       other.respawn = 0.68
     }
     const living = { hp: 5, armor: 0, invulnerable: 0, charge: 0, respawn: 0, cooldown: 0 }
-    Object.assign(p, living, { x, z, yaw: 0, pitch: -0.085 })
+    Object.assign(p, living, { x, z, claw, yaw: 0, pitch: -0.085 })
     Object.assign(near, living, {
       x: x + 0.86,
       z: z - 2.4,
@@ -60,13 +60,13 @@ export async function sightLabel(page) {
       xp: 15,
       level: 1,
     })
-  })
+  }, claw)
   await click('继续游戏')
   await page.waitForFunction(() => document.querySelector('.enemy.through:not([hidden])'))
   const rows = []
   await page.mouse.down({ button: 'left', label: '满蓄对准前方目标' })
   try {
-    await page.waitForFunction(() => window.__debug.game.actors[0].charge >= 0.9)
+    await page.waitForFunction(() => document.querySelector('.crosshair.full') !== null)
     for (const [w, h] of [
       [1920, 1080],
       [1366, 768],
@@ -112,7 +112,7 @@ export async function sightLabel(page) {
     () => window.__debug.game.history.shots > 0 && window.__debug.game.actors[0].cooldown === 0,
   )
   const hp = await page.evaluate(() => window.__debug.game.actors.slice(0, 3).map((a) => a.hp))
-  if (hp.join(',') !== '5,5,4') throw Error('Unexpected impact: ' + hp)
+  if (hp.join(',') !== (claw ? '5,5,2' : '5,5,3')) throw Error('Unexpected impact: ' + hp)
   await page.evaluate(() => (window.__debug.game.actors[1].x += 2.3))
   await page.waitForFunction(() => !document.querySelector('.enemy.through:not([hidden])'))
   await page.keyboard.press('Escape')

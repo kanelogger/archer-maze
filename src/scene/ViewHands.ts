@@ -164,28 +164,33 @@ export class HandPattern {
       palm,
     )
     for (let i = 0; i < 4; i++) {
-      const h = [0.029, 0.008, -0.012, -0.03][i]
-      const r = [0.0106, 0.0111, 0.0102, 0.0091][i]
-      const short = [0.004, 0, 0.004, 0.012][i]
-      const drift = [-0.001, 0.001, 0.0018, 0.0026][i]
-      // A bent proximal joint rounds the front. The distal knuckle turns
-      // back to the archer, with progressively shorter fingertips.
+      // The base joints describe an arch. The middle finger leads the
+      // knuckles, while the little finger starts lower and turns early.
+      // Keep all four pads seated on the same cylindrical winding.
+      const root = [-.047, -.045, -.042, -.038][i]
+      const h = [.029, .008, -.012, -.03][i]
+      const r = [.0103, .0112, .0102, .0089][i]
+      const lead = [-.002, .0035, .001, -.004][i]
+      const arch = [0, .002, .0005, -.0015][i]
+      const short = [.004, -.002, .003, .013][i]
+      const drift = [-.0014, .0008, .002, .0027][i]
+      const base = h + [-.003, -.002, -.004, -.007][i]
       this.piece(
         [
-          at(-0.045, h - 0.004, 0.003, r),
-          at(-0.037, h + 0.001, 0.021, 1.18 * r),
-          at(-0.025, h + 0.003, 0.029, 0.95 * r),
-          at(-0.014, h + 0.004, 0.033, 0.905 * r),
-          at(0.002, h + 0.005, 0.035, 1.09 * r),
-          at(0.011, h + 0.005, 0.034, 0.914 * r),
-          at(0.021, h + 0.003, 0.028 + short * 0.25, 0.813 * r),
-          at(0.031, h + 0.001 - drift, 0.021 + short * 0.33, 0.994 * r),
-          at(0.034, h - drift, 0.012 + short * 0.4, 1.049 * r),
-          at(0.033, h - 0.001 - drift, 0.003 + short * 0.7, 0.819 * r),
-          at(0.03, h - 0.003 - drift, -0.009 + short, 0.76 * r),
-          at(0.026, h - 0.006 - drift, -0.016 + short, 0.7 * r),
-          at(0.024, h - 0.007 - drift, -0.019 + short, 0.48 * r),
-          at(0.022, h - 0.007 - drift, -0.021 + short, 0.16 * r),
+          at(root, base, .003 + arch, r),
+          at(root + .008, lerp(base, h, .82), .021 + arch, 1.18 * r),
+          at(-.025 + lead * .45, h + .003, .029 + arch, .95 * r),
+          at(-.014 + lead, h + .004, .033 + arch, .905 * r),
+          at(.002 + lead, h + .005, .035 + arch, 1.09 * r),
+          at(.011 + lead, h + .005, .034 + arch, .914 * r),
+          at(.021 + lead * .6, h + .003, .028 + short * .25, .813 * r),
+          at(.031 + arch, h + .001 - drift, .021 + short * .33, .994 * r),
+          at(.034 + arch, h - drift, .012 + short * .4, 1.049 * r),
+          at(.033 + arch, h - .001 - drift, .003 + short * .7, .819 * r),
+          at(.03, h - .003 - drift, -.009 + short, .76 * r),
+          at(.026, h - .006 - drift, -.016 + short, .7 * r),
+          at(.024, h - .007 - drift, -.019 + short, .48 * r),
+          at(.022, h - .007 - drift, -.021 + short, .16 * r),
         ],
         i % 2 ? 0x643b2c : oxblood,
         'hide',
@@ -250,24 +255,27 @@ export class HandPattern {
       const root = [0.008, -0.012, -0.031, -0.049][i]
       const h = [0.01625, -0.0163, -0.0365, -0.056][i]
       const r = [0.0104, 0.0109, 0.0101, 0.009][i]
-      const x = [0.061, 0.057, 0.059, 0.065][i]
-      const z = [-0.056, -0.061, -0.056, -0.049][i]
-      const joint = lerp(root, h, 0.72)
-      const reach = i === 3 ? 0.023 : 0
+      const x = [.063, .056, .061, .068][i]
+      const z = [-.055, -.064, -.058, -.047][i]
+      // Stagger the first bend instead of translating one hook down
+      // the serving. The longest digit bears the centre of the load.
+      const joint = lerp(root, h, [.72, .57, .78, .97][i])
+      const knuckle = [.031, .026, .032, .049][i]
+      const reach = i === 3 ? .025 : 0
       // At full draw the lower string angles away from the nock. Carry
       // the ring finger pad farther round it than the index finger pad.
       const curl = [0, 0.002, 0.01, -0.002][i]
-      const arch = [0.001, -0.003, 0, 0.005][i]
+      const arch = [.001, -.007, -.001, .008][i]
       this.piece(
         [
           at(x + 0.011, root - 0.004, z + 0.006, 0.52 * r),
           at(x + 0.003, root - 0.001, z, 1.037 * r),
           at(x - 0.003, root, z - 0.0015, 1.207 * r),
           at(x - 0.012, root + 0.001, z + 0.004, 0.919 * r),
-          at(0.039 + 0.5 * reach, joint, -0.044 + arch, 0.807 * r),
-          at(0.03 + 0.53 * reach, joint + 0.001, -0.039 + arch, 1.119 * r),
-          at(0.025 + 0.6 * reach, joint + 0.002, -0.034 + arch, 1.006 * r),
-          at(0.018 + 0.71 * reach, h, -0.0245, 0.813 * r),
+          at(knuckle + .009, joint, -.044 + arch, .807 * r),
+          at(knuckle, joint + .001, -.039 + arch, 1.119 * r),
+          at(knuckle - .005, joint + .002, -.034 + arch, 1.006 * r),
+          at(.018 + .71 * reach, h, -.0245 + .4 * arch, .813 * r),
           at(0.009 + 0.83 * reach, h, -0.017, 0.79 * r),
           at(0.001 + reach, h, -0.012, 0.937 * r),
           at(-0.0055 + reach, h, -0.007, 0.914 * r),

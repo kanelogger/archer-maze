@@ -80,3 +80,26 @@ it('deduplicates multi-target assassin cleaves per slash and tracks hitTargets s
   expect(h).toMatchObject({ slashes: 4, hits: 3, hitTargets: 6 })
   expect(h.hits).toBeLessThanOrEqual(h.slashes)
 })
+
+it('keeps the five-second chain, HUD and recap in sync without carrying kills across death', () => {
+  const h = new MatchHistory(3)
+  const player = createActor(0, '你', { x: 0, z: 0 }, 0)
+  const rival = createActor(1, '夜枭', { x: 0, z: 0 }, 0)
+  const actors = [player, rival]
+  const kill = { actor: 1, source: 0, x: 1, z: 0, type: 'kill' as const }
+  player.hp = 1
+  h.update(60, actors, [kill])
+  expect(h.clutch).toBe(true)
+  player.armor = 1
+  h.update(360, actors, [kill, { ...kill, actor: 2 }])
+  expect(h).toMatchObject({ chain: 3, bestChain: 3, bestChainAt: 6, clutch: false })
+  h.update(661, actors, [kill])
+  expect(h.chain).toBe(1)
+  player.hp = 0
+  h.update(670, actors, [{ ...kill, actor: 0, source: 1 }, kill])
+  expect(h.chain).toBe(0)
+  player.hp = 5
+  h.update(800, actors, [kill])
+  expect(h.chain).toBe(1)
+  expect(recap(h, actors)).toContain('最高 3 连杀 · 达成于 0:06')
+})

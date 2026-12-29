@@ -59,7 +59,7 @@ export async function cleave(page, capture = async () => {}) {
     }))
     await capture('cleave')
     if (result.hits.join() !== '1,2' || result.hp.join() !== '3,3,5' ||
-        result.actions !== 1 || result.tags !== 2 || Math.abs(result.cooldown - .75) > .001)
+        result.actions !== 1 || result.tags !== 2 || Math.abs(result.cooldown - .6) > .001)
       throw Error(JSON.stringify(result))
     return result
   } finally {

@@ -22,12 +22,14 @@ import { crystalPose, orbPose } from './Crystal'
 import vertexSource from './glsl/surface.vert?raw'
 import surfaceGLSL from './glsl/surface.frag?raw'
 import reflection from './glsl/reflection.glsl?raw'
+import weapon from './glsl/weapon.glsl?raw'
 import ashlar from './glsl/ashlar.glsl?raw'
 import yew from './glsl/yew.glsl?raw'
 import eyes from './glsl/eyes.glsl?raw'
 import depth from './glsl/depth.frag?raw'
 
 const surface = surfaceGLSL.replace('/* REFLECTION */', reflection)
+export const weaponLight = reflection + '\n' + weapon
 const textures = {
   wall: 'granite',
   cloak: 'cloak',
@@ -52,7 +54,7 @@ const reflectsSky = (key: string) => key === 'paving' || key === 'iron' || key =
 export const surfaceImages = [...new Set(Object.values(textures))]
 const shadowUniforms = ['world', 'shadowOrigin', 'rightAxis', 'upAxis', 'moon', 'seconds', 'cutHeight']
 const slots = 13
-type Flare = Vec3 & { born: number; shield: boolean; energy: number }
+type Flare = Vec3 & { born: number; shield: boolean; energy: number; finisher: boolean }
 
 function ease(x: number) {
   const v = clamp(x, 0, 1)
@@ -100,6 +102,9 @@ export class Lighting {
   private readonly radiance = new Array<number>(slots * 3).fill(0)
   private readonly figures = new Array<number>(8 * 4).fill(0)
   private readonly reflectedDyes = new Array<number>(8 * 3).fill(0)
+  private readonly reflectedPose = new Array<number>(8 * 12).fill(0)
+  private readonly poseMask = new Uint8Array(8)
+  private reflectedLastFrame = 0
   private readonly quivers = new Array<number>(8).fill(0)
   private readonly sightWindow = new Vector4()
   private readonly sightBody = new Vector4()
@@ -177,7 +182,7 @@ export class Lighting {
                 'emitters',
                 'radiance',
                 'figures',
-                ...(key === 'paving' ? ['reflectedDyes'] : []),
+                ...(key === 'paving' ? ['reflectedDyes', 'reflectedPose'] : []),
                 ...(key === 'cloak' ? ['quivers'] : []),
                 'sightWindow',
                 'sightScale',
@@ -247,6 +252,14 @@ export class Lighting {
     mat.onDisposeObservable.add(restore)
   }
 
+  // Hands and weapons share the courtyard probes even though their
+  // projection has a dedicated depth slice. Lighting owns both textures.
+  bindWeaponSky(mat: ShaderMaterial) {
+    mat.setTexture('ambientMap', this.ao)
+    mat.setTexture('skyImage', this.horizon)
+    mat.setArray4('skyFrame', [...skyFrame])
+  }
+
   surface(finish: Finish) {
     const found = this.materials.get(finish)
     if (found) return found
@@ -308,6 +321,7 @@ export class Lighting {
       z: source.z,
       born: this.game.time,
       shield: !!e.armorLost,
+      finisher: e.type === 'hurt' && !!e.lethal && !e.armorLost,
       energy: e.type === 'impact' ? 0.8 : e.armorBroken ? 3.2 : e.type === 'level' ? 2.5 : 1.48,
     })
   }
@@ -436,6 +450,25 @@ export class Lighting {
     this.handSun = visible / 5
   }
 
+  // The rig has already solved each planted ankle against the wall and
+  // interpolated the neck. Keep those exact positions for this frame only.
+  reflectStep(id: number, side: number, ankle: Vec3) {
+    const i = id * 12 + (side < 0 ? 4 : 8)
+    this.reflectedPose[i] = ankle.x
+    this.reflectedPose[i + 1] = ankle.y
+    this.reflectedPose[i + 2] = ankle.z
+    this.poseMask[id] |= side < 0 ? 1 : 2
+  }
+
+  reflectNeck(id: number, collar: Vec3, scale: number) {
+    const i = id * 12
+    this.reflectedPose[i] = collar.x
+    this.reflectedPose[i + 1] = collar.y
+    this.reflectedPose[i + 2] = collar.z
+    this.reflectedPose[i + 3] = scale
+    this.poseMask[id] |= 4
+  }
+
   update(pose: GameSimulation['actors'], tip?: Vec3, firstPerson = true) {
     const p = this.game.actors[0],
       t = this.game.time
@@ -450,6 +483,7 @@ export class Lighting {
     this.gaze.update(pose, this.game.maze, t)
     const eye = this.scene.activeCamera?.position
     this.reflectedDyes.fill(0)
+    let reflectedThisFrame = 0
     for (const a of pose) {
       const sinceHit = t - this.flinch[a.id]
       const reflex = ease(sinceHit / .04) * (1 - ease((sinceHit - .045) / .13))
@@ -461,17 +495,26 @@ export class Lighting {
       this.figures[a.id * 4 + 1] = a.hp ? a.scale : 0
       this.figures[a.id * 4 + 2] = a.z
       this.figures[a.id * 4 + 3] = a.yaw
-      // A standing figure may catch in wet stone. Never use a puddle to
-      // reveal someone hidden from the wearer or the shoulder camera.
-      if (a.hp && eye && distanceSq(eye, a) < 14 * 14 &&
-          (!a.id || (hasLineOfSight(this.game.maze, pose[0], a) && hasLineOfSight(this.game.maze, eye, a)))) {
+      // A fall may continue an existing reflection until the last fold
+      // dissolves. Never acquire a new one after death or around a corner.
+      // The mask preserves visibility only, never a previous body pose.
+      const slot = a.id * 12
+      const bit = 1 << a.id
+      const falling = !!(this.reflectedLastFrame & bit) && age >= 0 && age < .82
+      if (this.poseMask[a.id] === 7 && (a.hp || falling) && eye && distanceSq(eye, a) < 14 * 14 &&
+          (!a.id || hasLineOfSight(this.game.maze, pose[0], a)) && hasLineOfSight(this.game.maze, eye, a)) {
+        reflectedThisFrame |= bit
+        this.reflectedPose[slot + 7] = Math.sin(a.yaw)
+        this.reflectedPose[slot + 11] = Math.cos(a.yaw)
         const dye = scarves[a.id]
         this.reflectedDyes[a.id * 3] = ((dye >> 16) / 255) ** 2
         this.reflectedDyes[a.id * 3 + 1] = (((dye >> 8) & 255) / 255) ** 2
         this.reflectedDyes[a.id * 3 + 2] = ((dye & 255) / 255) ** 2
-      }
+      } else this.reflectedPose.fill(0, slot, slot + 12)
+      this.poseMask[a.id] = 0
       this.quivers[a.id] = Number(a.hp > 0 && a.role === 'archer')
     }
+    this.reflectedLastFrame = reflectedThisFrame
     if (firstPerson) {
       this.handLight(pose[0])
       this.handLamps.fill(0)
@@ -540,9 +583,12 @@ export class Lighting {
     while (this.sparks.length && t - this.sparks[0].born > 0.24) this.sparks.shift()
     for (const spark of closest(this.sparks, 2)) {
       if (!hasLineOfSight(this.game.maze, p, spark)) continue
-      const gain = spark.energy * (1 - (t - spark.born) / 0.24) ** 3
+      // Let the finishing embers cast a wider, longer pool on the wet
+      // stones. Keep a single contact source, including on shield breaks.
+      const tail = 1 - (t - spark.born) / 0.24
+      const gain = spark.energy * tail * tail * (spark.finisher ? 1.45 : tail)
       if (spark.shield) add(spark, 2.32, 0.03 * gain, 1.91 * gain, 1.53 * gain)
-      else add(spark, 1.88, 1.94 * gain, 0.69 * gain, 0.12 * gain)
+      else add(spark, spark.finisher ? 2.8 : 1.88, 1.94 * gain, 0.69 * gain, 0.12 * gain)
     }
     for (const [key, mat] of this.materials) {
       mat.setVector3('shadowOrigin', this.origin)
@@ -559,7 +605,10 @@ export class Lighting {
         mat.setFloats('blink', this.blink)
         mat.setArray4('glance', this.gaze.data)
       }
-      if (key === 'paving') mat.setArray3('reflectedDyes', this.reflectedDyes)
+      if (key === 'paving') {
+        mat.setArray3('reflectedDyes', this.reflectedDyes)
+        mat.setArray4('reflectedPose', this.reflectedPose)
+      }
       if (key === 'cloak') mat.setFloats('quivers', this.quivers)
       mat.setVector3('focusAxis', this.focus)
       mat.setArray3('radiance', this.radiance)

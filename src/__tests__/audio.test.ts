@@ -1,9 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { bowBodies, resonate } from '../audio/BowBody'
 import { resonate as experimentalAttack } from '../../scripts/qa/alternate-bows'
-import { SoundEngine, acoustics, cues, layerContact, reflections, synthesize } from '../audio/SoundEngine'
+import { SoundEngine, acoustics, brushBlade, cues, layerContact, reflections, synthesize } from '../audio/SoundEngine'
 import { acceptsBank, synthesizeBank } from '../audio/Synthesis'
-import { ASSASSIN_SPEEDS, BOOST, CELL, FULL_SPEED, MAX_CHARGE, SIZE, SPEEDS, STEP, VISION } from '../config/balance'
+import { ASSASSIN_SPEEDS, BOOST, CELL, FULL_SPEED, MATCH_TIME, MAX_CHARGE, SIZE, SPEEDS, STEP, VISION } from '../config/balance'
 import { createActor } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
 import { cell, center } from '../core/maze'
@@ -311,6 +311,127 @@ function bowScene(context = new FakeContext()) {
   }
   return { context, game, listener, engine, fire }
 }
+
+it.each([44100, 48000])('keeps milestone energy below incoming threats at %i Hz', (rate) => {
+  const energy = (cue: Parameters<typeof synthesize>[0]) =>
+    synthesize(cue, rate).reduce((sum, x) => sum + x * x, 0)
+  const shot = energy('shot')
+  expect(energy('escapement') * 0.77 ** 2).toBeLessThan(shot * 0.02)
+  for (const cue of ['clutch', 'chain'] as const) {
+    expect(energy(cue) * 0.72 ** 2).toBeLessThan(shot * 0.1)
+  }
+  expect(energy('narrowWin') * 0.9 ** 2).toBeLessThan(energy('win'))
+  // Even the latest edge of the sweep (113 ms plus 26 ms) must leave
+  // the two distinguishing attacks clear of the common impact.
+  const fall = synthesize('fall', rate)
+  const tail = fall.subarray(Math.round(0.041 * rate)).reduce((sum, x) => sum + x * x, 0)
+  expect(tail).toBeLessThan(energy('chain') * 0.72 ** 2 * 0.25)
+  const victory = synthesize('narrowWin', rate)
+  expect(victory.length).toBeGreaterThan(rate)
+  expect(peak(victory.subarray(Math.round(rate * 0.55)))).toBeGreaterThan(0.005)
+  expect(peak(victory.subarray(Math.round(rate * 1.05)))).toBeLessThan(0.001)
+})
+
+it('shortens only the local defeat sound when a streak accent was actually scheduled', () => {
+  const { engine, game, context, listener } = bowScene()
+  const kill = { type: 'kill', actor: 1, source: 0, x: listener.x + 1.5, z: listener.z } as const
+  game.events.push(kill)
+  function defeat(source: number) {
+    game.tick += 20
+    context.currentTime = game.time
+    engine.update(game)
+    engine.play({ ...kill, source }, listener)
+    const pcm = context.sources.at(-1)!.buffer as AudioBuffer
+    return pcm.getChannelData(0).length / context.sampleRate
+  }
+  expect(defeat(0)).toBeGreaterThan(0.7)
+  game.history.chain = 2
+  expect(defeat(0)).toBeLessThan(0.16)
+  expect(defeat(0)).toBeGreaterThan(0.7) // Inside the accent cooldown.
+  expect(defeat(2)).toBeGreaterThan(0.7)
+  engine.dispose()
+})
+
+it('plays one delayed accent per turn, aligning clutch and chain priority with the HUD', () => {
+  const { engine, game, listener, context } = bowScene()
+  listener.hp = 1
+  const kill = { type: 'kill', actor: 1, source: 0, x: listener.x, z: listener.z + 1 } as const
+  function update(tick: number, ...events: GameEvent[]) {
+    game.tick = tick
+    game.events.splice(0, game.events.length, ...events)
+    game.history.update(tick, game.actors, game.events)
+    context.currentTime = game.time
+    const before = context.sources.length
+    engine.update(game)
+    engine.update(game)
+    return context.sources.slice(before)
+  }
+  const clutch = update(1, kill)
+  expect(clutch).toHaveLength(1)
+  expect(clutch[0].start.mock.calls[0][0]).toBeCloseTo(game.time + 0.18)
+  expect(update(2)).toHaveLength(0)
+  const chain = update(31, kill, { ...kill, actor: 2 })
+  expect(chain).toHaveLength(1)
+  expect(chain[0].buffer).not.toBe(clutch[0].buffer)
+  expect(update(32, kill)).toHaveLength(0)
+  expect(update(61, kill)[0].buffer).toBe(chain[0].buffer)
+  listener.hp = 0
+  expect(update(92, { ...kill, actor: 0, source: 3 }, kill)).toHaveLength(0)
+  engine.dispose()
+})
+
+it('sheds the streak accent in a crowded room while admitting a nearby bow', () => {
+  const { engine, game, context, fire } = bowScene()
+  for (let i = 0; i < 7; i++) {
+    context.currentTime += 0.1
+    engine.ui()
+  }
+  expect(engine.stats().voices).toBe(8)
+  game.tick = 50
+  game.events.push({ type: 'kill', actor: 1, source: 0, x: 0, z: 0 })
+  game.history.chain = 2
+  engine.update(game)
+  expect(engine.stats().voices).toBe(8)
+  expect(fire(2, 2).panner?.panningModel).toBe('HRTF')
+  engine.dispose()
+})
+
+it('ticks only at warning boundaries and never replays one on resume', () => {
+  const { engine, game, context } = bowScene()
+  for (const remaining of [31, 30, 29, 10, 9, 4, 3, 2, 1, 0]) {
+    game.tick = Math.round((MATCH_TIME - remaining) / STEP)
+    context.currentTime = game.time
+    engine.start(game)
+    const before = context.sources.length
+    engine.update(game)
+    expect(context.sources.length - before).toBe(Number([30, 10, 3, 2, 1].includes(remaining)))
+    engine.start(game)
+    const resumed = context.sources.length
+    engine.update(game)
+    expect(context.sources.length).toBe(resumed)
+  }
+  engine.dispose()
+})
+
+it('substitutes one narrow victory sound only on a close win, even after session teardown', () => {
+  const { engine, context } = bowScene()
+  const finish = (margin: number) => {
+    const game = new GameSimulation(18)
+    game.actors[0].xp = game.actors[1].xp + margin
+    game.tick = Math.round(MATCH_TIME / STEP)
+    engine.start(game)
+    engine.update(game)
+    engine.stop()
+    const before = context.sources.length
+    engine.end(margin > 0)
+    expect(context.sources.length - before).toBe(1)
+    return context.sources.at(-1)!.buffer
+  }
+  const close = finish(3)
+  expect(close).not.toBe(finish(4))
+  expect(close).not.toBe(finish(-1))
+  engine.dispose()
+})
 
 it.each(['impact', 'hurt'])('retains full draw when the first sweep causes %s', (contact) => {
   const { engine, context, game, listener, fire } = bowScene()
@@ -685,6 +806,54 @@ it('preserves one material contact and one confirmation over a crowded same-tick
   engine.dispose()
 })
 
+it.each([22050, 32000, 44100, 48000, 96000])('decorrelates early melee markers within the original peak budget at %i Hz', (rate) => {
+  const { confirm, confirmScrape, confirmNick } = synthesizeBank(rate).mono
+  const variants = [confirm, confirmScrape, confirmNick]
+  const energy = contactProfile(confirm, rate, 1).energy
+  for (const [index, take] of variants.entries()) {
+    const profile = contactProfile(take, rate, 1)
+    expect(take).toHaveLength(confirm.length)
+    expect(peak(take)).toBeLessThanOrEqual(peak(confirm))
+    expect(profile.energy / energy).toBeGreaterThan(0.7)
+    expect(profile.energy / energy).toBeLessThanOrEqual(1.000001)
+    expect(profile.tail).toBeLessThan(0.08)
+    for (const prior of variants.slice(0, index)) {
+      let aa = 0, ab = 0, bb = 0
+      for (let i = 0; i < rate * 0.016; i++) {
+        aa += take[i] ** 2
+        ab += take[i] * prior[i]
+        bb += prior[i] ** 2
+      }
+      expect(Math.abs(ab / Math.sqrt(aa * bb))).toBeLessThan(0.4)
+    }
+  }
+})
+
+it('changes only rapid blade confirmations, preserving same-sweep coalescing, first strikes and arrows', () => {
+  const { game, listener, engine, context } = bowScene()
+  game.setPlayerRole('assassin')
+  const hit = { type: 'hurt', actor: 1, source: 0, x: listener.x, z: listener.z + 1 } as const
+  function marker(after = 0.25) {
+    context.currentTime += after
+    const before = context.sources.length
+    engine.play(hit, listener)
+    engine.play({ ...hit, actor: 2 }, listener)
+    expect(context.sources).toHaveLength(before + 2)
+    const cue = context.sources[before]
+    expect(cue.start).toHaveBeenCalledExactlyOnceWith(context.currentTime)
+    expect(cue.playbackRate.value).toBe(1)
+    return cue.buffer
+  }
+  const run = Array.from({ length: 6 }, () => marker())
+  expect(new Set(run).size).toBe(3)
+  for (let i = 1; i < run.length; i++) expect(run[i]).not.toBe(run[i - 1])
+  expect(marker(0.6)).toBe(run[0])
+  listener.role = 'archer'
+  expect(marker()).toBe(run[0])
+  expect(marker()).toBe(run[0])
+  engine.dispose()
+})
+
 it('reserves a separate audible slot for a close bow after distant or occluded shots', () => {
   const context = new FakeContext()
   vi.stubGlobal('AudioContext', function () {
@@ -874,6 +1043,46 @@ it('routes slash events through spatial acoustics, occlusion, wall reflections, 
   engine.dispose()
 })
 
+it.each([22050, 44100, 48000, 96000])('varies empty strokes without a brighter or louder transient at %i Hz', (rate) => {
+  const dry = synthesize('slash', rate)
+  const takes = [dry, brushBlade(dry, rate, false), brushBlade(dry, rate, true)]
+  const profiles = takes.map((take) => contactProfile(take, rate, 1))
+  for (const [index, take] of takes.entries()) {
+    expect(take).toHaveLength(dry.length)
+    expect(peak(take)).toBeLessThanOrEqual(peak(dry))
+    expect(take[0]).toBe(0)
+    expect(Math.abs(take.at(-1)!)).toBe(0)
+    expect(profiles[index].energy).toBeGreaterThan(profiles[0].energy * 0.32)
+    if (!index) continue
+    expect(profiles[index].energy).toBeLessThan(profiles[index - 1].energy)
+    expect(profiles[index].body).toBeGreaterThan(profiles[index - 1].body)
+  }
+})
+
+it('rotates each hand during sustained empty cuts and restores its attack after contact or a rest', () => {
+  const { context, game, listener, engine } = bowScene()
+  game.setPlayerRole('assassin')
+  function swing(side: 1 | -1, wait = 0.25) {
+    context.currentTime += wait
+    const before = context.sources.length
+    engine.play({ type: 'slash', actor: 0, x: listener.x, z: listener.z, side }, listener)
+    expect(context.sources).toHaveLength(before + 1)
+    const source = context.sources.at(-1)!
+    expect(source.start).toHaveBeenCalledExactlyOnceWith(context.currentTime)
+    return source.buffer
+  }
+  const sequence = Array.from({ length: 12 }, (_, i) => swing(i % 2 ? -1 : 1))
+  expect(new Set(sequence).size).toBe(5)
+  for (let i = 2; i < sequence.length; i++) expect(sequence[i]).not.toBe(sequence[i - 2])
+  game.events.push({ type: 'hurt', actor: 1, source: 0, x: listener.x, z: listener.z + 1 })
+  expect(swing(1)).toBe(sequence[0])
+  game.events.length = 0
+  expect(swing(-1)).toBe(sequence[0])
+  expect(swing(1)).not.toBe(sequence[0])
+  expect(swing(-1, 0.5)).toBe(sequence[0])
+  engine.dispose()
+})
+
 it('uses cleave accent for unarmored assassin melee hits while preserving arrow hurt and armor break cues', () => {
   const { context, game, listener, engine } = bowScene()
   game.setPlayerRole('assassin')
@@ -896,6 +1105,59 @@ it('uses cleave accent for unarmored assassin melee hits while preserving arrow 
   expect(armorHit).not.toBe(meleeHit)
   expect(armorBreak).not.toBe(meleeHit)
   expect(armorBreak).not.toBe(armorHit)
+  engine.dispose()
+})
+
+it('distinguishes the speed of a visible stone hit without identifying a blocked shot', () => {
+  function impact(speed: number, blocked: boolean) {
+    const { engine, context, game, listener } = bowScene()
+    if (blocked) game.maze.walls[cell(listener) + 1] = 1
+    const before = context.nodes.length
+    engine.play({
+      type: 'impact', actor: 1, x: listener.x + 5, y: 1.3, z: listener.z,
+      incoming: { x: speed, y: 0, z: 0 },
+    }, listener)
+    const result = { level: context.nodes[before].gain.value, pitch: context.sources.at(-1)!.playbackRate.value }
+    engine.dispose()
+    return result
+  }
+  const tap = impact(8, false), full = impact(48, false)
+  expect(full.level).toBeGreaterThan(1.3 * tap.level)
+  expect(full.pitch).toBeLessThan(0.9 * tap.pitch)
+  expect(impact(8, true)).toEqual(impact(48, true))
+})
+
+it.each([1, -1] as const)('aligns side %i blade contact, surface position and lethal follow-through', (side) => {
+  const { engine, context, game, listener } = bowScene()
+  game.setPlayerRole('assassin')
+  const { x, z } = listener
+  const slash: GameEvent = { type: 'slash', actor: 0, x, z, yaw: 0, side }
+  const hit = { x: x + 1.7, y: 1.1, z: z + 1.7 }
+  const victim = { actor: 1, source: 0, x: x + 2, z: z + 2, value: 2 }
+  game.events.push(slash, { type: 'hurt', ...victim, hit, lethal: true }, { type: 'kill', ...victim })
+  const before = context.sources.length
+  for (const e of game.events) engine.play(e, listener)
+  const [swing, marker, contact, death] = context.sources.slice(before)
+  const delay = side === 1 ? 0.025 : 0.113
+  expect(swing.start).toHaveBeenCalledExactlyOnceWith(0)
+  expect(marker.start).toHaveBeenCalledExactlyOnceWith(0)
+  expect(contact.start.mock.calls[0][0]).toBeCloseTo(delay + acoustics(game.maze, listener, hit)!.delay, 6)
+  expect(death.start.mock.calls[0][0]).toBeCloseTo(delay + 0.026 + acoustics(game.maze, listener, victim)!.delay, 6)
+  engine.dispose()
+})
+
+it('uses the first blade crossing for a single cleave even when the later victim has a lower id', () => {
+  const { engine, context, game, listener } = bowScene()
+  game.setPlayerRole('assassin')
+  const { x, z } = listener
+  const first = { type: 'hurt', actor: 2, source: 0, x: x + 2, z: z + 2, value: 2 } as const
+  game.events.push({ type: 'slash', actor: 0, x, z, yaw: 0, side: 1 }, { ...first, actor: 1, x: x - 2 }, first)
+  const before = context.sources.length
+  for (const e of game.events) engine.play(e, listener)
+  const played = context.sources.slice(before)
+  expect(played).toHaveLength(3)
+  expect(played[1].start).toHaveBeenCalledExactlyOnceWith(0)
+  expect(played[2].start.mock.calls[0][0]).toBeCloseTo(0.025 + acoustics(game.maze, listener, first)!.delay, 6)
   engine.dispose()
 })
 
@@ -991,4 +1253,24 @@ it('scales footstep cadence against SPEEDS[0] with clamped gain so leveling and 
   expect(sinClamp.steps).toBe(sinBuff.steps)
   expect(sinBuff.maxGain).toBeLessThanOrEqual(0.92 * 0.32 * 1.08 + 1e-6)
   expect(sinClamp.maxGain).toBeLessThanOrEqual(0.92 * 0.32 * 1.08 + 1e-6)
+})
+
+it.each([44100, 48000])('keeps empty-cut timing but moves the sleeve energy later at %i Hz', rate => {
+  const dry = synthesize('slash', rate)
+  const centroid = (pcm: Float32Array) => {
+    let energy = 0, moment = 0
+    for (let i = 0; i < pcm.length; i++) {
+      energy += pcm[i] ** 2
+      moment += pcm[i] ** 2 * i
+    }
+    return moment / energy / rate
+  }
+  for (const soft of [true, false]) {
+    const first = brushBlade(dry, rate, soft)
+    const late = brushBlade(dry, rate, soft, true)
+    expect(centroid(late) - centroid(first)).toBeGreaterThan(.005)
+    expect(peak(late)).toBeLessThanOrEqual(peak(dry))
+    expect(late.length).toBe(dry.length)
+    expect(late.at(-1)).toBeCloseTo(0)
+  }
 })

@@ -15,6 +15,14 @@ export const scarves = [0xb21c20, 0x8962ad, 0x368f9c, 0x53845c, 0xc1853c, 0xb458
 // Each cross section closes around the fabric. The two closely spaced outer
 // columns form a woven border, with no coplanar overlay to fight the cloth.
 const across = [-1, -0.95, -0.895, -0.73, -0.56, -0.39, -0.2, 0, 0.19, 0.36, 0.53, 0.71, 0.895, 0.95, 1]
+// Separate fixed transverse waves from the changing phase at each
+// joint. Both sides of a fold share these rest-space coefficients.
+const waves = across.map(v => ({
+  x: v, pinchCos: Math.cos(v * 7.2), pinchSin: Math.sin(v * 7.2),
+  foldCos: Math.cos(v * 11), foldSin: Math.sin(v * 11),
+  rippleCos: Math.cos(v), rippleSin: Math.sin(v),
+  taper: 1 - .62 * v * v, notch: 1 - Math.abs(v) + .23 * v,
+}))
 const ring = across.length * 2
 const segments = 24
 const count = (segments + 1) * ring
@@ -23,6 +31,25 @@ const tails = [
   { length: 0.73, width: 0.122 },
 ]
 const vertexCount = count * tails.length
+
+// Pair a broad outer wrap with a narrower return. Hunters tuck their
+// ends above the armour. The light travelling cloth trails and twists.
+const cuts = [
+  [1, 1, 1, 1, 0],
+  [.69, .62, 1.12, .84, -.15],
+  [.76, .91, .85, .78, .24],
+  [1.07, .72, 1.10, .88, .12],
+  [.84, .64, .96, 1.05, -.12],
+  [.97, 1.14, .77, .83, .34],
+  [.78, .57, 1.03, 1.17, .16],
+  [1.12, .83, .86, .93, -.08],
+].map(([outer, inner, width, flutter, drape]) => ({
+  flutter, drape,
+  panels: tails.map((panel, index) => ({
+    length: panel.length * (index ? inner : outer),
+    width: panel.width * width,
+  })),
+}))
 
 function topology() {
   const triangles: number[] = []
@@ -87,7 +114,7 @@ type Ribbon = ReturnType<typeof createRibbon>
 function dye(r: Ribbon, tint: number, scale: number) {
   r.color = tint
   r.scale = scale
-  for (const [k, { length, width }] of tails.entries()) {
+  for (const [k, { length, width }] of cuts[r.id].panels.entries()) {
     for (let i = 0; i <= segments; i++) {
       for (let j = 0; j < ring; j++) {
         const f = i / segments
@@ -185,10 +212,11 @@ export class Scarf {
     const time = this.game.time
     if (reset) r.flutter = time
     else r.flutter += Math.max(0, dt) * (1 + 0.55 * Math.max(0, stretch - 1))
+    const cut = cuts[actor.id]
     const gust = 0.5 + 0.5 * Math.sin(time * 1.8 + actor.id * 3.1)
 
     for (let k = 0; k < tails.length; k++) {
-      const { length, width } = tails[k]
+      const { length, width } = cut.panels[k]
       const link = length / segments
       let x = 0,
         z = 0,
@@ -196,7 +224,7 @@ export class Scarf {
       let world = anchor
       for (let i = 0; i <= segments; i++) {
         const t = i / segments
-        const phase = r.flutter * (4.89 + k * 0.51) + actor.id * 2 + k * 1.1 - t * 7.1
+        const phase = r.flutter * cut.flutter * (4.89 + k * 0.51) + actor.id * 2 + k * 1.1 - t * 7.1
         const pulse = Math.sin(phase)
         const lift =
           (0.09 + stretch * 0.28 + gust * 0.095) * pulse +
@@ -209,12 +237,12 @@ export class Scarf {
           const ramp = clamp((t * length - 0.095) * (3.65 - Math.min(stretch, 1.35) * 0.85), 0, 1)
           const trail = ramp * ramp * (3 - 2 * ramp)
           const restYaw = clamp(
-            0.58 + k * 0.15 + 0.35 * forward - 0.31 * right + 0.13 * Math.cos(phase),
+            0.58 + k * 0.15 + cut.drape + 0.35 * forward - 0.31 * right + 0.13 * Math.cos(phase),
             0.08,
             1.14,
           )
           const targetYaw = -0.15 + trail * (restYaw + 0.15)
-          const drape = -0.91 - 0.29 * t + k * 0.13
+          const drape = -0.91 - 0.29 * t + k * 0.13 - .48 * cut.drape
           const flight = 0.21 - 0.46 * t + k * 0.04
           const angle = lift + drape + (flight - drape) * Math.min(stretch, 1.35) - (actor.hp ? 0 : 0.39)
           const targetPitch = clamp(pitch + trail * angle, -1.45, 0.43)
@@ -270,13 +298,18 @@ export class Scarf {
           ct = Math.cos(twist)
         const half = width * (0.37 + 0.14 * Math.sin(t * Math.PI) - 0.043 * t + 0.03 * Math.sin(phase * 2.2))
         const notch = 0.044 * clamp((t - 0.7) / 0.3, 0, 1) ** 2
-        for (let j = 0; j < across.length; j++) {
-          const v = across[j]
-          const pinch = Math.cos(v * 7.2 - t * 3 + k * 0.47 + 0.68 * pulse)
-          const ridge =
-            (0.016 * pinch + 0.006 * Math.sin(v * 11 + t * 4 + 0.54 * pulse)) * (1 - 0.62 * v * v)
-          const split = notch * (1 - Math.abs(v) + 0.23 * v)
-          const ripple = 0.003 * Math.sin(phase * 2.3 + v) * t
+        const pinchAngle = -t * 3 + k * .47 + .68 * pulse
+        const foldAngle = t * 4 + .54 * pulse
+        const pinchCos = Math.cos(pinchAngle), pinchSin = Math.sin(pinchAngle)
+        const foldCos = Math.cos(foldAngle), foldSin = Math.sin(foldAngle)
+        const rippleCos = Math.cos(phase * 2.3), rippleSin = Math.sin(phase * 2.3)
+        for (let j = 0; j < waves.length; j++) {
+          const w = waves[j], v = w.x
+          const pinch = w.pinchCos * pinchCos - w.pinchSin * pinchSin
+          const fold = w.foldSin * foldCos + w.foldCos * foldSin
+          const ridge = (.016 * pinch + .006 * fold) * w.taper
+          const split = notch * w.notch
+          const ripple = .003 * (w.rippleSin * rippleCos + w.rippleCos * rippleSin) * t
           for (let face = 0; face < 2; face++) {
             const depth = ridge + (face ? -0.003 : 0.003)
             const rise = v * half * ct - depth * st + ripple

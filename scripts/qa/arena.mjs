@@ -37,42 +37,44 @@ async function begin(page) {
 export async function mapLayout(page) {
   await begin(page)
   const readMap = () =>
-    page.evaluate(() => {
-      const c = document.querySelector('.radar canvas'),
-        panel = document.querySelector('.intel'),
-        rect = panel.getBoundingClientRect()
-      const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
-      const g = __debug.game,
-        p = g.actors[0],
-        a = g.rankings()[0]
-      let verified = 0,
-        skipped = 0,
-        bad = []
-      const inRange = (x, z, u, r) => Math.hypot(x - u.x, z - u.z) < r
+    page.evaluate(async () => {
+      const c = document.querySelector('.radar canvas')
+      const panel = document.querySelector('.intel')
+      const rect = panel.getBoundingClientRect()
+      // Offset badges deliberately overlap nearby cells. Read the real
+      // terrain pass before the marker layer, then restore the renderer.
+      const path = '/src/ui/MinimapRenderer.ts'
+      const url = performance.getEntriesByType('resource').filter(r => new URL(r.name).pathname === path).at(-1)
+      const { MinimapRenderer } = await import(url?.name ?? path)
+      const proto = MinimapRenderer.prototype
+      const markers = proto.markers
+      const pixels = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          proto.markers = markers
+          reject(Error('Missing terrain frame'))
+        }, 2000)
+        proto.markers = function (...args) {
+          clearTimeout(timer)
+          proto.markers = markers
+          resolve(c.getContext('2d').getImageData(0, 0, c.width, c.height).data)
+          return markers.apply(this, args)
+        }
+      })
+      const g = __debug.game, p = g.actors[0], a = g.rankings()[0]
+      let verified = 0
+      const bad = []
       for (let i = 0; i < 361; i++) {
         const x = i % 19,
           z = Math.floor(i / 19),
           pos =
             (Math.floor(((18.5 - z) * c.height) / 19) * c.width + Math.floor(((x + 0.5) * c.width) / 19)) * 4
-        const horizontal = (x + 0.5) * 4.5,
-          vertical = (z + 0.5) * 4.5
-        if (
-          inRange(horizontal, vertical, p, 6) ||
-          inRange(horizontal, vertical, a, 5) ||
-          g.orbs.some((o) => inRange(horizontal, vertical, o, 2)) ||
-          g.actors.some((o) => inRange(horizontal, vertical, o, 2)) ||
-          g.crystals.some((o) => inRange(horizontal, vertical, o, 2))
-        ) {
-          skipped++
-          continue
-        }
         const wall = pixels[pos] === 10 && pixels[pos + 1] === 20 && pixels[pos + 2] === 35
         if (wall !== !!g.maze.walls[i]) bad.push(i)
         else verified++
       }
       return {
         checked: verified,
-        skipped,
+        skipped: 0,
         bad,
         leader: a.name,
         legend: panel.querySelector('em').innerText,
@@ -115,8 +117,71 @@ export async function mapLayout(page) {
   return views
 }
 
-export async function crowd(page) {
+export async function crowd(page, { traceGL = false } = {}) {
   await begin(page)
+  // Keep CPU timings only for frames over budget. A long display
+  // interval alone cannot distinguish simulation, WebGL and scheduling.
+  await page.evaluate(async (traceGL) => {
+    const path = '/src/scene/MatchSession.ts'
+    const module = performance.getEntriesByType('resource').filter(r => new URL(r.name).pathname === path).at(-1)
+    const { MatchSession } = await import(module?.name ?? path)
+    const proto = MatchSession.prototype
+    const frame = proto.frame
+    const slow = window.slowCpu = []
+    proto.frame = function (dt) {
+      proto.frame = frame
+      const stages = [[this.game, 'step'], [this.world, 'render'], [this.scene, 'render'], [this.hud, 'render']]
+      const totals = new Float64Array(stages.length)
+      const undo = stages.map(([object, name], index) => {
+        const original = object[name]
+        const own = Object.hasOwn(object, name)
+        object[name] = function (...args) {
+          const start = performance.now()
+          const value = original.apply(this, args)
+          totals[index] += performance.now() - start
+          return value
+        }
+        return () => { if (own) object[name] = original; else delete object[name] }
+      })
+      // Optional per-command wall time, not GPU execution time. Avoid
+      // readPixels, gl.finish and state queries that can create a stall.
+      const commands = []
+      if (traceGL) {
+        const gl = this.scene.getEngine().getRenderingCanvas().getContext('webgl2')
+        for (const name of ['drawElements', 'drawElementsInstanced', 'drawArrays', 'drawArraysInstanced',
+          'bufferSubData', 'bufferData', 'texImage2D', 'texSubImage2D', 'useProgram', 'linkProgram',
+          'compileShader', 'getProgramParameter', 'getShaderParameter', 'getParameter', 'blitFramebuffer']) {
+          const original = gl[name]
+          const own = Object.hasOwn(gl, name)
+          gl[name] = function (...args) {
+            const start = performance.now()
+            const result = original.apply(this, args)
+            const ms = performance.now() - start
+            if (ms >= 2) commands.push({ name, ms, count: name.startsWith('drawElements') ? args[1] : undefined })
+            return result
+          }
+          undo.push(() => { if (own) gl[name] = original; else delete gl[name] })
+        }
+      }
+      this.frame = function (delta) {
+        commands.length = 0
+        totals.fill(0)
+        const start = performance.now()
+        frame.call(this, delta)
+        const ms = performance.now() - start
+        if (ms > 16.7) {
+          const [simulation, pose, render, hud] = totals
+          slow.push({
+            tick: this.game.tick, ms, simulation, pose, render, hud,
+            rest: ms - simulation - pose - render - hud,
+            commands: traceGL ? commands.slice() : undefined,
+          })
+        }
+      }
+      window.restoreCrowd = () => { delete this.frame; undo.forEach(f => f()) }
+      this.frame(dt)
+    }
+  }, traceGL)
   const place = () =>
     page.evaluate(() => {
       const g = __debug.game,
@@ -153,7 +218,7 @@ export async function crowd(page) {
   await page.mouse.move(960, 540, { label: '面向广场对手' })
   await page.mouse.down({ button: 'left', label: '六级满蓄测试' })
   await page
-    .waitForFunction(() => __debug.game.actors[0].charge > 0.86, undefined, { timeout: 1800 })
+    .waitForFunction(() => document.querySelector('.crosshair.full') !== null, undefined, { timeout: 1800 })
     .catch(() => {})
 
   await page.mouse.up({ button: 'left', label: '射击对手' })
@@ -231,6 +296,7 @@ export async function crowd(page) {
   const report = await page.evaluate(() => {
     const r = window.record
     r.active = false
+    window.restoreCrowd()
     r.observers.forEach((o) => o.disconnect())
     document.removeEventListener('visibilitychange', r.change)
     const frames = r.trace.length
@@ -245,6 +311,7 @@ export async function crowd(page) {
       max: s.at(-1),
       draw: r.draw,
       slowFrames: r.slow,
+      slowCpu: window.slowCpu,
       longTasks: r.tasks,
       visibilityChanges: r.visibility,
       heapSamples: r.heap,

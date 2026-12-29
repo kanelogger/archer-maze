@@ -3,7 +3,7 @@ import { SoundEngine } from '../audio/SoundEngine'
 import { cues, synthesizeBank, type SampleBank } from '../audio/Synthesis'
 import { bowBodies } from '../audio/BowBody'
 
-const channelCount = cues.length + bowBodies.length + 4 // Stereo wind and stereo room impulse.
+const channelCount = cues.length + bowBodies.length + 4 + 4 // Four alternate swishes, stereo wind and stereo room impulse.
 
 afterEach(() => {
   vi.unstubAllGlobals()

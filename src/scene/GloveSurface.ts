@@ -107,8 +107,15 @@ class Volume {
         // end each channel before the palm itself.
         const lift = clamp(0.245 * p.z - 0.0034, -0.006, 0.005)
         const y = p.y - lift
-        const gap = Math.min(Math.abs(y - 0.0185), Math.abs(y + 0.002), Math.abs(y + 0.021))
-        d = Math.max(d, 0.00196 - gap - Math.max(0, -0.025 - p.x))
+        // The index opens onto the shelf. The middle two fingers press
+        // together and the shorter little finger fans in near its pad.
+        const curl = smooth((.024 - p.z) / .039)
+        const gap = Math.max(
+          .00205 - Math.abs(y - .0185 + .0006 * curl),
+          .00168 - Math.abs(y + .002 - .00055 * curl),
+          .00181 - Math.abs(y + .021 - .0013 * curl),
+        )
+        d = Math.max(d, gap - Math.max(0, -0.025 - p.x))
         const web = Math.abs(p.y - 0.037 - 0.09 * p.z)
         d = Math.max(d, 0.00194 - web - Math.max(0, 0.013 - p.x))
         d = Math.max(d, 0.0227 - Math.hypot(p.x, p.z))
@@ -220,39 +227,43 @@ export interface Glove {
   traits: Float32Array
 }
 
-// Bend the proximal phalanges under load while the palm and the pads on
-// the serving stay fixed. On the bow hand squeeze only the exposed side
-// of the grip. The derivative of the same smooth profile carries normals
-// through the deformation without remeshing either pose or the skin.
+// The handle and serving are fixed. Curl the outer knuckles toward the
+// wrist while the opposing heel compresses into the grip. Taper the
+// displacement to zero before the cuff and inside the contact cylinder.
 function loadSkin(p: Float32Array, n: Float32Array, draw: boolean) {
   const pressure = new Float32Array(p.length)
   const loadedNormals = n.slice()
-  const start = draw ? 0.006 : 0.023
-  const span = draw ? 0.023 : 0.019
-  const squeeze = draw ? 0.066 : 0.044
-  const bendX = draw ? -0.0021 : -0.0014
-  const bendZ = draw ? -0.0028 : 0
+  const start = draw ? .006 : .024
   for (let k = 0; k < p.length; k += 3) {
-    const x = p[k]
-    if (x <= start || x >= 0.071) continue
+    const palm = !draw && p[k] < 0
+    const sign = palm ? -1 : 1
+    const x = p[k] * sign
+    if (x <= start || x >= .071) continue
+    const span = draw ? .023 : palm ? .026 : .019
     const a = clamp((x - start) / span, 0, 1),
-      b = clamp((0.071 - x) / 0.028, 0, 1)
+      b = clamp((.071 - x) / .028, 0, 1)
     const up = a * a * (3 - 2 * a),
       down = b * b * (3 - 2 * b)
     const w = up * down
-    const gradient = ((6 * a * (1 - a)) / span) * down - ((6 * b * (1 - b)) / 0.028) * up
-    const bendY = ((draw ? -0.012 : 0) - p[k + 1]) * squeeze
+    const gradient = sign * ((6 * a * (1 - a)) / span * down - (6 * b * (1 - b)) / .028 * up)
+    // The little finger wraps farther than the index. The heel responds
+    // in the opposite direction, keeping the grip seated in the palm.
+    const squeeze = draw ? .066 : palm ? .03 : .057
+    const curl = draw ? .038 : palm ? -.012 : .052
+    const bendX = draw ? -.0021 : palm ? .00165 : -.0023
+    const bendY = ((draw ? -.012 : 0) - p[k+1]) * squeeze
+    const bendZ = (draw ? -.0028 : palm ? .00165 : -.0035) + curl * p[k+1]
     pressure[k] = w * bendX
-    pressure[k + 1] = w * bendY
-    pressure[k + 2] = w * bendZ
+    pressure[k+1] = w * bendY
+    pressure[k+2] = w * bendZ
     // Inverse transpose of the local position Jacobian.
-    const ny = n[k + 1] / (1 - w * squeeze)
-    const nz = n[k + 2]
+    const nz = n[k+2]
+    const ny = (n[k+1] - w * curl * nz) / (1 - w * squeeze)
     const nx = (n[k] - gradient * (ny * bendY + nz * bendZ)) / (1 + gradient * bendX)
     const inverse = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz)
     loadedNormals[k] = nx * inverse
-    loadedNormals[k + 1] = ny * inverse
-    loadedNormals[k + 2] = nz * inverse
+    loadedNormals[k+1] = ny * inverse
+    loadedNormals[k+2] = nz * inverse
   }
   return { pressure, loadedNormals }
 }
@@ -403,7 +414,12 @@ function finish(volume: Volume): Glove {
     uv[2 * i] = (y - a.y - t * d.y) * 10
     uv[2 * i + 1] = axial * 9
     traits[k + 1] = coverage
-    if (volume.draw) traits[k + 2] = smooth((z + 0.051) / 0.058) * smooth((0.061 - x) / 0.043)
+    if (volume.draw) {
+      // Index clears the arrow shelf first. Leave the little finger
+      // folded into the palm as the two lower hooks slip off the string.
+      const fan = .19 + .57 * smooth((y + .064) / .041) + .24 * smooth((y + .023) / .033)
+      traits[k + 2] = fan * smooth((z + .051) / .058) * smooth((.043 - x) / .042)
+    }
   }
   return { positions: p, indices, normals, uv, traits, ...loadSkin(p, normals, volume.draw) }
 }

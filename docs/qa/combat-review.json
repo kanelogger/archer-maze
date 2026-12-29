@@ -1,0 +1,861 @@
+{
+  "resolution": [
+    1920,
+    1080
+  ],
+  "matches": {
+    "assassin": {
+      "draw": 145,
+      "ms": 299587.89999999997,
+      "closeTicks": 254,
+      "errors": [],
+      "visible": true,
+      "running": false,
+      "seed": 1,
+      "role": "assassin",
+      "skipped": 1,
+      "seconds": 299.6,
+      "attacks": 151,
+      "hits": 74,
+      "lostContact": 41,
+      "modes": {
+        "roam": 5148,
+        "collect": 8773,
+        "chase": 2863,
+        "strafe": 616,
+        "retreat": 207,
+        "lastSeen": 98
+      },
+      "final": {
+        "state": "results",
+        "preflight": "released",
+        "warmedImages": 0,
+        "warmedAudio": [],
+        "meshes": 62,
+        "materials": 38,
+        "textures": 19,
+        "observers": 55,
+        "scenes": 1,
+        "drawCalls": 136,
+        "fps": 120,
+        "width": 1920,
+        "height": 1080,
+        "camera": [
+          61.599217637624335,
+          2.757416023293562,
+          46.1498526402858
+        ],
+        "fov": 1.2566370614359164,
+        "arm": 4.033005784305369,
+        "closeMix": 0,
+        "time": 300,
+        "ready": true,
+        "role": "assassin",
+        "audio": {
+          "state": "running",
+          "preparedRates": [],
+          "usedPreparedRate": 48000,
+          "active": false,
+          "volume": 0.8,
+          "muted": false,
+          "foley": 3,
+          "accents": 5,
+          "voices": 1,
+          "steps": 1702,
+          "occluded": 195,
+          "peakDb": -24,
+          "rmsDb": -43
+        },
+        "seed": 1,
+        "fallback": false
+      },
+      "frames": 35951,
+      "fps": 120.00150873917138,
+      "p95": 9.10000000000582,
+      "p99": 9.30000000000291,
+      "worst": 25.599999999998545,
+      "slow": 0,
+      "rank": 1,
+      "kills": 36,
+      "deaths": 2,
+      "xp": 140
+    },
+    "archer": {
+      "draw": 141,
+      "ms": 299586.9,
+      "closeTicks": 653,
+      "errors": [],
+      "visible": true,
+      "running": false,
+      "seed": 1,
+      "role": "archer",
+      "skipped": 0,
+      "seconds": 299.6,
+      "attacks": 207,
+      "hits": 64,
+      "lostContact": 42,
+      "modes": {
+        "roam": 3699,
+        "collect": 6929,
+        "chase": 2360,
+        "strafe": 2160,
+        "retreat": 1288,
+        "lastSeen": 490
+      },
+      "final": {
+        "state": "results",
+        "preflight": "released",
+        "warmedImages": 0,
+        "warmedAudio": [],
+        "meshes": 62,
+        "materials": 38,
+        "textures": 19,
+        "observers": 53,
+        "scenes": 1,
+        "drawCalls": 135,
+        "fps": 120,
+        "width": 1920,
+        "height": 1080,
+        "camera": [
+          32.89705461247753,
+          2.136952227133413,
+          42.127618162221594
+        ],
+        "fov": 1.1868238913561442,
+        "arm": 4.110718760548233,
+        "closeMix": 0,
+        "time": 300,
+        "ready": true,
+        "role": "archer",
+        "audio": {
+          "state": "running",
+          "preparedRates": [],
+          "usedPreparedRate": 48000,
+          "active": false,
+          "volume": 0.8,
+          "muted": false,
+          "foley": 3,
+          "accents": 5,
+          "voices": 1,
+          "steps": 1618,
+          "occluded": 288,
+          "peakDb": -19,
+          "rmsDb": -31
+        },
+        "seed": 1,
+        "fallback": false
+      },
+      "frames": 35949,
+      "fps": 119.99523343644198,
+      "p95": 8.89999999999418,
+      "p99": 9.299999999995634,
+      "worst": 16.599999999998545,
+      "slow": 0,
+      "rank": 6,
+      "kills": 9,
+      "deaths": 8,
+      "xp": 12
+    }
+  },
+  "crowd": [
+    {
+      "frames": 3751,
+      "elapsed": 31754.1,
+      "fps": 118.12647815557676,
+      "p95": 8.900000000000091,
+      "p99": 9.39999999999418,
+      "max": 308.4000000000001,
+      "draw": 140,
+      "slowFrames": [
+        {
+          "at": 1173.799999988079,
+          "dt": 308.4000000000001,
+          "frame": 137,
+          "tick": 188,
+          "heap": 230065821,
+          "visibility": "visible"
+        }
+      ],
+      "longTasks": [
+        {
+          "type": "longtask",
+          "at": 1174,
+          "duration": 303
+        },
+        {
+          "type": "long-animation-frame",
+          "at": 1171.2999999821186,
+          "duration": 305.2000000178814,
+          "js": [
+            [
+              "FrameRequestCallback",
+              301.7999999821186
+            ]
+          ]
+        }
+      ],
+      "visibilityChanges": [],
+      "errors": 0
+    },
+    {
+      "frames": 3769,
+      "elapsed": 31483.199999999997,
+      "fps": 119.7146414595721,
+      "p95": 8.700000000000728,
+      "p99": 9.200000000000728,
+      "max": 16.90000000000009,
+      "draw": 140,
+      "slowFrames": [],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    },
+    {
+      "frames": 3773,
+      "elapsed": 31644.9,
+      "fps": 119.2293228924724,
+      "p95": 9.299999999999272,
+      "p99": 9.400000000001455,
+      "max": 33.29999999999927,
+      "draw": 140,
+      "slowFrames": [],
+      "slowCpu": [],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    }
+  ],
+  "mix": [
+    {
+      "name": "blade-left",
+      "rate": 44100,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -10.8,
+      "rmsDb": -31.6,
+      "earlyRightDb": -4.4,
+      "lateRightDb": 3.3
+    },
+    {
+      "name": "blade-right",
+      "rate": 44100,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -11.6,
+      "rmsDb": -32.5,
+      "earlyRightDb": 4.8,
+      "lateRightDb": -2.5
+    },
+    {
+      "name": "impact-left",
+      "rate": 44100,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -14.4,
+      "rmsDb": -28.8,
+      "earlyRightDb": -4.5,
+      "lateRightDb": -3.6
+    },
+    {
+      "name": "impact-right",
+      "rate": 44100,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -14.4,
+      "rmsDb": -28.8,
+      "earlyRightDb": 4.5,
+      "lateRightDb": 0.4
+    },
+    {
+      "name": "boot-left",
+      "rate": 44100,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -30.6,
+      "rmsDb": -51.7,
+      "earlyRightDb": -1.7,
+      "lateRightDb": -1.2
+    },
+    {
+      "name": "boot-right",
+      "rate": 44100,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -30.3,
+      "rmsDb": -51.7,
+      "earlyRightDb": 1.8,
+      "lateRightDb": 1.6
+    },
+    {
+      "name": "hit",
+      "rate": 44100,
+      "voices": 4,
+      "clips": 0,
+      "peakDb": -10.6,
+      "rmsDb": -26,
+      "earlyRightDb": 2.6,
+      "lateRightDb": 0
+    },
+    {
+      "name": "break",
+      "rate": 44100,
+      "voices": 4,
+      "clips": 0,
+      "peakDb": -14.2,
+      "rmsDb": -28,
+      "earlyRightDb": 2.6,
+      "lateRightDb": -0.1
+    },
+    {
+      "name": "crowd",
+      "rate": 44100,
+      "voices": 11,
+      "clips": 0,
+      "peakDb": -6.9,
+      "rmsDb": -19.4,
+      "earlyRightDb": 3.2,
+      "lateRightDb": 0.3
+    },
+    {
+      "name": "chain",
+      "rate": 44100,
+      "voices": 8,
+      "clips": 0,
+      "peakDb": -9.5,
+      "rmsDb": -23.4,
+      "earlyRightDb": 2.5,
+      "lateRightDb": 0
+    },
+    {
+      "name": "clutch",
+      "rate": 44100,
+      "voices": 8,
+      "clips": 0,
+      "peakDb": -9.5,
+      "rmsDb": -23.3,
+      "earlyRightDb": 2.5,
+      "lateRightDb": 0
+    },
+    {
+      "name": "escapement",
+      "rate": 44100,
+      "voices": 4,
+      "clips": 0,
+      "peakDb": -28.6,
+      "rmsDb": -48.2,
+      "earlyRightDb": -0.1,
+      "lateRightDb": 0.5
+    },
+    {
+      "name": "narrowWin",
+      "rate": 44100,
+      "voices": 1,
+      "clips": 0,
+      "peakDb": -13.2,
+      "rmsDb": -28.9,
+      "earlyRightDb": 0,
+      "lateRightDb": 0
+    },
+    {
+      "name": "blade-left",
+      "rate": 48000,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -11.1,
+      "rmsDb": -31.5,
+      "earlyRightDb": -4.4,
+      "lateRightDb": 3.3
+    },
+    {
+      "name": "blade-right",
+      "rate": 48000,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -12,
+      "rmsDb": -32.5,
+      "earlyRightDb": 4.9,
+      "lateRightDb": -2.3
+    },
+    {
+      "name": "impact-left",
+      "rate": 48000,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -13.2,
+      "rmsDb": -28.7,
+      "earlyRightDb": -4.5,
+      "lateRightDb": -1.7
+    },
+    {
+      "name": "impact-right",
+      "rate": 48000,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -13.2,
+      "rmsDb": -28.8,
+      "earlyRightDb": 4.5,
+      "lateRightDb": 1.6
+    },
+    {
+      "name": "boot-left",
+      "rate": 48000,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -27.2,
+      "rmsDb": -51.6,
+      "earlyRightDb": -1.8,
+      "lateRightDb": -1.4
+    },
+    {
+      "name": "boot-right",
+      "rate": 48000,
+      "voices": 2,
+      "clips": 0,
+      "peakDb": -27.2,
+      "rmsDb": -51.6,
+      "earlyRightDb": 1.8,
+      "lateRightDb": 1.4
+    },
+    {
+      "name": "hit",
+      "rate": 48000,
+      "voices": 4,
+      "clips": 0,
+      "peakDb": -9.9,
+      "rmsDb": -25.3,
+      "earlyRightDb": 2.6,
+      "lateRightDb": 0
+    },
+    {
+      "name": "break",
+      "rate": 48000,
+      "voices": 4,
+      "clips": 0,
+      "peakDb": -12.9,
+      "rmsDb": -27.3,
+      "earlyRightDb": 2.6,
+      "lateRightDb": -0.1
+    },
+    {
+      "name": "crowd",
+      "rate": 48000,
+      "voices": 11,
+      "clips": 0,
+      "peakDb": -5.8,
+      "rmsDb": -18.7,
+      "earlyRightDb": 3.1,
+      "lateRightDb": 0.1
+    },
+    {
+      "name": "chain",
+      "rate": 48000,
+      "voices": 8,
+      "clips": 0,
+      "peakDb": -7.9,
+      "rmsDb": -22.5,
+      "earlyRightDb": 2.5,
+      "lateRightDb": 0
+    },
+    {
+      "name": "clutch",
+      "rate": 48000,
+      "voices": 8,
+      "clips": 0,
+      "peakDb": -7.9,
+      "rmsDb": -22.5,
+      "earlyRightDb": 2.5,
+      "lateRightDb": 0
+    },
+    {
+      "name": "escapement",
+      "rate": 48000,
+      "voices": 4,
+      "clips": 0,
+      "peakDb": -30.3,
+      "rmsDb": -48.7,
+      "earlyRightDb": -0.2,
+      "lateRightDb": 1.3
+    },
+    {
+      "name": "narrowWin",
+      "rate": 48000,
+      "voices": 1,
+      "clips": 0,
+      "peakDb": -13.2,
+      "rmsDb": -29,
+      "earlyRightDb": 0,
+      "lateRightDb": 0
+    }
+  ],
+  "sequence": {
+    "rate": 48000,
+    "swings": 23,
+    "maxVoices": 8,
+    "rows": [
+      {
+        "name": "open misses",
+        "start": 0,
+        "peakDb": -10.62,
+        "rmsDb": -31.66
+      },
+      {
+        "name": "near left wall",
+        "start": 1.5,
+        "peakDb": -9.39,
+        "rmsDb": -31.3
+      },
+      {
+        "name": "occluded bow",
+        "start": 3,
+        "peakDb": -32.69,
+        "rmsDb": -46.69
+      },
+      {
+        "name": "direct bow",
+        "start": 3.75,
+        "peakDb": -6.03,
+        "rmsDb": -34.24
+      },
+      {
+        "name": "plate and fracture",
+        "start": 4.5,
+        "peakDb": -9.62,
+        "rmsDb": -26.45
+      },
+      {
+        "name": "first kill",
+        "start": 5.5,
+        "peakDb": -7.58,
+        "rmsDb": -23.09
+      },
+      {
+        "name": "chain",
+        "start": 6.5,
+        "peakDb": -7.81,
+        "rmsDb": -26.84
+      }
+    ],
+    "markerCorrelation": [
+      -0.134,
+      -0.077,
+      0.03,
+      -0.035,
+      -0.104,
+      -0.094,
+      -0.044,
+      0.08
+    ],
+    "base64Length": 2048060
+  },
+  "simulatedInput": {
+    "seeds": [
+      1,
+      20
+    ],
+    "seconds": 300,
+    "policy": {
+      "sampleTicks": 7,
+      "delayTicks": 10,
+      "yawRate": 6,
+      "errorDegrees": 4
+    },
+    "archer": {
+      "role": "archer",
+      "wins": 5,
+      "attempts": 2929,
+      "hits": 769,
+      "hitPercent": 26.25,
+      "targets": 769,
+      "perMatch": {
+        "rank": 4.3,
+        "kills": 7,
+        "deaths": 7.05,
+        "xp": 52.6,
+        "earned": 202.1,
+        "powers": 36.05,
+        "travel": 1850.75,
+        "lostContact": 33.9,
+        "seconds": {
+          "roam": 67.85,
+          "collect": 147.73,
+          "chase": 20.76,
+          "strafe": 25.25,
+          "retreat": 18.28,
+          "lastSeen": 4.7
+        }
+      }
+    },
+    "assassin": {
+      "role": "assassin",
+      "wins": 13,
+      "attempts": 2819,
+      "hits": 1259,
+      "hitPercent": 44.66,
+      "targets": 1260,
+      "perMatch": {
+        "rank": 2.45,
+        "kills": 30.15,
+        "deaths": 2.25,
+        "xp": 131.85,
+        "earned": 380.4,
+        "powers": 43.7,
+        "travel": 2864,
+        "lostContact": 41.1,
+        "seconds": {
+          "roam": 89.52,
+          "collect": 144.62,
+          "chase": 46.97,
+          "strafe": 7.7,
+          "retreat": 4.05,
+          "lastSeen": 2.09
+        }
+      }
+    }
+  },
+  "crowdAfterCostumes": [
+    {
+      "frames": 3774,
+      "elapsed": 31450.899999999998,
+      "fps": 119.99656607601055,
+      "p95": 9.199999999998909,
+      "p99": 9.300000000000182,
+      "max": 9.400000000001455,
+      "draw": 141,
+      "slowFrames": [],
+      "slowCpu": [],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    },
+    {
+      "frames": 3789,
+      "elapsed": 31583.299999999996,
+      "fps": 119.96846434666423,
+      "p95": 9,
+      "p99": 9.300000000000182,
+      "max": 16.599999999998545,
+      "draw": 141,
+      "slowFrames": [],
+      "slowCpu": [],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    },
+    {
+      "frames": 3787,
+      "elapsed": 31600.300000000003,
+      "fps": 119.84063442435672,
+      "p95": 9.200000000000728,
+      "p99": 9.30000000000291,
+      "max": 41.599999999999454,
+      "draw": 141,
+      "slowFrames": [
+        {
+          "at": 5193.000000005961,
+          "dt": 41.599999999999454,
+          "frame": 624,
+          "tick": 423,
+          "heap": 366294434,
+          "visibility": "visible"
+        }
+      ],
+      "slowCpu": [
+        {
+          "tick": 420,
+          "ms": 47.29999998211861,
+          "simulation": 0,
+          "pose": 3.7999999821186066,
+          "render": 43.400000005960464,
+          "hud": 0
+        }
+      ],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    }
+  ],
+  "crowdGLTrace": [
+    {
+      "frames": 3794,
+      "elapsed": 31616.500000000004,
+      "fps": 120.00063258108898,
+      "p95": 9.200000000000728,
+      "p99": 9.399999999997817,
+      "max": 9.5,
+      "draw": 141,
+      "slowFrames": [],
+      "slowCpu": [
+        {
+          "tick": 66,
+          "ms": 17.5,
+          "simulation": 0,
+          "pose": 9.300000011920929,
+          "render": 4.0999999940395355,
+          "hud": 2.0999999940395355,
+          "rest": 2,
+          "commands": []
+        }
+      ],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    },
+    {
+      "frames": 3777,
+      "elapsed": 31475.800000000003,
+      "fps": 119.99695003780681,
+      "p95": 9.19999999999709,
+      "p99": 9.300000000000182,
+      "max": 10.5,
+      "draw": 141,
+      "slowFrames": [],
+      "slowCpu": [
+        {
+          "tick": 67,
+          "ms": 17.80000001192093,
+          "simulation": 0.10000002384185791,
+          "pose": 9.900000005960464,
+          "render": 2.800000011920929,
+          "hud": 1.5999999940395355,
+          "rest": 3.399999976158142,
+          "commands": []
+        }
+      ],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    },
+    {
+      "frames": 3762,
+      "elapsed": 31358.300000000003,
+      "fps": 119.96823807413028,
+      "p95": 9.199999999999818,
+      "p99": 9.300000000000182,
+      "max": 16.69999999999891,
+      "draw": 141,
+      "slowFrames": [],
+      "slowCpu": [],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    },
+    {
+      "frames": 3769,
+      "elapsed": 31412.5,
+      "fps": 119.98408276959809,
+      "p95": 9.100000000002183,
+      "p99": 9.300000000000182,
+      "max": 10.399999999999636,
+      "draw": 141,
+      "slowFrames": [],
+      "slowCpu": [
+        {
+          "tick": 67,
+          "ms": 18,
+          "simulation": 0.10000002384185791,
+          "pose": 10.599999994039536,
+          "render": 2.300000011920929,
+          "hud": 1.699999988079071,
+          "rest": 3.2999999821186066,
+          "commands": []
+        }
+      ],
+      "longTasks": [],
+      "visibilityChanges": [],
+      "errors": 0
+    }
+  ],
+  "earlierMatches": {
+    "assassin": {
+      "draw": 144,
+      "ms": 299603.5,
+      "closeTicks": 185,
+      "errors": [],
+      "visible": true,
+      "running": false,
+      "seed": 1,
+      "role": "assassin",
+      "skipped": 1,
+      "seconds": 299.6166666666667,
+      "attacks": 147,
+      "hits": 65,
+      "lostContact": 38,
+      "modes": {
+        "roam": 4878,
+        "collect": 9282,
+        "chase": 3017,
+        "strafe": 427,
+        "retreat": 134,
+        "lastSeen": 98
+      },
+      "frames": 35954,
+      "fps": 120.00527363665645,
+      "p95": 8.89999999999418,
+      "p99": 9.30000000000291,
+      "worst": 25,
+      "slow": 0,
+      "rank": 1,
+      "kills": 33,
+      "deaths": 1,
+      "xp": 290
+    },
+    "archer": {
+      "draw": 141,
+      "ms": 299594.9,
+      "closeTicks": 672,
+      "errors": [],
+      "visible": true,
+      "running": false,
+      "seed": 1,
+      "role": "archer",
+      "skipped": 2,
+      "seconds": 299.6166666666667,
+      "attacks": 193,
+      "hits": 65,
+      "lostContact": 38,
+      "modes": {
+        "roam": 2926,
+        "collect": 8141,
+        "chase": 2185,
+        "strafe": 2002,
+        "retreat": 1265,
+        "lastSeen": 406
+      },
+      "frames": 35948,
+      "fps": 119.9886913962821,
+      "p95": 9.200000000011642,
+      "p99": 9.39999999999418,
+      "worst": 16.69999999999709,
+      "slow": 0,
+      "rank": 2,
+      "kills": 12,
+      "deaths": 8,
+      "xp": 19
+    }
+  },
+  "crowdFitting": {
+    "frames": 3767,
+    "elapsed": 31391.699999999997,
+    "fps": 119.99987257778331,
+    "p95": 9,
+    "p99": 9.300000000000182,
+    "max": 9.400000000001455,
+    "draw": 141,
+    "slowFrames": [],
+    "slowCpu": [
+      {
+        "tick": 66,
+        "ms": 16.900000005960464,
+        "simulation": 0.09999999403953552,
+        "pose": 9.099999994039536,
+        "render": 3.9000000059604645,
+        "hud": 1.800000011920929,
+        "rest": 2,
+        "commands": []
+      }
+    ],
+    "longTasks": [],
+    "visibilityChanges": [],
+    "errors": 0
+  }
+}

@@ -10,7 +10,7 @@ import { GameSimulation } from '../core/GameSimulation'
 import { center } from '../core/maze'
 import type { Arrow } from '../core/types'
 import { bladeStroke, contactDelay, contactLight, strokeContacts } from '../scene/BladeStroke'
-import { Effects, arrowScale, contactNormal, displayArrow, trailPoint } from '../scene/Effects'
+import { Effects, arrowScale, contactNormal, displayArrow, drawGlint, stoneStrike, trailPoint } from '../scene/Effects'
 
 it('hands the arrow off at the animated tip without moving the collision body or crossing stone', () => {
   const maze = { walls: new Uint8Array(SIZE * SIZE), plazas: [], open: [] }
@@ -510,4 +510,52 @@ it('renders distinct arrow tiers (ice/gold/red) and adds extra gold sparks on ch
     scene.dispose()
     engine.dispose()
   }
+})
+
+it('sheds fewer stone chips on a glancing shot and carries sparks along the impact plane', () => {
+  const n = { x: -1, y: 0, z: 0 }
+  const scrape = stoneStrike(n, { x: 4, y: -1, z: 44 })
+  const direct = stoneStrike(n, { x: 44, y: 0, z: 0 })
+  expect(scrape.force).toBeLessThan(direct.force)
+  expect(scrape.drift!.x).toBe(0)
+  expect(scrape.drift!.z).toBeGreaterThan(5)
+  expect(direct.drift!.z).toBe(0)
+})
+
+it('shows a glint only on visible drawn arrows facing the player, including around corners', () => {
+  const g = new GameSimulation(4)
+  const [viewer, bot] = g.actors
+  g.maze.walls.fill(0)
+  Object.assign(viewer, center(SIZE * 6 + 5))
+  Object.assign(bot, center(SIZE * 3 + 5), { yaw: 0, charge: .4, charging: true })
+  const tip = { x: bot.x, z: bot.z + .95, y: 1.5 }
+  expect(drawGlint(g.maze, viewer, bot, tip)).toBeGreaterThan(0)
+  bot.yaw = Math.PI / 2
+  expect(drawGlint(g.maze, viewer, bot, tip)).toBe(0)
+  bot.yaw = 0
+  bot.charging = false
+  expect(drawGlint(g.maze, viewer, bot, tip)).toBe(0)
+  bot.charging = true
+  g.maze.walls[SIZE * 4 + 5] = 1
+  expect(drawGlint(g.maze, viewer, bot, tip)).toBe(0)
+  expect(drawGlint(g.maze, viewer, bot, { ...tip, z: viewer.z - 1 })).toBe(0)
+})
+
+it('reflects the closest unoccluded lantern and keeps the glyph in the low bits of a float32', async () => {
+  const { relicProbe } = await import('../scene/Relics')
+  const g = new GameSimulation(8)
+  g.maze.walls.fill(0)
+  const p = { x: 8, y: .7, z: 7 }
+  const concealed = { x: 9.4, y: 2.36, z: 7 }
+  const lamp = { x: 5, y: 2.54, z: 8 }
+  const lamps = [lamp, concealed]
+  expect(relicProbe(g.maze, lamps, p)).toBe(relicProbe(g.maze, [concealed], p))
+  g.maze.walls[SIZE + 2] = 1
+  expect(relicProbe(g.maze, [concealed], p)).toBe(0)
+  const packed = Math.fround(relicProbe(g.maze, lamps, p) * 8 + 5)
+  const code = Math.floor(packed / 8)
+  expect(packed % 8).toBe(5)
+  expect(code % 256).toBe(128 - 75)
+  expect(Math.floor(code / 256) % 256).toBe(128 + 25)
+  expect(Math.floor(code / 65536)).toBe(12)
 })

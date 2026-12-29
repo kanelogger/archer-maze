@@ -13,11 +13,18 @@ const vertexSource = `
 precision highp float;
 attribute vec3 position;
 attribute vec4 color;
-uniform mat4 viewProjection;
+uniform mat4 viewProjection, projection;
 varying vec4 stroke;
 void main(){
   stroke = color;
-  gl_Position = viewProjection * vec4(position,1.);
+  if(color.w >= 2.){
+    // Same lens and depth slice as the actual near weapon. Keep the
+    // ribbon slightly behind the steel when both occupy the same pixel.
+    stroke.x *= .90; // retain the bright leading edge right up to the tip
+    stroke.w -= 2.;
+    vec2 lens = vec2(projection[0].x / projection[1].y, 1.) * 1.34;
+    gl_Position = vec4(position.xy * lens, -.84 * position.z - .015, position.z);
+  } else gl_Position = viewProjection * vec4(position,1.);
 }`
 
 const fragmentSource = `
@@ -65,7 +72,7 @@ export class BladeWake {
     this.mesh.doNotSyncBoundingInfo = true
     this.mesh.isPickable = false
     const mat = new ShaderMaterial('blade wake', scene, { vertexSource, fragmentSource }, {
-      attributes: ['position', 'color'], uniforms: ['viewProjection'], needAlphaBlending: true,
+      attributes: ['position', 'color'], uniforms: ['viewProjection', 'projection'], needAlphaBlending: true,
     })
     mat.disableDepthWrite = true
     mat.backFaceCulling = false
@@ -74,20 +81,21 @@ export class BladeWake {
     this.mesh.setEnabled(false)
   }
 
-  edge(step: number, p: Vec3, strength: number, claw: boolean, span: number) {
+  edge(step: number, p: Vec3, strength: number, claw: boolean, span: number, bladeBase?: Vec3) {
     const u = step / ARC_STEPS
     const v = this.count * stripSize + step * 2
     const width = Math.sin(Math.PI * u) * span
     for (let k = 0; k < 2; k++) {
       const i = (v + k) * 3
-      this.xyz[i] = p.x
-      this.xyz[i + 1] = p.y + k * width
-      this.xyz[i + 2] = p.z
+      const point = k && bladeBase ? bladeBase : p
+      this.xyz[i] = point.x
+      this.xyz[i + 1] = point.y + k * width
+      this.xyz[i + 2] = point.z
       const j = (v + k) * 4
       this.params[j] = u
       this.params[j + 1] = k
       this.params[j + 2] = strength
-      this.params[j + 3] = claw ? 1 : 0
+      this.params[j + 3] = (claw ? 1 : 0) + (bladeBase ? 2 : 0)
     }
     if (step === ARC_STEPS) this.count++
   }

@@ -1,8 +1,9 @@
-import { CELL, POWERS, SIZE, VISION } from '../config/balance'
+import { CELL, POWER_KINDS, POWERS, SIZE, VISION } from '../config/balance'
 import { FogOfWar } from '../core/fogOfWar'
 import type { GameSimulation } from '../core/GameSimulation'
-import type { Actor, Vec2 } from '../core/types'
+import type { Actor, Orb, Power, Vec2 } from '../core/types'
 import { center } from '../core/maze'
+import { paths } from './icons'
 
 const WORLD = CELL * SIZE
 const BUFFER_SIZE = 32 * SIZE
@@ -36,6 +37,24 @@ const plazas = [
       'M-.52 2.15C2.83 2.05 2.83-2.05-.52-2.15C1.04-1.06 1.04 1.06-.52 2.15ZM-1.1 1.12-.83 .33 .01 .06-.83-.2-1.1-1-1.35-.2-2.14 .06-1.35 .33Z',
   },
 ]
+// Solid silhouettes remain legible on a 5–9 px badge. The large
+// map uses the detailed line work from the guide.
+const smallIcons: Record<Power, string> = {
+  claw: 'M6 1H12L6 22H0ZM16 1H23L16 22H10Z',
+  armor: 'M2 2H22V12L19 18L12 23L5 18L2 12Z',
+  growth: 'M9 23V15Q1 15 1 4Q10 4 12 10Q12 1 23 1Q23 14 15 15V23Z',
+  speed: 'M11 1H22L15 9H23L6 24L10 15H1Z',
+  heal: 'M8 1H16V8H23V16H16V23H8V16H1V8H8Z',
+  leopard: 'M1 1L9 5H15L23 1V15L17 22H7L1 15ZM6 10H10V14H6ZM14 10H18V14H14Z',
+}
+
+const supplySlots = [4.6, 5.9].flatMap(radius =>
+  Array.from({ length: 8 }, (_, i) => ({
+    x: radius * Math.sin((i + 1) * TURN / 8),
+    z: radius * Math.cos((i + 1) * TURN / 8),
+  })),
+)
+
 const SLOTS = [10, 14, 18].flatMap((radius) =>
   Array.from({ length: 16 }, (_, i) => ({
     x: radius * Math.sin((i * TURN) / 16),
@@ -119,6 +138,9 @@ export class MinimapRenderer {
   private lastCrowded = -Infinity
   private readonly landmarks
   private readonly floor = new Path2D()
+  private readonly supplyPins = new WeakMap<Orb, Vec2>()
+  private readonly miniIcons = new Map(POWER_KINDS.map(kind => [kind, new Path2D(smallIcons[kind])]))
+  private readonly powers = new Map(POWER_KINDS.map((kind) => [kind, new Path2D(paths[kind])]))
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -181,7 +203,7 @@ export class MinimapRenderer {
     ctx.lineWidth = 0.35
     ctx.stroke()
 
-    // Only the heading fan is clipped. Markers have independent LOS checks.
+    // Only the heading fan is clipped. Crystals still need line of sight.
     ctx.save()
     ctx.clip()
     const facing = Math.PI / 2 - player.yaw
@@ -240,19 +262,6 @@ export class MinimapRenderer {
       ctx.lineWidth = 0.34
       ctx.stroke()
     }
-    for (const orb of this.game.orbs) {
-      if (!this.fog.visible(orb)) continue
-      ctx.beginPath()
-      ctx.arc(orb.x, orb.z, 1.65, 0, TURN)
-      ctx.fillStyle = POWERS[orb.kind].color
-      ctx.fill()
-      ctx.lineWidth = 0.5
-      ctx.stroke()
-      ctx.beginPath()
-      ctx.arc(orb.x, orb.z, 0.7, 0, TURN)
-      ctx.fillStyle = '#ffffff'
-      ctx.fill()
-    }
     const enemies = this.game.actors.filter(
       (actor) => actor !== player && actor !== leader && actor.hp > 0,
     )
@@ -271,12 +280,21 @@ export class MinimapRenderer {
         next = crownOffset(leader, player, enemies, scale, this.offset, true)
       }
       this.offset = next
-      this.crown(leader)
     }
+    this.supplies(expanded, leader)
+    if (leader.hp > 0) this.crown(leader)
     // The leader line runs beneath the local contacts, never across them.
     // Draw dimmed unseen dots first so bright in-sight dots always sit on top.
     ctx.strokeStyle = '#041422'
     const drawEnemy = (actor: Actor, seen: boolean) => {
+      // Don't let a plaza star or a bright supply glyph shine through a
+      // dim contact. Composite against the same slate as a fogged lane.
+      if (!seen) {
+        ctx.beginPath()
+        ctx.arc(actor.x, actor.z, 1.43, 0, TURN)
+        ctx.fillStyle = '#43516a'
+        ctx.fill()
+      }
       ctx.beginPath()
       ctx.arc(actor.x, actor.z, seen ? 1.7 : 1.3, 0, TURN)
       ctx.fillStyle = seen ? '#ff435a' : '#ff435a7a'
@@ -321,6 +339,97 @@ export class MinimapRenderer {
     ctx.lineWidth = 0.55
     ctx.stroke()
     ctx.restore()
+  }
+
+  // All supplies are public, even beyond the current sight polygon.
+  // Paint beneath every combat marker, including dimmed enemy dots.
+  // In the large map keep an obscured glyph just outside the combat
+  // marker. A fine tether still points to the exact pickup position.
+  private supplyPin(orb: Orb, pins: Vec2[], crown?: Vec2): Vec2 {
+    const clear = ({ x, z }: Vec2, pad = 0) => {
+      if (x < 2.3 || z < 2.3 || x > WORLD - 2.3 || z > WORLD - 2.3) return false
+      const overlaps = (p: Vec2, r: number) => (p.x - x) ** 2 + (p.z - z) ** 2 < (r + pad) ** 2
+      if (crown && overlaps(crown, 5.05)) return false
+      for (const a of this.game.actors) {
+        if ((a.hp || !a.id) && overlaps(a, a.id ? 4.12 : 5.14)) return false
+      }
+      for (const { point } of this.landmarks) if (overlaps(point, 5.35)) return false
+      for (const pin of pins) if (overlaps(pin, 4.36)) return false
+      return true
+    }
+    const previous = this.supplyPins.get(orb)
+    if (clear(orb, previous ? .55 : 0)) {
+      if (previous) this.supplyPins.delete(orb)
+      return orb
+    }
+    if (previous && clear(previous)) return previous
+    for (const delta of supplySlots) {
+      const pin = { x: orb.x + delta.x, z: orb.z + delta.z }
+      if (!clear(pin, .12)) continue
+      // Don't take the location of a supply yet to be drawn.
+      if (this.game.orbs.some(other => other !== orb &&
+        (other.x - pin.x) ** 2 + (other.z - pin.z) ** 2 < 4.36 ** 2)) continue
+      this.supplyPins.set(orb, pin)
+      return pin
+    }
+    return orb
+  }
+
+  private supplies(expanded: boolean, leader: Actor) {
+    const ctx = this.ctx
+    const pins: Vec2[] = []
+    const crown = expanded && leader.hp ? {
+      x: leader.x + this.offset.x * this.markerScale,
+      z: leader.z + this.offset.z * this.markerScale,
+    } : undefined
+    for (const orb of this.game.orbs) {
+      const color = POWERS[orb.kind].color
+      // A round opens with a pickup at each plaza centre. Attach it to
+      // the badge's upper right edge so the landmark remains identifiable.
+      if (!expanded) {
+        let { x, z } = orb
+        if (this.landmarks.some(({ point }) => point.x === x && point.z === z)) {
+          x += 3.6
+          z += 3.6
+        }
+        ctx.fillStyle = '#091527'
+        ctx.fillRect(x - 1.83, z - 1.83, 3.66, 3.66)
+        ctx.save()
+        ctx.transform(.125, 0, 0, -.125, x - 1.5, z + 1.5)
+        ctx.fillStyle = color
+        ctx.fill(this.miniIcons.get(orb.kind)!, 'evenodd')
+        ctx.restore()
+        continue
+      }
+      const pin = this.supplyPin(orb, pins, crown)
+      pins.push(pin)
+      const { x, z } = pin
+      ctx.save()
+      if (pin !== orb) {
+        const inset = this.landmarks.some(({ point }) => point.x === orb.x && point.z === orb.z)
+          ? 3.14 / Math.hypot(x - orb.x, z - orb.z) : 0
+        ctx.beginPath()
+        ctx.moveTo(orb.x + (x - orb.x) * inset, orb.z + (z - orb.z) * inset)
+        ctx.lineTo(x, z)
+        ctx.strokeStyle = color
+        ctx.lineWidth = .32
+        ctx.stroke()
+      }
+      ctx.beginPath()
+      ctx.arc(x, z, 2.06, 0, TURN)
+      ctx.fillStyle = '#071424'
+      ctx.fill()
+      ctx.strokeStyle = color
+      ctx.lineWidth = 0.2
+      ctx.stroke()
+      // The 24-unit guide glyphs use screen-down Y; the map is north-up.
+      const s = 0.137
+      ctx.transform(s, 0, 0, -s, x - 12 * s, z + 12 * s)
+      ctx.lineWidth = 2.15
+      ctx.lineCap = 'round'
+      ctx.stroke(this.powers.get(orb.kind)!)
+      ctx.restore()
+    }
   }
 
   private crown(leader: Actor) {

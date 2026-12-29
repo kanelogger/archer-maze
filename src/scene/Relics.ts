@@ -10,10 +10,11 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesDeclaration'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesVertex'
 import type { Scene } from '@babylonjs/core/scene'
-import { ORB_CAP, POWER_KINDS, POWERS } from '../config/balance'
+import { ORB_CAP, POWER_KINDS, POWERS, VISION } from '../config/balance'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq } from '../core/math'
-import type { Vec3 } from '../core/types'
+import { hasLineOfSight } from '../core/collision'
+import type { Maze, Vec2, Vec3 } from '../core/types'
 import { paths } from '../ui/icons'
 import { Batch } from './Batch'
 import { crystalPose, orbPose } from './Crystal'
@@ -23,6 +24,25 @@ import reflection from './glsl/reflection.glsl?raw'
 
 const glyphColumns = 2 ** Math.ceil(Math.log2(POWER_KINDS.length))
 const colors = POWER_KINDS.map((key) => Number.parseInt(POWERS[key].color.slice(1), 16))
+
+// The float32 instance slot has room for the glyph and a local lamp
+// probe. X/Z are signed in 4 cm steps, Y is in 2 cm steps above 2.30 m.
+// Zero means the faces see no lantern. Leave the halo's phase untouched.
+export function relicProbe(maze: Maze, lamps: readonly Vec3[], p: Vec2) {
+  let range = 4.6 ** 2
+  let probe = 0
+  for (const lamp of lamps) {
+    const dx = lamp.x - p.x, dz = lamp.z - p.z
+    const d = dx * dx + dz * dz
+    if (d >= range || !hasLineOfSight(maze, p, lamp)) continue
+    range = d
+    const x = Math.round(dx * 25) + 128
+    const z = Math.round(dz * 25) + 128
+    const y = clamp(Math.round((lamp.y - 2.3) * 50), 0, 15)
+    probe = x + 256 * (z + 256 * y)
+  }
+  return probe
+}
 
 // The six planes of the girdle and the twelve sloping faces are also used
 // by the internal ray trace. Duplicate vertices preserve the sharp edges.
@@ -90,6 +110,7 @@ varying vec3 local, pos, N, tint;
 varying vec3 origin;
 varying vec2 axis;
 varying float tag, spin;
+varying vec4 lampProbe;
 void main() {
   #include<instancesVertex>
   tint = vec3(1.);
@@ -114,8 +135,16 @@ void main() {
       pos = origin + right * position.x * length(basis[0]) + up * position.y * length(basis[1]);
     }
   #endif
-  #if defined(POWER) && defined(INSTANCESCOLOR)
-    tag = instanceColor.a;
+  lampProbe = vec4(0.);
+  #if !defined(HALO) && defined(INSTANCESCOLOR)
+    tag = mod(spin, ${glyphColumns}.0);
+    float code = floor(spin / ${glyphColumns}.0);
+    if (code > 0.) {
+      vec2 dxz = (mod(vec2(code, floor(code / 256.)), 256.) - 128.) * .04;
+      vec3 delta = vec3(dxz.x, 2.3 + floor(code / 65536.) * .02 - origin.y, dxz.y);
+      float falloff = max(0., 1. - dot(delta, delta) / (4.6 * 4.6));
+      lampProbe = vec4(delta, falloff * falloff);
+    }
   #endif
   gl_Position = viewProjection * vec4(pos, 1.);
 }
@@ -126,6 +155,7 @@ precision highp float;
 varying vec3 local, pos, N, tint, origin;
 varying vec2 axis;
 varying float tag, spin;
+varying vec4 lampProbe;
 uniform vec3 cameraPosition, moon, haze;
 uniform float seconds;
 uniform vec2 viewSize;
@@ -166,7 +196,9 @@ vec3 illumination(vec3 r) {
   vec3 sky = mix(vec3(.008,.016,.032), vec3(.27,.43,.64), smoothstep(parapet,parapet+.08,r.y));
   float rim = exp(-abs(r.y-parapet)*62.);
   float silver = pow(sat(dot(r,moon)), 164.);
-  float warm = pow(sat(dot(r,vec3(-.779,.31,-.545))), 72.);
+  vec3 wick = lampProbe.xyz + (origin - pos);
+  float alignment = sat(dot(r, wick) * inversesqrt(max(.001, dot(wick,wick))));
+  float warm = lampProbe.w * (pow(alignment, 86.) * 2.4 + .21 * pow(alignment, 9.));
   return sky + vec3(.35,.58,.71)*rim + vec3(3.2,4.5,5.)*silver + vec3(1.8,.76,.18)*warm;
 }
 vec4 finishGlass(vec3 c, float d) {
@@ -354,6 +386,7 @@ export class Relics {
     private game: GameSimulation,
     glow: GlowLayer,
     horizon: Texture,
+    private lamps: readonly Vec3[],
   ) {
     const moon = moonDirection(game.actors[0].yaw)
     const shader = (name: string, fragmentSource: string) => {
@@ -421,6 +454,25 @@ export class Relics {
     }
   }
 
+  private readonly probes = new WeakMap<Vec2, Vec2 & { slot: number }>()
+
+  private probe(p: Vec2) {
+    if (distanceSq(this.game.actors[0], p) > VISION ** 2) return 0
+    // Only attraction and scatter move a gem horizontally. The shader
+    // accounts for the vertical bob without another visibility query.
+    let cached = this.probes.get(p)
+    if (!cached) {
+      cached = { x: NaN, z: NaN, slot: 0 }
+      this.probes.set(p, cached)
+    }
+    if (cached.x !== p.x || cached.z !== p.z) {
+      cached.x = p.x
+      cached.z = p.z
+      cached.slot = glyphColumns * relicProbe(this.game.maze, this.lamps, p)
+    }
+    return cached.slot
+  }
+
   render() {
     const t = this.game.time
     const engine = this.scene.getEngine()
@@ -436,6 +488,7 @@ export class Relics {
       const attenuation = near * near * (3 - 2 * near)
       const scale = p.scale * attenuation
       if (scale < 0.005) continue
+      this.gems.slot = this.probe(c)
       this.gems.add(p, scale, scale, scale, color, Quaternion.RotationYawPitchRoll(phase * 0.48, 0, 0))
       this.dust(p, phase, 1.18 * scale, color, c.natural ? 0.9 : 0.36)
     }
@@ -443,7 +496,7 @@ export class Relics {
       const i = POWER_KINDS.indexOf(o.kind)
       const p = orbPose(o, t)
       // The glass shader computes opacity separately. Use the spare channel for the glyph index.
-      this.orbs.slot = i
+      this.orbs.slot = this.probe(o) + i
       this.orbs.add(p, 1, 1, 1, colors[i])
       this.dust(p, p.phase, 1.98, colors[i], 1.25)
     }

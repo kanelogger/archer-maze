@@ -1,20 +1,23 @@
 import type { Scene } from '@babylonjs/core/scene'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
-import { Quaternion } from '@babylonjs/core/Maths/math.vector'
+import type { ViewDaggers } from './ViewDaggers'
+import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder'
 import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
 import {
   ARROW_RADIUS,
   ASSASSIN_ARC,
   CELL,
+  FULL_SPEED,
   GRAVITY,
   MAX_CHARGE,
   POWERS,
   RESPAWN,
   SIZE,
   STEP,
+  VISION,
 } from '../config/balance'
-import { sweep, wallFraction } from '../core/collision'
+import { hasLineOfSight, sweep, wallFraction } from '../core/collision'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
 import type { Actor, Arrow, GameEvent, Maze, Vec3 } from '../core/types'
@@ -73,6 +76,7 @@ interface SlashArc extends ReturnType<typeof strokeContacts> {
   pitch: number
   side: -1 | 1
   claw: boolean
+  connected: boolean
   born: number
   life: number
 }
@@ -101,6 +105,16 @@ export function contactNormal(maze: Maze, p: Vec3) {
     }
   }
   return normal
+}
+
+// Normal energy ejects chips. A grazing shot carries sparks along the stone.
+export function stoneStrike(n: Vec3, v?: Vec3) {
+  if (!v) return { force: 1, drift: undefined }
+  const dot = v.x * n.x + v.y * n.y + v.z * n.z
+  const force = Math.sqrt(clamp(-dot / FULL_SPEED, 0, 1))
+  const tangent = offset(v, n, -dot)
+  const drift = { x: tangent.x * .12, y: tangent.y * .12, z: tangent.z * .12 }
+  return { force, drift }
 }
 
 // Rewind the exact ballistic curve. No screen-space streaks or render-frame history.
@@ -161,6 +175,19 @@ function arrowTint(rgb: number, scale: number) {
   return component(16) | component(8) | component(0)
 }
 
+// Read the physical pose only. Never reveal the bot's target or its
+// release timer. Both archer and arrowhead must clear the same corner.
+export function drawGlint(maze: Maze, viewer: Actor, archer: Actor, tip: Vec3) {
+  if (!archer.charging || !archer.hp || !viewer.hp || archer.id === viewer.id) return 0
+  const dx = viewer.x - archer.x, dz = viewer.z - archer.z
+  const range = Math.hypot(dx, dz)
+  if (range < 1 || range > VISION) return 0
+  const alignment = (dx * Math.sin(archer.yaw) + dz * Math.cos(archer.yaw)) / range
+  if (alignment < .88 || !hasLineOfSight(maze, viewer, archer) || !hasLineOfSight(maze, viewer, tip)) return 0
+  const pull = clamp((archer.charge - .035) / .20, 0, 1)
+  return (.07 + range * .006) * pull * pull * (3 - 2 * pull) * clamp((alignment - .88) / .10, 0, 1)
+}
+
 export class Effects {
   private readonly releaseTips = new WeakMap<Arrow, Vec3>()
   private readonly gold: Batch
@@ -174,6 +201,8 @@ export class Effects {
   private readonly flashes: Flash[] = []
   private readonly gains: Absorption[] = []
   private readonly wake: BladeWake
+  private readonly tip = new Vector3()
+  private readonly bladeBase = new Vector3()
   private readonly slashes: SlashArc[] = []
   private readonly liveScale: number[]
   private lastTime = 0
@@ -223,8 +252,9 @@ export class Effects {
       case 'impact': {
         const n = contactNormal(this.game.maze, p)
         const start = offset(p, n, n.y ? 0.02 : 0.025 - ARROW_RADIUS)
-        this.burst(start, n, this.gold, GOLD, 10, 5.6, 0.018)
-        this.burst(start, n, this.shards, 0x758496, 6, 3.8, 0.07)
+        const { force, drift } = stoneStrike(n, e.incoming)
+        this.burst(start, n, this.gold, GOLD, 3 + Math.round(force * 9), 2 + 4 * force, .012 + .007 * force, drift)
+        this.burst(start, n, this.shards, 0x758496, 1 + Math.round(force * 5), 1 + 3 * force, .035 + .035 * force)
         break
       }
       case 'hurt': {
@@ -259,7 +289,7 @@ export class Effects {
       case 'kill':
         this.burst(p, UP, this.gold, GOLD, 9, 4.6, 0.018)
         this.burst(p, UP, this.shards, 0x1e3045, 5, 3.8, 0.076)
-        this.pulse(floor, this.gold, GOLD, 1.35, 0.48)
+        this.pulse(floor, this.gold, 0xce9348, 1.04, 0.37)
         break
       case 'level':
         this.pulse(floor, this.gold, GOLD, 1.25, 0.65)
@@ -296,6 +326,7 @@ export class Effects {
           pitch: attacker.pitch,
           side,
           claw: attacker.claw,
+          connected: this.game.events.some(hit => hit.type === 'hurt' && hit.source === e.actor),
           born: this.game.time,
           life: 0.18,
           ...strokeContacts(e, yaw, this.game.events),
@@ -318,7 +349,7 @@ export class Effects {
     this.pulses.push({ center, batch, color, radius, life, rise, actor, born: this.game.time })
   }
 
-  private burst(p: Vec3, n: Vec3, batch: Batch, color: number, count: number, speed: number, size: number) {
+  private burst(p: Vec3, n: Vec3, batch: Batch, color: number, count: number, speed: number, size: number, drift?: Vec3) {
     const random = this.random
     for (let i = 0; i < count && this.fragments.length < 384; i++) {
       const angle = random() * TAU,
@@ -338,7 +369,7 @@ export class Effects {
           }
       this.fragments.push({
         p: { ...p },
-        v,
+        v: drift ? offset(v, drift, 1) : v,
         batch,
         color,
         size: size * (0.6 + random() * 0.8),
@@ -380,6 +411,18 @@ export class Effects {
         f.color,
         Quaternion.RotationYawPitchRoll(spin, spin * 2, f.spin),
       )
+    } else if (f.batch === this.red && f.color === FIRE) {
+      // Hot contact point and a fine cooling tail. End the old streak
+      // on a bounce rather than projecting it back into the stone.
+      const exposure = Math.min(.032, age + .005) * fade
+      const hot = offset(f.p, f.v, -.31 * exposure)
+      const tail = offset(f.p, f.v, -exposure)
+      const scale = arrowScale(this.scene.activeCamera?.position, f.p, tail)
+      const width = d * scale
+      if (width > .0005) {
+        f.batch.link(f.p, hot, width, fade > .74 ? 0xffd481 : FIRE)
+        if (!f.bounces) f.batch.link(hot, tail, width * .43, fade > .6 ? FIRE : 0xb43618)
+      }
     } else {
       const tail = offset(f.p, f.v, -0.035 * fade)
       f.batch.link(f.p, tail, d, f.color)
@@ -564,6 +607,18 @@ export class Effects {
     return true
   }
 
+  sightGlint(viewer: Actor, archer: Actor, tip: Vec3) {
+    const size = drawGlint(this.game.maze, viewer, archer, tip)
+    if (size < .01) return
+    const batch = archer.claw ? this.red : this.ice
+    const tint = archer.claw ? 0xff8b54 : 0xa0eaff
+    const across = { x: Math.cos(archer.yaw), y: .21, z: -Math.sin(archer.yaw) }
+    const width = size * .13
+    batch.link(offset(tip, across, -size), offset(tip, across, size), width, tint)
+    batch.link(offset(tip, UP, -.44 * size), offset(tip, UP, .44 * size), width, 0xfff2ce)
+    batch.add(tip, width * 2.3, width * 2.3, width * 2.3, 0xffffff)
+  }
+
   private charged(tip: Vec3) {
     const a = this.game.actors[0]
     if (a.charge < MAX_CHARGE || !a.hp) return
@@ -594,7 +649,7 @@ export class Effects {
     }
   }
 
-  private slashArc(s: SlashArc, time: number, closeMix = 0) {
+  private slashArc(s: SlashArc, time: number, closeMix = 0, daggers?: ViewDaggers) {
     const u = (time - s.born) / s.life
     if (u >= 1) return false
     const sweepHead = bladeStroke(time - s.born).cut
@@ -602,6 +657,15 @@ export class Effects {
     if (sweepHead <= sweepTail) return true
     const fade = 1 - u * u
     const attacker = this.game.actors[s.actor]
+    if (s.actor === 0 && attacker.hp && closeMix > 0 && daggers) {
+      for (let i = 0; i <= ARC_STEPS; i++) {
+        const progress = sweepTail + (sweepHead - sweepTail) * (i / ARC_STEPS)
+        daggers.traceTip(progress, this.tip, this.bladeBase)
+        const intensity = s.connected ? .58 + .68 * contactLight(progress, s.first, s.last) : .57
+        this.wake.edge(i, this.tip, fade * intensity, s.claw, 0, this.bladeBase)
+      }
+      return true
+    }
     let ox = s.origin.x
     let oz = s.origin.z
     if (attacker && attacker.hp > 0) {
@@ -622,8 +686,10 @@ export class Effects {
     const coreTint = s.claw ? 0xffd0a0 : 0xf4ffff
     const cs = Math.cos(s.yaw),
       sn = Math.sin(s.yaw)
-    const firstPerson = s.actor === 0 && closeMix > 0.5
-    const tilt = firstPerson ? 0.84 : 0.41
+    // Let the wrist dip below the aim point before rolling back up.
+    // Ease the profile as the camera closes rather than snapping it.
+    const near = s.actor === 0 ? closeMix : 0
+    const tilt = 0.41 + .32 * near
     const origin = { x: ox, z: oz }
     const pointAt = (t: number) => {
       const a = s.side * (0.5 - t) * span
@@ -636,7 +702,7 @@ export class Effects {
       const wall = wallFraction(this.game.maze, origin, dx * (radius + 0.09), dz * (radius + 0.09))
       const reach = clamp(wall * (radius + 0.09) - 0.09, 0, radius)
       const sweep = (0.5 - t) * Math.sin(tilt) + Math.sin(s.pitch) * zLocal * 0.45
-      const curl = 0.113 * Math.sin(t * Math.PI)
+      const curl = (.113 + near * .125) * Math.sin(t * Math.PI)
       return {
         x: ox + dx * reach,
         y: Math.max(0.08, s.origin.y + (sweep - curl) * reach),
@@ -648,8 +714,9 @@ export class Effects {
     const eye = this.scene.activeCamera?.position
     // Narrow physical leading edge and specular line. The afterimage
     // trails upwards from it, losing intensity as the wrist recovers.
-    const width = firstPerson ? 0.052 : 0.034
-    const spanY = (firstPerson ? 0.32 : 0.48) * Math.sqrt(sweepHead - sweepTail)
+    const width = (.034 + .003 * near) * (s.connected ? 1 : .64)
+    const brilliance = s.connected ? 1 : .72 - .23 * near
+    const spanY = (.48 - near * .21) * Math.sqrt(sweepHead - sweepTail)
     const tail = pointAt(sweepTail)
     let prev = tail
     let prevCore = tail
@@ -665,11 +732,11 @@ export class Effects {
       const focus = contactLight(t, s.first, s.last)
       const feather = Math.min(1, (1 - t) * 9, t * 12)
       const thickness = (0.003 + width * taper) * scale * (.18 + .82 * feather) * focus
-      this.wake.edge(i, sample, fade * scale * (.07 + .93 * focus), s.claw, spanY)
+      this.wake.edge(i, sample, fade * scale * brilliance * (.07 + .93 * focus), s.claw, spanY)
       if (thickness > .0004)
-        batch.link(prev, sample, thickness, arrowTint(frac < .4 ? midTint : outerTint, scale * focus))
+        batch.link(prev, sample, thickness, arrowTint(frac < .4 ? midTint : outerTint, scale * focus * brilliance))
       const core = band(sample, 1 + 0.003 * scale)
-      if (frac > 0.19 && taper > 0.06 && thickness > .002)
+      if ((s.connected || !near) && frac > 0.19 && taper > 0.06 && thickness > .002)
         this.gold.link(prevCore, core, thickness * .59, arrowTint(coreTint, scale * focus))
       prev = sample
       prevCore = core
@@ -677,7 +744,7 @@ export class Effects {
     return true
   }
 
-  render(_dt: number, tip?: Vec3, alpha = 1, closeMix = 0) {
+  render(_dt: number, tip?: Vec3, alpha = 1, closeMix = 0, daggers?: ViewDaggers) {
     // Use simulated time so pauses, slow frames and multiple ticks per frame
     // cannot stretch the trails or accelerate particle physics.
     const t = this.game.time
@@ -697,7 +764,7 @@ export class Effects {
     this.gains.length = count
     count = 0
     const strokeTime = t - STEP * (1 - alpha)
-    for (const s of this.slashes) if (this.slashArc(s, strokeTime, closeMix)) this.slashes[count++] = s
+    for (const s of this.slashes) if (this.slashArc(s, strokeTime, closeMix, daggers)) this.slashes[count++] = s
     this.slashes.length = count
     this.wake.flush()
     for (const actor of this.game.actors) {

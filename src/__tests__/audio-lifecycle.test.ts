@@ -409,6 +409,28 @@ it('moves an existing dry source and both wall images around the listener along 
   sound.dispose()
 })
 
+it('darkens a release behind the head and restores its bandwidth on turning back', () => {
+  const { clock, sound, game, ear, connected } = setup()
+  sound.play({ type: 'shot', actor: 1, x: ear.x, z: ear.z + 6, y: 0.84 * ear.height }, ear)
+  const panner = connected().find((node) => node.kind === 'panner')!
+  const filter = [...panner.inputs][0].frequency
+  expect(filter.value).toBeCloseTo(clock.sampleRate * 0.45)
+  ear.yaw = Math.PI
+  clock.currentTime = 0.045
+  sound.update(game)
+  expect(filter.targets[0][0]).toBeCloseTo(15500 - 6 * 370 - 4200)
+  expect(filter.targets[0][1]).toBe(clock.currentTime)
+  ear.yaw += 0.01
+  clock.currentTime += STEP
+  sound.update(game)
+  expect(filter.targets).toHaveLength(1)
+  ear.yaw = 0
+  clock.currentTime += STEP
+  sound.update(game)
+  expect(filter.targets[1][0]).toBeCloseTo(filter.value)
+  sound.dispose()
+})
+
 it('keeps the emission point fixed, fades it on occlusion and never reacquires it', () => {
   const { clock, sound, game, ear, fire, connected } = setup()
   const shot = fire(1)
@@ -434,6 +456,51 @@ it('keeps the emission point fixed, fades it on occlusion and never reacquires i
   sound.update(game)
   expect(position.positionX.ramps).toHaveLength(beforeCover)
   expect(level.gain.targets).toHaveLength(1)
+  sound.dispose()
+})
+
+it('keeps the insect and leaf beds in world space without extra voices or wall sends', () => {
+  const { clock, sound, game, ear, connected, count } = setup()
+  game.maze.walls.fill(0)
+  game.tick = 204
+  clock.currentTime = game.time
+  sound.update(game)
+  const sources = connected().filter((n) => n.kind === 'panner')
+  expect(sources).toHaveLength(2)
+  expect(count('source')).toBe(3)
+  expect(count('delay')).toBe(0)
+  expect(sources.map((n) => Math.sign(n.positionY.sets[0][0])).sort()).toEqual([-1, 1])
+  ear.yaw = Math.PI
+  clock.currentTime += STEP
+  sound.update(game)
+  for (const node of sources) {
+    expect(node.positionX.ramps.at(-1)![0]).toBeCloseTo(-node.positionX.sets[0][0])
+    expect(node.positionZ.ramps.at(-1)![0]).toBeCloseTo(-node.positionZ.sets[0][0])
+  }
+  expect(count('source')).toBe(3)
+  sound.dispose()
+})
+
+it.each([0, 0.8])('anchors the Doppler bend to closest approach at offset %f', (offset) => {
+  const { sound, game, ear, sources, connected } = setup()
+  ear.vx = 8
+  game.arrows.push({
+    id: 71, owner: 2, damage: 1, age: STEP,
+    x: ear.x - 1.6, y: 0.84 * ear.height, z: ear.z + offset,
+    velocity: { x: 48, y: 0, z: 0 },
+  })
+  sound.update(game)
+  const pitch = sources.at(-1)!.playbackRate
+  const panner = connected().find((n) => n.kind === 'panner')!
+  const [attack, onset] = pitch.sets[0]
+  const base = 0.74 + 48 / 130
+  expect(onset).toBe(panner.positionX.sets[0][1])
+  expect(attack).toBeCloseTo(base * 343 / (343 - 40 * 1.6 / Math.hypot(1.6, offset)))
+  expect(pitch.ramps[1][0]).toBeCloseTo(base)
+  expect(pitch.ramps[1][1] - onset).toBeCloseTo(1.6 / (48 - ear.vx))
+  expect(pitch.ramps.at(-1)![0]).toBeLessThan(base)
+  expect(pitch.ramps.at(-1)![1]).toBe(panner.positionX.ramps[0][1])
+  expect(pitch.ramps.length).toBeLessThanOrEqual(4)
   sound.dispose()
 })
 

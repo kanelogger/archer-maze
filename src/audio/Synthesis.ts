@@ -1,6 +1,6 @@
 import { MAX_CHARGE } from '../config/balance'
 import { clamp, rng } from '../core/math'
-import { bowBodies, resonate } from './BowBody'
+import { bowBodies, matchRelease, resonate } from './BowBody'
 
 type Layer = [
   texture: 'tone' | 'noise',
@@ -292,6 +292,64 @@ const effects = {
     ['tone', 2562, 2514, 0.048, 0.18, 0.053, 0.002],
     ['tone', 3810, 3785, 0.024, 0.147, 0.053, 0.002],
   ],
+  // A small escapement, with the second tooth much quieter than the first.
+  // Keep clock and streak transients below the snap of an incoming string.
+  escapement: [
+    ['noise', 1830, 810, 0.14, 0.034, 0, 0.001],
+    ['tone', 1180, 1081, 0.047, 0.079, 0, 0.001],
+    ['tone', 356, 261, 0.062, 0.064, 0.002, 0.002],
+    ['noise', 2480, 1570, 0.087, 0.039, 0.047, 0.001],
+    ['tone', 869, 816, 0.025, 0.062, 0.048, 0.002],
+  ],
+  // A metal clasp seats, then its loose keeper briefly rattles.
+  chain: [
+    ['noise', 2990, 1540, 0.159, 0.042, 0, 0.001],
+    ['tone', 1090, 1050, 0.073, 0.145, 0, 0.002],
+    ['tone', 2520, 2508, 0.041, 0.087, 0.002, 0.002],
+    ['noise', 1960, 640, 0.19, 0.082, 0.084, 0.003],
+    ['tone', 696, 683, 0.088, 0.21, 0.087, 0.002],
+    ['tone', 1710, 1701, 0.067, 0.168, 0.091, 0.002],
+    ['noise', 2720, 1580, 0.067, 0.043, 0.126, 0.002],
+  ],
+  // One short double pulse underneath the rush of an exhale. No looping
+  // heartbeat, even if the player stays on their last point of health.
+  clutch: [
+    ['tone', 138, 62, 0.14, 0.125, 0, 0.009],
+    ['noise', 325, 150, 0.16, 0.176, 0, 0.011],
+    ['tone', 129, 76, 0.086, 0.154, 0.15, 0.009],
+    ['noise', 1240, 439, 0.112, 0.37, 0.032, 0.078],
+    ['noise', 2350, 1210, 0.045, 0.313, 0.074, 0.058],
+  ],
+  // A close victory releases into a struck bronze shell and an airy tail.
+  narrowWin: [
+    ['tone', 173, 74, 0.205, 0.244, 0, 0.007],
+    ['noise', 540, 250, 0.27, 0.21, 0.002, 0.012],
+    ['noise', 330, 3270, 0.24, 0.94, 0.087, 0.173],
+    ['noise', 2810, 1180, 0.176, 0.129, 0.195, 0.005],
+    ['tone', 472, 469, 0.139, 0.88, 0.198, 0.012],
+    ['tone', 1029, 1021, 0.078, 0.64, 0.201, 0.008],
+    ['tone', 1645, 1631, 0.044, 0.36, 0.2, 0.006],
+    ['noise', 2090, 615, 0.085, 0.674, 0.3, 0.125],
+  ],
+  // Cut the common descending defeat effect before it can mask the
+  // clasp or double pulse. Keep the initial mass at the victim's bearing.
+  fall: [
+    ['tone', 222, 93, 0.26, 0.128, 0, 0.003],
+    ['noise', 2200, 495, 0.36, 0.123, 0, 0.015],
+    ['noise', 580, 192, 0.32, 0.146, 0.009, 0.018],
+  ],
+  // Alternate the grain of the hit marker during a run of connected cuts.
+  // Keep the attack immediate and the same length as the primary marker.
+  confirmScrape: [
+    ['tone', 1060, 640, 0.063, 0.13],
+    ['noise', 2540, 1350, 0.238, 0.084, 0, 0.001],
+    ['noise', 1850, 840, 0.19, 0.068, 0.013, 0.003],
+  ],
+  confirmNick: [
+    ['tone', 1640, 902, 0.046, 0.13],
+    ['noise', 4160, 2380, 0.179, 0.05, 0, 0.001],
+    ['noise', 2950, 1110, 0.218, 0.062, 0.008, 0.001],
+  ],
 } satisfies Record<string, Layer[]>
 export type Cue = keyof typeof effects
 export const cues = Object.keys(effects) as Cue[]
@@ -408,6 +466,8 @@ const impulseDuration = 0.49
 export function synthesizeBank(rate: number) {
   const mono = {} as Record<Cue, Float32Array>
   for (const cue of cues) mono[cue] = synthesize(cue, rate)
+  matchRelease(mono.confirm, mono.confirmScrape)
+  matchRelease(mono.confirm, mono.confirmNick)
   const bows = bowBodies.map((body) => {
     const samples = new Float32Array(mono.shot.length)
     resonate(mono.shot, rate, body, samples)

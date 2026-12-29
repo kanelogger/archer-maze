@@ -8,10 +8,11 @@ import { STILL_HANDS } from './Footwork'
 import { clamp } from '../core/math'
 import type { Actor } from '../core/types'
 import { media } from '../media'
-import type { Lighting } from './Lighting'
-import weaponLight from './glsl/weapon.glsl?raw'
+import { type Lighting, weaponLight } from './Lighting'
 import { closedGrip } from './ViewBow'
+import { linenFold } from './ViewHands'
 import { bladeStroke } from './BladeStroke'
+import { cutTime } from '../core/slashTiming'
 
 // Dedicated first-person dual-dagger view model sharing ViewBow's depth-slice
 // projection and PBR lighting response. Zero external assets beyond the
@@ -23,6 +24,7 @@ attribute vec4 color, partInfo;
 attribute vec2 uv;
 uniform mat4 projection, poseL, poseR;
 uniform vec3 gripL, gripR;
+uniform float squeezeL, squeezeR;
 varying vec3 point, surface;
 varying vec4 dye;
 varying vec2 grain;
@@ -31,6 +33,7 @@ void main(){
   float isRight = step(0., partInfo.y);
   mat4 pose = isRight > .5 ? poseR : poseL;
   vec3 grip = isRight > .5 ? gripR : gripL;
+  dye = color;
   float w = partInfo.w;
   if(w > 0.) {
     float side = partInfo.y;
@@ -41,30 +44,29 @@ void main(){
     vec3 ctrl = cuffWorld + cuffDir * .16;
     vec3 center = mix(mix(cuffWorld, ctrl, t), mix(ctrl, shoulder, t), t);
     vec3 axis = normalize(mix(ctrl - cuffWorld, shoulder - ctrl, t));
-    vec3 upRef = abs(axis.y) < .9 ? vec3(0., 1., 0.) : vec3(1., 0., 0.);
-    vec3 right = normalize(cross(upRef, axis));
-    vec3 upAx = normalize(cross(axis, right));
-    float ang = uv.x * 6.2831853;
-    vec3 radial = right * sin(ang) + upAx * cos(ang);
-    float fade = smoothstep(0., .16, t);
-    float phaseA = ang * 4. + t * 6.5 + side * .6;
-    float phaseB = ang * 3. - t * 9.5 + side * 1.1;
-    float phaseC = t * 14. + ang * 2.;
-    float wrinkle = (.0034 * cos(phaseA) + .0022 * cos(phaseB) + .0016 * cos(phaseC)) * fade;
-    float r = mix(.051, .088, t) + wrinkle;
-    vec3 tangentAng = right * cos(ang) - upAx * sin(ang);
-    float dWdAng = (-.0136 * sin(phaseA) - .0066 * sin(phaseB) - .0032 * sin(phaseC)) * fade;
-    float dWdT = (-.0221 * sin(phaseA) + .0209 * sin(phaseB) - .0224 * sin(phaseC)) * fade;
-    float segLen = max(.2, length(shoulder - cuffWorld));
-    point = center + radial * r;
-    surface = normalize(radial - tangentAng * (dWdAng / max(.03, r)) * .85 - axis * (dWdT / segLen) * .85);
+    // Parallel-transport the cuff frame down the curved arm. A fixed
+    // world up vector would snap the seam during an overhead recovery.
+    vec3 x = normalize(cross(pose[1].xyz, cuffDir));
+    vec3 k = cross(cuffDir, axis);
+    vec3 right = x + cross(k,x) + cross(k,cross(k,x)) / max(.001,1.+dot(cuffDir,axis));
+    mat3 sleeve = mat3(right, cross(axis,right), axis);
+    point = center + sleeve * vec3(position.xy, 0.);
+    surface = sleeve * normal;
   } else {
-    point = grip + mat3(pose) * position;
-    surface = mat3(pose) * normal;
+    vec3 local = position;
+    vec3 n = normal;
+    if (partInfo.x > 1.1 && partInfo.x < 1.35) {
+      float pressure = mix(squeezeL, squeezeR, isRight);
+      local += (pressure - 1.) * color.rgb;
+      vec3 delta = mod(floor(-w / vec3(65536.,256.,1.)),256.) - 128.;
+      n += delta * ((1. - pressure) / 192.);
+      dye.rgb = vec3(.30,.178,.126) + color.a * vec3(.058,.038,.029);
+    }
+    point = grip + mat3(pose) * local;
+    surface = mat3(pose) * n;
   }
   hidePoint = position * 8.3;
   grain = uv;
-  dye = color;
   detail = vec3(partInfo.x, partInfo.z, partInfo.y);
   float invAspect = projection[0].x / projection[1].y;
   vec2 xy = point.xy * vec2(invAspect, 1.) * 1.34;
@@ -108,11 +110,18 @@ void main(){
       hide=leather.g;
       scuff=leather.r;
       height=.8*hide+.2*scuff;
+      float panel = smoothstep(.4,.95,dye.a) * smoothstep(.19,.32,grain.y);
+      float along = grain.y + .018*sin(grain.x*32.) + .017*scuff;
+      float joint = min(abs(along-.59), abs(along-.95));
+      float fold = panel * (1.-smoothstep(.004,.018+fwidth(along),abs(joint-.042)));
+      float dome = panel * (1.-smoothstep(.018,.066,joint));
+      base *= 1. + .26*dome - .32*fold;
+      height += .19*dome - .28*fold;
       float hem=abs(abs(grain.x)-.044+.004*sin(17.*grain.y));
       float piping=1.-smoothstep(.003,.009+fwidth(hem),hem);
       float thread=.46+.46*sin(grain.y*149.+41.*hem);
-      base=mix(base,vec3(.53,.392,.216),thread*piping*dye.a);
-      height+=.097*piping*(1.+thread)*dye.a;
+      base=mix(base,vec3(.53,.392,.216),thread*piping*panel);
+      height+=.097*piping*(1.+thread)*panel;
     }else if(finish>=1.35){
       // Double line of cross-stitching and a burnished centre panel.
       float axis=abs(grain.x-.5);
@@ -129,10 +138,13 @@ void main(){
     rough = clamp(mix(.74, .44, wear), .36, .92);
   } else if(finish < 2.5) {
     float polish = smoothstep(.15,.47,scuff+.17*hide);
-    base *= mix(vec3(.44,.36,.30),vec3(.91,.91,1.),polish);
-    metal = .88;
-    rough = .51 - .24 * polish;
-  } else if(finish < 3.5) {
+    // Tarnish stays in the recessed bands. Bright, burnished ridges
+    // carry narrow highlights as the quillons pass under a lantern.
+    base *= mix(vec3(.55,.46,.4),vec3(.98,.96,1.),polish);
+    height *= .28;
+    metal = .94;
+    rough = .43 - .21 * polish;
+  } else {
     // Forged satin steel with subtle lengthwise polish streaks.
     float streak = texture2D(hideTex, vec2(grain.x * 1.4, grain.y * .18)).g;
     float bevel=abs(fract(grain.x*2.)-.5);
@@ -141,19 +153,18 @@ void main(){
     float fuller=(1.-smoothstep(.018,.048+fwidth(score),score))*smoothstep(.02,.16,grain.y)
       *(1.-smoothstep(.54,.81,grain.y));
     float sheen = .64 + .37*streak + .22*polished + .12*smoothstep(.2,.85,grain.y) - .35*fuller;
-    height-=.39*fuller;
-    base *= sheen;
+    // Uneven grind and oblique scuffs catch light on opposite facets.
+    // Filter scratches narrower than a pixel as the tip turns away.
+    float run = grain.y + .17 * detail.z * bevel;
+    float grind = run * 39. + .8 * sin(17. * run + detail.z);
+    float aa = clamp(fwidth(grind), .02, .9);
+    float mark = (1. - smoothstep(.018,.045+aa,abs(fract(grind)-.5))) * .08 / (.08+aa);
+    mark *= smoothstep(.14,.48,scuff) * smoothstep(.13,.36,bevel);
+    float patina = (1.-polished) * (1.-smoothstep(.02,.29,grain.y)) * (.35 + hide);
+    height += .18*streak - .39*fuller - .39*mark;
+    base *= (sheen - .22*mark) * mix(vec3(1.),vec3(.8,.65,.48),patina);
     metal = .92;
-    rough = clamp(.18 + .22 * scuff - .06 * smoothstep(.5, 1., grain.y), .14, .46);
-  } else {
-    // Tempered edge accent that ignites crimson under Sharp Claw.
-    vec3 edgeCol = mix(vec3(.56, .88, 1.), vec3(1., .19, .08), claw);
-    float grazing = pow(1. - sat(dot(n, v)), 2.5);
-    float flare = slashGlow * step(0., detail.z * slashSide);
-    float intensity = mix(.55 + .35 * flare, 1.05 + .45 * flare, claw);
-    vec3 litEdge = edgeCol * intensity + vec3(.32) * grazing;
-    gl_FragColor = vec4(clamp(litEdge, 0., 1.), 1.);
-    return;
+    rough = clamp(.18 + .22 * scuff + .21*patina + .32*mark - .06 * smoothstep(.5, 1., grain.y), .14, .46);
   }
   vec3 a = dFdx(point), b = dFdy(point);
   vec3 c = cross(b, n), d = cross(n, a);
@@ -164,8 +175,15 @@ void main(){
   float grazing = pow(1. - sat(dot(n, v)), 3.);
   base = pow(clamp(base, 0., 1.), vec3(2.2));
   vec3 lit = lightWeapon(v, n, base, rough, metal);
-  if(finish > 2.5 && finish < 3.5 && claw > .5) {
-    lit += vec3(.52, .07, .02) * (.22 + .55 * grazing);
+  if(finish > 2.5) {
+    // Keep the sharpened lip on the leading facet, including the taper.
+    float edge = min(grain.x, 1. - grain.x);
+    float aa = clamp(.5*fwidth(grain.x), .002, .06);
+    float lip = 1. - smoothstep(.028-aa, .028+aa, edge);
+    float flare = slashGlow * step(0., detail.z * slashSide);
+    vec3 colour = mix(vec3(.34,.70,1.), vec3(1.,.052,.009), claw);
+    lit += colour * (lip * (.17 + .5*flare + .62*claw) + .04*flare);
+    lit += vec3(.52, .07, .02) * (.22 + .55 * grazing) * claw;
   }
   // Preserve the claw emission as the hand leaves a pool of light.
   lit *= 1.24 * ao;
@@ -177,10 +195,13 @@ void main(){
 const FINISH_CLOTH = 0
 const FINISH_LEATHER = 1
 const FINISH_GLOVE = 1.22
+// Non-sleeve vertices have a free fourth lane. Three signed bytes fit
+// exactly in a float mantissa. Keep the packed value negative to leave
+// the positive range for the sleeve's path coordinate.
+const normalByte = (delta: number) => clamp(Math.round(delta * 192) + 128, 0, 255)
 const FINISH_BRACER = 1.42
 const FINISH_BRASS = 2
 const FINISH_STEEL = 3
-const FINISH_EDGE = 4
 
 interface Ring {
   p: V
@@ -231,15 +252,17 @@ class DaggersGeometry {
       const start = this.positions.length / 3
       this.seams.push(start, start + sides)
       const [r, g, b] = this.rgb(color)
-      const armWeight = sleeveAnchor && path.length > 1 ? 0.001 + 0.999 * (i / (path.length - 1)) : 0
+      const armWeight = sleeveAnchor ? 0.001 + 0.999 * (p.z / path[path.length - 1].p.z) : 0
       for (let j = 0; j <= sides; j++) {
         const a = (Math.PI * 2 * j) / sides
-        const u = Math.sin(a) * rx
-        const v = Math.cos(a) * rz
+        const fold = sleeveAnchor ? linenFold(a, length, handSide) : 0
+        const u = Math.sin(a) * rx * (1 + fold)
+        const v = Math.cos(a) * rz * (1 + fold)
         this.positions.push(p.x + u * x.x + v * z.x, p.y + u * x.y + v * z.y, p.z + u * x.z + v * z.z)
         this.uvs.push(j / sides, length * 3.1)
         this.colors.push(r, g, b, 1)
-        this.partInfo.push(finish, handSide, ao, armWeight)
+        const shade = sleeveAnchor ? clamp(.84 + 1.5 * fold - .23 * Math.exp(-length * 47), .48, 1) : ao
+        this.partInfo.push(finish, handSide, shade, armWeight)
         if (i && j) {
           const n = start + j
           this.indices.push(n - sides - 2, n - sides - 1, n - 1, n - sides - 1, n, n - 1)
@@ -273,72 +296,57 @@ class DaggersGeometry {
       [0.225, 0.0235, 0.0066, 1.03],
       [0.295, 0.0175, 0.0052, 1.06],
       [0.355, 0.0095, 0.0033, 1.1],
-      [0.402, 0.0008, 0.0008, 1.14],
+      [0.402, 0.0008, 0.00028, 1.14],
     ]
     const first = this.positions.length / 3
     for (let r = 0; r < stations.length; r++) {
       const [y, width, thick, shade] = stations[r]
       const curve = 0.013 * Math.sin((y / 0.402) * Math.PI)
-      // Cross-section: front edge, right bevel, spine ridge, back edge, left bevel, spine ridge.
-      const cross: [number, number, number, number, number][] = [
-        [0, y, width + curve, 0xebf3fc, 1.0],
-        [thick, y, curve * 0.35, 0x7e8a9c, 0.88],
-        [0, y, -width * 0.78 + curve, 0xd8e5f4, 0.96],
-        [-thick, y, curve * 0.35, 0x7e8a9c, 0.88],
+      // Split the four facets along each ridge so their reflections
+      // separate as the wrist turns. The final edge wraps to U=1, not 0.
+      const cross = [
+        [0, width + curve, 0xebf3fc, 1.0],
+        [thick, curve * 0.35, 0x7e8a9c, 0.88],
+        [0, -width * 0.78 + curve, 0xd8e5f4, 0.96],
+        [-thick, curve * 0.35, 0x7e8a9c, 0.88],
       ]
       for (let j = 0; j < 4; j++) {
-        const [x, py, z, hex, bevelAo] = cross[j]
-        const [cr, cg, cb] = this.rgb(hex, shade)
-        this.positions.push(x, py, z)
-        this.uvs.push(j / 4, (y - 0.025) / 0.38)
-        this.colors.push(cr, cg, cb, 1)
-        this.partInfo.push(FINISH_STEEL, handSide, bevelAo, 0)
-      }
-      if (r > 0) {
-        const base = first + r * 4
-        const prev = base - 4
-        for (let j = 0; j < 4; j++) {
-          const next = (j + 1) % 4
-          this.indices.push(prev + j, prev + next, base + j, prev + next, base + next, base + j)
+        for (let k = j; k <= j + 1; k++) {
+          const [x, z, hex, ao] = cross[k % 4]
+          this.positions.push(x, y, z)
+          this.uvs.push(k / 4, (y - 0.025) / 0.377)
+          this.colors.push(...this.rgb(hex, shade), 1)
+          this.partInfo.push(FINISH_STEEL, handSide, ao, 0)
+        }
+        if (r) {
+          const v = first + r * 8 + j * 2
+          this.indices.push(v - 8, v - 7, v, v - 7, v + 1, v)
         }
       }
     }
-    // Thin glowing rune/edge filament hugging the leading edge for crisp readability & claw glow.
-    const edgePath: Ring[] = []
-    for (let i = 0; i <= 8; i++) {
-      const u = i / 8
-      const y = 0.042 + u * 0.356
-      const width = 0.0265 * Math.pow(1 - u * u, 0.68) + 0.001
-      const curve = 0.013 * Math.sin((y / 0.402) * Math.PI)
-      edgePath.push({
-        p: new V(0, y, width + curve + 0.0012),
-        rx: 0.0018 * (1 - 0.45 * u),
-        rz: 0.0024 * (1 - 0.45 * u),
-      })
-    }
-    this.loft(edgePath, 6, 0x9de6ff, FINISH_EDGE, handSide, V.Right(), true)
   }
 
   private daggerAndHand(side: -1 | 1) {
-    // 1. Pommel cap & brass collar
-    this.loft(
-      [
-        { p: new V(0, -0.156, 0), rx: 0.004, rz: 0.004, ao: 0.72 },
-        { p: new V(0, -0.144, 0), rx: 0.016, rz: 0.018, ao: 0.9 },
-        { p: new V(0, -0.128, 0), rx: 0.021, rz: 0.022, ao: 1.0 },
-        { p: new V(0, -0.114, 0), rx: 0.015, rz: 0.017, ao: 0.88 },
-      ],
-      10,
-      0xc48b3b,
-      FINISH_BRASS,
-      side,
-    )
+    // Turned pommel with a dark waist and two narrow polished collars.
+    const band = (y: number, r: number, color: number, ao = 1): Ring => ({
+      p: new V(0, y, 0), rx: r, rz: r * 1.11, color, ao,
+    })
+    const gold = 0xffd17a, patina = 0x65402a, brass = 0xc58c49
+    this.loft([
+      band(-.156, .006, gold), band(-.152, .011, brass),
+      band(-.141, .019, brass), band(-.139, .021, gold),
+      band(-.136, .021, gold), band(-.134, .019, patina, .64),
+      band(-.131, .019, patina, .64), band(-.13, .021, gold),
+      band(-.128, .021, gold), band(-.121, .016, brass),
+      band(-.118, .016, patina), band(-.117, .019, gold),
+      band(-.113, .019, brass), band(-.111, .017, patina),
+    ], 14, brass, FINISH_BRASS, side)
     // 2. Leather-wrapped grip core + spiral leather cord
     this.loft(
       [
-        { p: new V(0, -0.114, 0), rx: 0.0135, rz: 0.0165, ao: 0.78 },
-        { p: new V(0, -0.056, 0), rx: 0.0145, rz: 0.018, ao: 0.88 },
-        { p: new V(0, 0.004, 0), rx: 0.014, rz: 0.0175, ao: 0.82 },
+        { p: new V(0, -0.114, 0), rx: 0.016, rz: 0.018, ao: 0.78 },
+        { p: new V(0, -0.056, 0), rx: 0.017, rz: 0.019, ao: 0.88 },
+        { p: new V(0, 0.004, 0), rx: 0.016, rz: 0.018, ao: 0.82 },
       ],
       10,
       0x3a2018,
@@ -348,41 +356,35 @@ class DaggersGeometry {
     const wrap: Ring[] = []
     for (let i = 0; i <= 54; i++) {
       const t = i / 54
-      const theta = t * Math.PI * 10
+      const theta = t * Math.PI * 10 * side
       wrap.push({
         p: new V(Math.sin(theta) * 0.0155, -0.11 + t * 0.11, Math.cos(theta) * 0.019),
-        rx: 0.0036,
-        rz: 0.0036,
+        rx: 0.003,
+        rz: 0.003,
         ao: 0.96,
       })
     }
     this.loft(wrap, 5, 0x6b3b27, FINISH_LEATHER, side, V.Up(), false)
-    // 3. Curved wing brass crossguard & ricasso ferrule
-    this.loft(
-      [
-        { p: new V(0, 0.002, 0), rx: 0.018, rz: 0.022, ao: 0.82 },
-        { p: new V(0, 0.016, 0), rx: 0.02, rz: 0.026, ao: 0.96 },
-        { p: new V(0, 0.026, 0), rx: 0.016, rz: 0.028, ao: 0.92 },
-      ],
-      10,
-      0xdca14c,
-      FINISH_BRASS,
-      side,
-    )
-    this.loft(
-      [
-        { p: new V(0, 0.028, -0.056), rx: 0.006, rz: 0.005, ao: 0.95 },
-        { p: new V(0, 0.019, -0.032), rx: 0.01, rz: 0.009, ao: 1.0 },
-        { p: new V(0, 0.014, 0), rx: 0.013, rz: 0.011, ao: 0.86 },
-        { p: new V(0, 0.019, 0.034), rx: 0.01, rz: 0.009, ao: 1.0 },
-        { p: new V(0, 0.031, 0.06), rx: 0.006, rz: 0.005, ao: 0.98 },
-      ],
-      8,
-      0xe5ac53,
-      FINISH_BRASS,
-      side,
-      V.Up(),
-    )
+    // The blade seats in a stepped ferrule. A separate swept tine on
+    // either side leaves the centre collar visible between the wings.
+    this.loft([
+      band(-.002, .018, patina), band(0, .021, gold),
+      band(.003, .021, brass), band(.005, .018, patina),
+      band(.008, .019, patina), band(.011, .023, gold),
+      band(.02, .023, brass), band(.022, .021, patina, .7),
+      band(.024, .023, gold), band(.027, .023, brass), band(.031, .018, patina),
+    ], 16, brass, FINISH_BRASS, side)
+    for (const end of [-1, 1]) {
+      const tine = (z: number, y: number, r: number, color: number): Ring => ({
+        p: new V(0, y, end * z), rx: r, rz: r * .84, color,
+      })
+      this.loft([
+        tine(.015, .015, .012, patina), tine(.026, .015, .012, brass),
+        tine(.034, .016, .011, gold), tine(.036, .017, .009, patina),
+        tine(.05, .023, .007, brass), tine(.053, .025, .009, gold),
+        tine(.056, .028, .008, brass), tine(.064, .039, .002, gold),
+      ], 8, brass, FINISH_BRASS, side, V.Up())
+    }
     // 4. Forged steel blade
     this.blade(side)
     // The sculpted grip is appended from the same cached finger surface
@@ -406,22 +408,15 @@ class DaggersGeometry {
         ], 26, 0xbc8541, FINISH_BRASS, side, V.Up(), false)
       }
     }
+    // Bake irregular folds into a straight tube before bending it in the
+    // shader. Concentrate sections near the compression under the cuff.
     const sleeveRings: Ring[] = []
-    const sleeveSteps = 26
-    for (let k = 0; k <= sleeveSteps; k++) {
-      const t = k / sleeveSteps
-      sleeveRings.push({
-        p: new V(
-          side * (0.072 + t * 0.148),
-          -0.138 - t * 0.202,
-          -0.146 - t * 0.314,
-        ),
-        rx: 0.044 + t * 0.038,
-        rz: 0.046 + t * 0.038,
-        ao: k === 0 ? 0.72 : 0.92 - 0.06 * t,
-      })
+    for (let k = 0; k <= 26; k++) {
+      const t = (k / 26) ** 1.5
+      const r = .048 + .022 * (1 - Math.exp(-12 * t)) + .016 * t
+      sleeveRings.push({ p: new V(0, 0, t * .41), rx: r, rz: .97 * r })
     }
-    this.loft(sleeveRings, 26, 0x263149, FINISH_CLOTH, side, V.Up(), false, true)
+    this.loft(sleeveRings, 26, 0x2b3952, FINISH_CLOTH, side, V.Right(), false, true)
   }
 
   buffers() {
@@ -459,19 +454,56 @@ class DaggersGeometry {
         const finger = skin.traits[k + 1]
         // The pommel sits below the little finger, and the thumb just
         // touches the guard. Mirror the whole grasp, including the normals.
-        positions[j] = -side * (skin.positions[k] + skin.pressure[k]) * .94
-        positions[j+1] = skin.positions[k+1] + skin.pressure[k+1] - .058
-        positions[j+2] = (skin.positions[k+2] + skin.pressure[k+2]) * .94
-        normalData[j] = -side * skin.loadedNormals[k]
-        normalData[j+1] = skin.loadedNormals[k+1] * .94
-        normalData[j+2] = skin.loadedNormals[k+2]
-        colors[m] = .30 + .058*finger
-        colors[m+1] = .178 + .038*finger
-        colors[m+2] = .126 + .029*finger
+        // A blade has no arrow shelf. Curl the exposed pads farther
+        // around the winding and draw the thumb down across the index.
+        const x = skin.positions[k] + skin.pressure[k]
+        const y = skin.positions[k+1] + skin.pressure[k+1]
+        const z = skin.positions[k+2] + skin.pressure[k+2]
+        const tip = clamp((x - .002) / .017, 0, 1) * clamp((.026 - z) / .041, 0, 1)
+        const thumb = clamp((y - .027) / .012, 0, 1)
+        const middle = Math.exp(-(((y - .005) / .014) ** 2))
+        const curl = tip * (.65 + .105 * middle - .26 * clamp(Math.abs(y) / .036, 0, 1) - .56 * thumb)
+        const c = Math.cos(curl), s = Math.sin(curl)
+        const nx = skin.loadedNormals[k], nz = skin.loadedNormals[k+2]
+        positions[j] = -side * (c*x + s*z) * .94
+        // Pads spread on the winding. Use each finger's own transverse
+        // UV chart, fading the expansion before the web of the hand.
+        const pad = clamp(skin.uv[2*i], -.08, .08) * (.012 + .003 * middle) * finger * tip
+        const fan = clamp((.012 - y) / .046, 0, 1)
+        // Compress the empty space between the curled digits more than
+        // the pads themselves. A smooth monotone warp keeps the glove
+        // continuous across the webs. The guard hand sits a little looser.
+        const gather = clamp((x + .011) / .04, 0, 1) * (side === 1 ? 1 : .87)
+        let slope = 0
+        const crease = (center: number, depth: number) => {
+          const t = clamp(.5 + (y - center) / .007, 0, 1)
+          slope += depth * 6 * t * (1 - t) / .007
+          return depth * t * t * (3 - 2 * t)
+        }
+        const squeeze = .0056 - crease(-.023, .0028) - crease(-.003, .0036) - crease(.019, .0018)
+        // Transform the normal by the inverse local compression.
+        const normalY = .94 / (1 - gather * slope)
+        positions[j+1] = y - .058 + (.0036 * fan - .003 * thumb) * tip + pad + gather * squeeze
+        positions[j+2] = (c*z - s*x) * .94
+        normalData[j] = -side * (c*nx + s*nz)
+        normalData[j+1] = skin.loadedNormals[k+1] * normalY
+        normalData[j+2] = c*nz - s*nx
+        // The glove dye is derived from finger coverage in the shader.
+        // Reuse RGB for the shared bow skin's pressure delta, mirrored
+        // into the curled grip frame. No extra buffer or vertex uploads.
+        colors[m] = -side * (c*skin.pressure[k] + s*skin.pressure[k+2]) * .94
+        colors[m+1] = skin.pressure[k+1]
+        colors[m+2] = (c*skin.pressure[k+2] - s*skin.pressure[k]) * .94
         colors[m+3] = finger
         partInfo[m] = FINISH_GLOVE
         partInfo[m+1] = side
         partInfo[m+2] = skin.traits[k]
+        const dx = skin.normals[k] - nx
+        const dz = skin.normals[k+2] - nz
+        const rx = normalByte(-side * (c*dx + s*dz))
+        const ry = normalByte(normalY * (skin.normals[k+1] - skin.loadedNormals[k+1]))
+        const rz = normalByte(c*dz - s*dx)
+        partInfo[m+3] = -(rx * 65536 + ry * 256 + rz)
       }
       for (let i = 0; i < skin.indices.length; i += 3) {
         indices[at++] = start + skin.indices[i]
@@ -499,6 +531,10 @@ export class ViewDaggers {
   private mesh: Mesh
   private material: ShaderMaterial
   private owned: Texture[] = []
+  private traceGrip = new V()
+  private tracePose = Matrix.Identity()
+  private traceCarry = STILL_HANDS
+  private traceLower = 0
   private matrixL = Matrix.Identity()
   private matrixR = Matrix.Identity()
   private gripL = new V()
@@ -506,6 +542,7 @@ export class ViewDaggers {
   private slashTime = -10
   private slashSide: -1 | 1 = 1
   private resistance = 0
+  private contact?: number
 
   constructor(
     scene: Scene,
@@ -536,10 +573,13 @@ export class ViewDaggers {
           'claw',
           'slashGlow',
           'slashSide',
+          'squeezeL',
+          'squeezeR',
         ],
         samplers: ['hideTex', 'clothTex'],
       },
     )
+    light.bindWeaponSky?.(this.material)
     const texture = (name: string) => {
       const path = media('/art/' + name + '.webp')
       const found = scene.getTextureByName(path)
@@ -555,10 +595,11 @@ export class ViewDaggers {
     this.mesh.material = this.material
   }
 
-  slash(time: number, side: -1 | 1 = 1, resistance = 0) {
+  slash(time: number, side: -1 | 1 = 1, resistance = 0, contact?: number) {
     this.slashTime = time
     this.slashSide = side
     this.resistance = resistance
+    this.contact = contact
   }
 
   private handPose(
@@ -570,7 +611,7 @@ export class ViewDaggers {
     matrix: Matrix,
     stroke: ReturnType<typeof bladeStroke>,
   ) {
-    const { wind, arc, lift, brace, recoil } = stroke
+    const { wind, arc, lift, brace, recover, recoil } = stroke
     let sx = 0
     let sy = 0
     let sz = 0
@@ -579,9 +620,9 @@ export class ViewDaggers {
     let sRoll = 0
     if (this.slashSide === side) {
       sx = side * (0.074 * wind - 0.4 * arc + 0.022 * recoil)
-      sy = 0.069 * wind + 0.045 * lift - 0.08 * arc + 0.022 * recoil
-      sz = -0.035 * wind + 0.14 * Math.sin(arc * Math.PI * 0.5) - 0.047 * recoil
-      sYaw = side * (0.2 * wind - 0.72 * arc + 0.094 * recoil)
+      sy = 0.069 * wind + 0.045 * lift - 0.08 * arc + 0.022 * recoil - 0.036 * recover
+      sz = -0.035 * wind + 0.14 * Math.sin(arc * Math.PI * 0.5) - 0.047 * recoil - 0.029 * recover
+      sYaw = side * (0.2 * wind - 0.72 * arc + 0.094 * recoil - 0.115 * recover)
       sPitch = -0.134 * wind + 0.34 * arc - 0.13 * recoil
       sRoll = -side * (0.19 * wind - 0.56 * arc + 0.087 * recoil)
     } else {
@@ -596,16 +637,32 @@ export class ViewDaggers {
     const bobY = (0.011 * side * Math.sin(stride) + 0.006 * Math.cos(2 * stride - 1.06)) * moving
     const breathe = Math.cos(time * 2.8 + (side === 1 ? 0 : 1.1)) * 0.004
 
+    // Lead with the left parrying hand. The right stays high and
+    // chambered. Release the offset before the fast part of either cut.
+    const parry = side === -1 ? 1 - brace : 0
+    const gait = moving * Math.cos(stride - 0.25)
     grip.set(
-      side * 0.34 + bobX + .014 + sx - side * 0.12 * lower,
-      -0.245 + .016 * side + bobY + breathe + sy - 0.96 * lower,
-      0.70 - .051 * side + sz + 0.015 * moving * side * Math.cos(stride) + 0.025 * depth,
+      side * 0.34 + bobX + .014 + .033 * parry + sx - side * 0.12 * lower,
+      -0.245 + .022 * side - .026 * parry + bobY + breathe + sy - 0.96 * lower,
+      0.70 - .051 * side + .05 * parry + sz + 0.026 * side * gait + 0.025 * depth,
     )
     Quaternion.RotationYawPitchRoll(
-      -side * 0.34 + sYaw,
-      0.56 - side * .081 + sPitch - 0.25 * lower,
-      -side * 0.2 + sRoll - side * 0.18 * lower,
+      -side * 0.34 + sYaw + .16 * parry + .016 * gait,
+      0.56 - side * .081 + .12 * parry + .034 * side * gait + sPitch - 0.25 * lower,
+      -side * 0.2 - .16 * parry + sRoll - side * 0.18 * lower,
     ).toRotationMatrix(matrix)
+  }
+
+  // Reconstruct the blade at the same instants as the sweep. Reuse
+  // the real pose curve, including the armour check and moving wrist.
+  traceTip(progress: number, tip: V, base: V) {
+    const age = cutTime(progress)
+    this.handPose(this.slashSide, this.slashTime + age, this.traceCarry, this.traceLower,
+      this.traceGrip, this.tracePose, bladeStroke(age, this.resistance, this.contact))
+    const m = this.tracePose.m
+    const at = (out: V, length: number) => out.set(m[4] * length, m[5] * length, m[6] * length).addInPlace(this.traceGrip)
+    at(tip, .402)
+    at(base, .264)
   }
 
   render(actor: Actor, time: number, mix: number, carry = STILL_HANDS) {
@@ -617,7 +674,9 @@ export class ViewDaggers {
     this.material.setFloat('handSun', this.light.handSun)
 
     const lower = (1 - clamp(mix, 0, 1)) ** 2
-    const stroke = bladeStroke(time - this.slashTime, this.resistance)
+    this.traceCarry = carry
+    this.traceLower = lower
+    const stroke = bladeStroke(time - this.slashTime, this.resistance, this.contact)
     this.handPose(-1, time, carry, lower, this.gripL, this.matrixL, stroke)
     this.handPose(1, time, carry, lower, this.gripR, this.matrixR, stroke)
     this.material.setMatrix('poseL', this.matrixL)
@@ -625,6 +684,13 @@ export class ViewDaggers {
     this.material.setVector3('gripL', this.gripL)
     this.material.setVector3('gripR', this.gripR)
     this.material.setFloat('claw', Number(actor.claw))
+    // The off hand braces lightly. Only the cutting hand checks hard on
+    // contact, releasing the grip as the blade comes back under guard.
+    const strike = Math.min(1, .12 + .41 * stroke.wind + .5 * stroke.brace +
+      .2 * stroke.lift + .32 * stroke.recoil)
+    const guard = .12 + .19 * stroke.brace
+    this.material.setFloat('squeezeL', this.slashSide < 0 ? strike : guard)
+    this.material.setFloat('squeezeR', this.slashSide > 0 ? strike : guard)
     this.material.setFloat('slashGlow', stroke.glow)
     this.material.setFloat('slashSide', this.slashSide)
   }

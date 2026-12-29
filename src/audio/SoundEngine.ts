@@ -1,13 +1,14 @@
-import { MAX_CHARGE, SPEEDS, STEP, TAP_SPEED, FULL_SPEED, VISION } from '../config/balance'
+import { MATCH_TIME, MAX_CHARGE, SPEEDS, STEP, TAP_SPEED, FULL_SPEED, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { cadence } from '../core/gait'
 import { media } from '../media'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
 import { cell, neighbors } from '../core/maze'
+import { contactDelay, cutEnd, cutStart, strokeFraction } from '../core/slashTiming'
 import type { Actor, Arrow, GameEvent, Maze, Vec2, Vec3 } from '../core/types'
 import { matchRelease } from './BowBody'
-import { ListenerMotion } from './ListenerMotion'
+import { directCutoff, ListenerMotion } from './ListenerMotion'
 import { NEAR_RANGE, RoomBranches, soundscape, stoneRoom } from './StoneRoom'
 import { acceptsBank, cues, synthesizeBank, type Cue, type SampleBank } from './Synthesis'
 
@@ -24,7 +25,6 @@ export function acoustics(maze: Maze, listener: Actor, at: Vec2 & { y?: number; 
   const sn = Math.sin(listener.yaw),
     cs = Math.cos(listener.yaw)
   const ahead = sn * dx + cs * dz
-  const behind = Math.max(0, -ahead / Math.max(range, 1))
   const v = at.velocity
   const vx = v ? v.x - listener.vx : 0,
     vz = v ? v.z - listener.vz : 0
@@ -42,7 +42,7 @@ export function acoustics(maze: Maze, listener: Actor, at: Vec2 & { y?: number; 
     presence: blocked ? 0 : clamp((13 - range) / 7, 0, 1),
     velocity: v && !blocked ? { x: cs * vx - sn * vz, y: v.y, z: -sn * vx - cs * vz } : undefined,
     gain: 0.84 * (1 - range / VISION) ** 1.5 * (blocked ? 0.19 : 1),
-    cutoff: blocked ? 770 : 15500 - 370 * range - 4200 * behind,
+    cutoff: blocked ? 770 : directCutoff(range, -ahead),
   }
 }
 
@@ -75,6 +75,28 @@ const NEAR_COOLDOWN = 0.092
 // Other archers also get distance and wall attenuation in voice().
 const FOOTSTEP_GAIN = 0.32
 const footsteps = ['step', 'grit', 'tread', 'scuff'] as const
+const markers = ['confirm', 'confirmScrape', 'confirmNick'] as const
+const PASS_SECONDS = 0.11
+
+// Match pitch to the same ear-relative line as the moving HRTF. The
+// radial component vanishes at closest approach, even for a fast arrow.
+// Sample either side of that instant to keep the bend tight on near misses.
+function passPitch(param: AudioParam, rate: number, space: NonNullable<Spatial>, start: number) {
+  const v = space.velocity!
+  const speed2 = v.x ** 2 + v.y ** 2 + v.z ** 2
+  const closing = -(space.x * v.x + space.y * v.y + space.z * v.z)
+  const crossing = closing / speed2
+  function pitch(t: number) {
+    const range = Math.hypot(space.x + t * v.x, space.y + t * v.y, space.z + t * v.z)
+    const radial = (closing - t * speed2) / Math.max(0.16, range)
+    return rate * 343 / (343 - radial)
+  }
+  param.setValueAtTime(pitch(0), start)
+  for (const t of [crossing - 0.014, crossing, crossing + 0.014]) {
+    if (t > 0 && t < PASS_SECONDS) param.linearRampToValueAtTime(pitch(t), start + t)
+  }
+  param.linearRampToValueAtTime(pitch(PASS_SECONDS), start + PASS_SECONDS)
+}
 
 // These contacts move with the player. Pan the actual impact on the body
 // without using the current location of a possibly unseen shooter.
@@ -85,8 +107,8 @@ function localPan(ctx: AudioContext, ear: Actor, event: GameEvent, now: number) 
     const side = 0.44 * (event.side ?? 1)
     // Match the first-person and third-person cuts in bladeStroke().
     blade.pan.setValueAtTime(side, now)
-    blade.pan.setValueAtTime(side, now + 0.025)
-    blade.pan.linearRampToValueAtTime(-side, now + 0.113)
+    blade.pan.setValueAtTime(side, now + cutStart)
+    blade.pan.linearRampToValueAtTime(-side, now + cutEnd)
     blade.pan.linearRampToValueAtTime(0, now + 0.2)
     return blade
   }
@@ -123,6 +145,29 @@ export function layerContact(
   return mixed
 }
 
+// Sustained empty swings have no contact to break up the repeated, bright
+// edge of the sleeve recording. Bake several sleeve and air balances at the device rate.
+// Keep the original sample clock, transient onset and peak ceiling.
+export function brushBlade(source: Float32Array, rate: number, soft: boolean, trailing = false) {
+  const out = new Float32Array(source.length)
+  const alpha = 1 - Math.exp(-2 * Math.PI * (soft ? 620 : 1820) / rate)
+  // The blade keeps its original onset. In the trailing versions,
+  // attenuate the initial hiss and open up as the cuff comes through.
+  let low = 0
+  const lag = Math.round((soft ? .021 : .013) * rate)
+  for (let i = 0; i < source.length; i++) {
+    const progress = trailing ? clamp(i / (rate * .103), 0, 1) : 0
+    const sleeve = trailing && i >= lag ? source[i - lag] * progress * .42 : 0
+    low += alpha * (1 + .6 * progress) * (source[i] + sleeve - low)
+    const fade = Math.min(1, (source.length - 1 - i) / (0.01 * rate))
+    out[i] = (low + (soft ? 0.045 : 0.21) * source[i]) * fade * (trailing ? .34 + progress : 1)
+  }
+  matchRelease(source, out)
+  const gain = soft ? 0.73 : 0.87
+  for (let i = 0; i < out.length; i++) out[i] *= gain
+  return out
+}
+
 export class SoundEngine {
   private ctx?: AudioContext
   private mix!: DynamicsCompressorNode
@@ -131,7 +176,11 @@ export class SoundEngine {
   private readonly waveform = new Float32Array(4096)
   private readonly buffers = new Map<Cue | 'wind', AudioBuffer>()
   private bows: AudioBuffer[] = []
-  private leftBlade?: AudioBuffer
+  private blades: AudioBuffer[][] = []
+  private readonly lastBlade = [0, 0]
+  private readonly bladeRandom = rng(7189)
+  private readonly markerRandom = rng(1324)
+  private marker = 0
   private readonly prepared = new Map<number, SampleBank>()
   private finishPrime?: (completed: boolean) => void
   private usedPreparedRate = 0
@@ -146,6 +195,7 @@ export class SoundEngine {
   private readonly last = new Map<string, number>()
   private readonly streaks = new Map<string, { time: number; count: number }>()
   private readonly random = rng(6042)
+  private readonly insects = rng(1361)
   private readonly passed = new WeakSet<Arrow>()
   private readonly strides = new WeakMap<GameSimulation, Float64Array>()
   private readonly lastStep = new Int8Array(8)
@@ -158,6 +208,9 @@ export class SoundEngine {
   private occluded = 0
   private nextChirp = 0
   private nextRustle = 0
+  private readonly markedTick = new WeakMap<GameSimulation, number>()
+  private accentTick = -1
+  private narrowWin = false
 
   private get audible() {
     return !this.muted && this.volume > 0
@@ -257,6 +310,8 @@ export class SoundEngine {
       this.buffers.set(cue, upload(bank.mono[cue]))
       if (cue === 'shot') this.bows = bank.bows.map((body) => upload(body))
     }
+    const slash = this.bladeTakes(ctx, this.buffers.get('slash')!)
+    this.blades = [slash, slash]
     this.buffers.set('wind', upload(...bank.wind))
     if (typeof ctx.decodeAudioData === 'function') {
       void this.foley(ctx, 'shot', 'string')
@@ -267,6 +322,33 @@ export class SoundEngine {
     }
     this.impulse = upload(...bank.impulse)
     this.openRoom()
+  }
+
+  private bladeTakes(ctx: AudioContext, base: AudioBuffer) {
+    const data = base.getChannelData(0)
+    const take = (soft: boolean, trailing = false) => {
+      const buffer = ctx.createBuffer(1, data.length, ctx.sampleRate)
+      buffer.getChannelData(0).set(brushBlade(data, ctx.sampleRate, soft, trailing))
+      return buffer
+    }
+    return [base, take(false), take(true), take(false, true), take(true, true)]
+  }
+
+  private blade(event: GameEvent, space: Spatial) {
+    const hand = event.side === -1 && !space?.blocked ? 1 : 0
+    const takes = this.blades[hand]
+    if (space) return takes[0]
+    if (this.game?.events.some((e) => e.type === 'hurt' && e.source === event.actor)) {
+      this.streaks.delete('empty cut')
+      return takes[0]
+    }
+    const count = this.contact('empty cut', 0.36)
+    if (!count) this.lastBlade.fill(0)
+    // Never repeat a hand's previous take. The first swing after a rest
+    // or impact always retains the full recorded attack.
+    const index = count ? (this.lastBlade[hand] + 1 + Math.floor(this.bladeRandom() * (takes.length - 1))) % takes.length : 0
+    this.lastBlade[hand] = index
+    return takes[index]
   }
 
   private async contacts(ctx: AudioContext, key: 'steps' | 'tension' | 'blades') {
@@ -297,7 +379,7 @@ export class SoundEngine {
         const right = layer('slash', 0.16, 0.16, 0.615, 0.55)
         const bite = layer('cleave', 0.32, 0.18, 1.79, 1.01)
         const rebound = layer('backcut', 0.32, 0.18, 1.48, 1.08)
-        this.leftBlade = left
+        this.blades = [this.bladeTakes(ctx, right), this.bladeTakes(ctx, left)]
         this.buffers.set('slash', right)
         this.buffers.set('cleave', bite)
         this.buffers.set('backcut', rebound)
@@ -370,6 +452,7 @@ export class SoundEngine {
   start(game: GameSimulation): void {
     this.stop()
     this.game = game
+    this.narrowWin = false
     if (!this.strides.has(game)) this.strides.set(game, new Float64Array(game.actors.length))
     for (const a of game.actors) this.armors[a.id] = a.armor
     this.lastStep.fill(-1)
@@ -460,6 +543,7 @@ export class SoundEngine {
     this.volley.length = 0
     this.last.clear()
     this.streaks.clear()
+    this.accentTick = -1
     this.room = undefined
     this.tension = undefined
   }
@@ -490,14 +574,14 @@ export class SoundEngine {
   ) {
     const ctx = this.ctx
     const release = cue === 'shot' && space ? space.presence : 0
-    const priority = space?.near || release > 0.5
+    const priority = output !== this.room?.ambience && (space?.near || release > 0.5)
     const ownHit = event?.type === 'hurt' && event.source === 0 && !space?.blocked
     const budget = !space || ownHit ? MAX_VOICES : priority ? MAX_VOICES - 6 : MAX_VOICES - 11
     if (!ctx || !this.audible || this.voices.size >= budget) return
     const source = ctx.createBufferSource()
     // The shared release remains on the player, distant shots and wall spill.
     const bow = cue === 'shot' && space?.near && event ? this.bows[event.actor - 1] : undefined
-    const blade = cue === 'slash' && event?.side === -1 && !space?.blocked ? this.leftBlade : undefined
+    const blade = cue === 'slash' && event ? this.blade(event, space) : undefined
     source.buffer = bow ?? blade ?? this.buffers.get(cue)!
     source.playbackRate.value = rate
     source.loop = cue === 'wind'
@@ -521,14 +605,17 @@ export class SoundEngine {
       const position = (param: AudioParam, axis: keyof Vec3) => {
         param.setValueAtTime(space[axis], start)
         if (space.velocity)
-          param.linearRampToValueAtTime(space[axis] + 0.11 * space.velocity[axis], start + 0.11)
+          param.linearRampToValueAtTime(space[axis] + PASS_SECONDS * space.velocity[axis], start + PASS_SECONDS)
       }
       position(panner.positionX, 'x')
       position(panner.positionY, 'y')
       position(panner.positionZ, 'z')
       const world = this.room
-      if (world && this.game && space.origin && output !== world.ambience && cue !== 'whizz') {
-        motion = new ListenerMotion(space.origin, this.game.actors[0], panner, start)
+      if (cue === 'whizz' && space.velocity) passPitch(source.playbackRate, rate, space, start)
+      if (world && this.game && space.origin) {
+        motion = new ListenerMotion(
+          space.origin, this.game.actors[0], panner, start, filter.frequency, ctx.sampleRate * 0.45, space.y,
+        )
       }
       const audible = world && !priority && !ownHit && output === world.input ? world.distant : output
       if (release > 0) {
@@ -680,6 +767,36 @@ export class SoundEngine {
     }
   }
 
+  private milestones(game: GameSimulation, room: Room) {
+    if (this.markedTick.get(game) === game.tick) return
+    const { history, tick } = game
+    if (game.done) {
+      // MatchSession stops the room before the results screen calls end().
+      const [winner, runnerUp] = game.rankings()
+      this.narrowWin = !winner.id && !!runnerUp && winner.xp - runnerUp.xp <= 3
+      this.markedTick.set(game, tick)
+      return
+    }
+    const chain = history.chain > 1 && game.events.some((e) => e.type === 'kill' && e.source === 0)
+    const remaining = MATCH_TIME - game.time
+    const clock = remaining === 30 || remaining === 10 || remaining === 3 || remaining === 2 || remaining === 1
+    if (!history.clutch && !chain && !clock) return
+    this.markedTick.set(game, tick)
+    // One mono accent at most. Keep both the positional attack and the
+    // hit marker clear, and let a close bow duck this incidental bus.
+    if (this.voices.size >= 8) return
+    if (history.clutch || chain) {
+      if (!this.ready('milestone', 0.42)) return
+      const accent = this.voice(chain ? 'chain' : 'clutch', room.incidental, 0.72, 1, undefined, undefined, 0.18)
+      if (accent) this.accentTick = tick
+    } else if (
+      this.ctx!.currentTime - (this.last.get('milestone') ?? -Infinity) > 0.58 &&
+      !game.events.some((e) => (!e.actor || e.source === 0) && (e.type === 'kill' || e.type === 'hurt'))
+    ) {
+      this.voice('escapement', room.incidental, remaining <= 3 ? 0.77 : 0.64)
+    }
+  }
+
   /** One update per simulation step, independent of display refresh rate. */
   update(game: GameSimulation): void {
     const room = this.room
@@ -724,11 +841,14 @@ export class SoundEngine {
       const speed = Math.hypot(v.x, v.y, v.z)
       const distance2 = space.x ** 2 + space.y ** 2 + space.z ** 2 - (closing / speed) ** 2
       const proximity = clamp(1 - distance2 / 2.1 ** 2, 0, 1)
-      if (proximity < 0.05 || !this.ready('pass', 0.11)) continue
+      if (proximity < 0.05 || !this.ready('pass', PASS_SECONDS)) continue
       const gain = proximity * Math.min(1, 0.45 + speed / 90)
-      const pass = this.voice('whizz', room.input, gain, 0.74 + speed / 130, space)
+      const shaft = arrow.velocity
+      const rate = 0.74 + Math.hypot(shaft.x, shaft.y, shaft.z) / 130
+      const pass = this.voice('whizz', room.input, gain, rate, space)
       if (pass) pass.flight = arrow
     }
+    this.milestones(game, room)
     if (game.tick % 12 !== 0) return
     const field = soundscape(game.maze, player)
     const now = this.ctx.currentTime
@@ -739,7 +859,10 @@ export class SoundEngine {
     room.stone?.floor.setTargetAtTime(field.floor, now, 0.18)
     if (game.time >= this.nextChirp) {
       this.nextChirp = game.time + 5 + this.random() * 10
-      this.voice('cricket', room.ambience, 0.28, 0.82 + this.random() * 0.25)
+      const angle = this.insects() * Math.PI * 2
+      const source = { x: player.x + Math.cos(angle) * 2, y: 0.25, z: player.z + Math.sin(angle) * 2 }
+      const space = acoustics(game.maze, player, source)
+      if (space) this.voice('cricket', room.ambience, 0.48, 0.82 + this.random() * 0.25, space)
     }
     if (game.time >= this.nextRustle) {
       this.nextRustle = game.time + 2.6 + this.random() * 4
@@ -756,9 +879,14 @@ export class SoundEngine {
     if (type === 'shot') this.orient(this.game, listener, this.ctx!.currentTime)
     const local = actor === listener.id && type !== 'impact'
     if (source === listener.id && (type === 'hurt' || type === 'kill') && this.ready('confirm', 0.055)) {
-      this.voice('confirm', this.room.output, 1)
+      // The impact is already varied, but the earlier dry confirmation
+      // would otherwise be sample-identical on every hit, four per second.
+      const repeat = listener.role === 'assassin' && this.contact('blade marker', 0.54)
+      this.marker = repeat ? (this.marker + 1 + Math.floor(this.markerRandom() * 2)) % markers.length : 0
+      this.voice(markers[this.marker], this.room.output, 1)
     }
-    const space = local ? undefined : acoustics(this.game.maze, listener, event)
+    const contact = type === 'hurt' && source === listener.id ? event.hit : undefined
+    const space = local ? undefined : acoustics(this.game.maze, listener, contact ?? event)
     if (!local && !space) return
     if (type === 'power' && event.value && event.power !== 'leopard') return
     // A bot hitting another bot must not spend our material-contact slot.
@@ -766,6 +894,19 @@ export class SoundEngine {
     const ownHit = type === 'hurt' && source === listener.id && !space?.blocked
     const channel = local ? 'self/' : ownHit ? 'contact/' : space?.near ? 'near/' : space?.blocked ? 'blocked/' : 'far/'
     const broken = type === 'hurt' && event.armorBroken
+    const melee = (type === 'hurt' || type === 'kill') &&
+      source !== undefined && this.game.actors[source]?.role === 'assassin'
+    const slash = melee && this.game.events.find((e) => e.type === 'slash' && e.actor === source)
+    // Victims arrive in actor order. Spend the one material slot on the
+    // first body the blade actually reaches, keeping a separate break slot.
+    if (ownHit && slash) {
+      const fraction = (e: GameEvent) => strokeFraction(slash, slash.yaw ?? 0, slash.side ?? 1, e)
+      const here = fraction(event)
+      if (this.game.events.some((e) =>
+        e !== event && e.type === 'hurt' && e.source === source &&
+        !!e.armorBroken === !!broken && fraction(e) < here,
+      )) return
+    }
     // Compare bearings in world axes. Head-space X/Z belong to different
     // frames when the player turns between releases. Panning stays local.
     const directBow =
@@ -789,6 +930,7 @@ export class SoundEngine {
       volume = 1,
       delay = 0,
       rate = 0.95 + this.random() * 0.1
+    if (slash) delay = contactDelay(slash, slash.yaw ?? 0, slash.side ?? 1, event)
     switch (type) {
       case 'shot': {
         const speed = event.shotSpeed ?? TAP_SPEED
@@ -807,6 +949,14 @@ export class SoundEngine {
         else if (height > 2.6 || count % 2) cue = 'chip'
         else cue = 'stone'
         volume = (exposed ? 0.95 : 1) * (count ? 0.84 : 1)
+        // Keep wall spill anonymous. A visible fast shaft strikes harder
+        // and excites a lower ring than a barely drawn shot.
+        const v = event.incoming
+        if (v && !space?.blocked) {
+          const force = clamp((Math.hypot(v.x, v.y, v.z) - TAP_SPEED) / (FULL_SPEED - TAP_SPEED), 0, 1)
+          volume *= 0.71 + 0.29 * force
+          rate *= 1.07 - 0.14 * force
+        }
         break
       }
       case 'xp': {
@@ -826,10 +976,9 @@ export class SoundEngine {
         const returning = count % 2 === 1
         const armor = event.armorLost ?? (this.absorbed[actor] || this.game.actors[actor].armor)
         const heavy = (event.value ?? 1) > 1
-        const melee = source !== undefined && this.game.actors[source]?.role === 'assassin'
         // Start the swing and the hit marker immediately. Only the actual
         // blade contact arrives as the wrist sweeps across the body.
-        if (melee) delay = returning ? 0.043 : 0.052
+        if (melee && !slash) delay = returning ? 0.043 : 0.052
         if (broken) cue = 'fracture'
         else if (armor) cue = melee ? 'parry' : returning ? 'deflect' : 'shield'
         else if (melee) cue = returning ? 'backcut' : 'cleave'
@@ -843,8 +992,10 @@ export class SoundEngine {
         break
       }
       case 'kill':
-        cue = 'kill'
-        if (source !== undefined && this.game.actors[source]?.role === 'assassin') delay = 0.078
+        // Leave space after the body impact for the local award. If that
+        // accent yielded to a busy room, keep the ordinary defeat tail.
+        cue = source === listener.id && this.accentTick === this.game.tick ? 'fall' : 'kill'
+        if (melee) delay = slash ? delay + 0.026 : 0.078
         break
       case 'power':
         switch (event.power) {
@@ -911,7 +1062,9 @@ export class SoundEngine {
 
   end(won: boolean): void {
     this.stop()
-    if (this.ctx) this.voice(won ? 'win' : 'lose', this.mix, 1)
+    const cue = won ? (this.narrowWin ? 'narrowWin' : 'win') : 'lose'
+    if (this.ctx) this.voice(cue, this.mix, cue === 'narrowWin' ? 0.9 : 1)
+    this.narrowWin = false
   }
 
   stats() {
@@ -954,7 +1107,7 @@ export class SoundEngine {
     this.accents.clear()
     this.buffers.clear()
     this.bows.length = 0
-    this.leftBlade = undefined
+    this.blades.length = 0
     void this.ctx?.close().catch(() => {})
     this.ctx = undefined
   }

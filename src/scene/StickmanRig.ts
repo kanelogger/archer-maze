@@ -1,14 +1,15 @@
 import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
-import { COOLDOWN, MAX_CHARGE, RESPAWN, SPEEDS } from '../config/balance'
+import { COOLDOWN, MAX_CHARGE, RESPAWN, SPEEDS, STEP } from '../config/balance'
 import { clamp } from '../core/math'
 import type { Actor, GameEvent, Maze } from '../core/types'
 import { moveCircle, sweep } from '../core/collision'
 import { rivetSeats, type Parts } from './Atelier'
 import { scarves, type Scarf } from './Scarf'
-import { drawBow, feathers } from './Bow'
+import { bowContact, drawBow, feathers } from './Bow'
 import { drawCowl } from './Cowl'
 import { Footwork, STILL_HANDS, hinge, reachable } from './Footwork'
 import type { Limbs } from './Limbs'
+import type { Lighting } from './Lighting'
 import type { Coattails } from './Coattails'
 import { Spine, patterns } from './Doublet'
 import { perpendicular } from './LimbSkin'
@@ -16,11 +17,36 @@ import { actorSlot } from './Batch'
 import { bladeStroke, guardBlade } from './BladeStroke'
 import { fitHarness, scabbards } from './Scabbards'
 
+const still = { x: 0, z: 0, turn: 0, wince: 0, buckle: 0, height: 0 }
 const livery = [0xe4e2d8, 0xd297bf, 0x96ccd4, 0x9dcead, 0xf3d299, 0xdea2af, 0xe5ae93, 0xcddf96]
+// Signed weight transfer and bow cant while waiting. Hunters favour a
+// high guard or a bent-knee brace. Scouts carry the bow low.
+const stance = [
+  { weight: 0, bend: 0, cant: 0, cradle: 0, roll: 0 },
+  { weight: .036, bend: 0, cant: -.17, cradle: .068, roll: -.18 },
+  { weight: -.058, bend: .084, cant: .62, cradle: -.083, roll: .23 },
+  { weight: .048, bend: .026, cant: .23, cradle: -.056, roll: -.09 },
+  { weight: -.038, bend: 0, cant: -.43, cradle: .026, roll: .12 },
+  { weight: .02, bend: .043, cant: .38, cradle: .09, roll: -.06 },
+  { weight: -.045, bend: .03, cant: .11, cradle: -.12, roll: .32 },
+  { weight: .041, bend: 0, cant: -.38, cradle: -.018, roll: -.3 },
+]
 const leather = 0x6d3925,
   dark = 0x432a23,
   gilt = 0xe7a74a,
   bronze = 0xaf732f
+// Differently tanned cases and metalwork help identify an opponent
+// who has turned away. The five sockets and shaft lengths stay identical.
+const cases = [
+  { leather: 0xf3ddcc, trim: bronze, vane: 0xe1cdab },
+  { leather: 0xaf87a4, trim: 0xeeae62, vane: 0xc5a0dd },
+  { leather: 0x759bc9, trim: 0xa7bac7, vane: 0x83d6f2 },
+  { leather: 0x8bc187, trim: 0xc58f55, vane: 0xb1dc9c },
+  { leather: 0xf6c67d, trim: 0xa56435, vane: 0xf4bd65 },
+  { leather: 0xd7919b, trim: 0xeb9771, vane: 0xe397b6 },
+  { leather: 0xf49869, trim: 0x956540, vane: 0xff9a5a },
+  { leather: 0xc7d076, trim: 0x97845f, vane: 0xc8d381 },
+]
 const lerp = Vector3.Lerp
 // Exit points on the quiver rim, exposed shaft length, vane roll and dye.
 // Alternate between the two sides so that neighbouring flights do not mesh.
@@ -41,12 +67,18 @@ export class StickmanRig {
   private impulseX = 0
   private impulseZ = -1
   private force = 1
+  private torque = 0
+  private hitHeight = 0
+  private collapseSide = 1
+  // Retain the current deflection when another hit arrives mid-recovery.
+  private residual = still
   readonly carry = { ...STILL_HANDS }
   shot = -1
   arrowTip?: Vector3
   private slashTime = -10
   private slashSide: -1 | 1 = 1
   private resistance = 0
+  private contact?: number
   private walk: Footwork
   private vx = 0
   private vz = 0
@@ -62,27 +94,55 @@ export class StickmanRig {
     this.walk = new Footwork(a, maze)
   }
 
+  private reaction(age: number) {
+    if (age >= .3) return still
+    // Fast compression, a small counter-motion, then a return to guard.
+    // The dip stays positive even while the shoulders spring back.
+    const rise = ease(age / .046)
+    const wince = this.force * rise * (1 - ease((age - .046) / .153))
+    const check = .14 * this.force * ease((age - .136) / .078) * (1 - ease((age - .214) / .086))
+    const push = wince - check
+    const previous = 1 - rise
+    const buckle = this.force * ease((age - .025) / .079) * (1 - ease((age - .104) / .174))
+    return {
+      x: this.impulseX * push + previous * this.residual.x,
+      z: this.impulseZ * push + previous * this.residual.z,
+      turn: this.torque * push + previous * this.residual.turn,
+      wince: wince + previous * this.residual.wince,
+      buckle: buckle + previous * this.residual.buckle,
+      height: this.hitHeight * rise + previous * this.residual.height,
+    }
+  }
+
   impact(time: number, event: GameEvent, attacker?: Actor) {
+    this.residual = this.reaction(time - this.hurt)
     this.hurt = time
-    // Both arrows and blades record the capsule contact. The centre-to-hit
-    // offset survives a delayed cleave even if the attacker has run past.
-    // Only fall back to the source for a missing or degenerate contact.
+    // An arrow transfers momentum along its flight, even when grazing a
+    // shoulder. For a delayed cleave use the recorded contact normal.
     const hit = event.hit
     const from = hit && Math.hypot(event.x - hit.x, event.z - hit.z) > 0.001 ? hit : attacker
-    const x = from ? event.x - from.x : -Math.sin(this.a.yaw)
-    const z = from ? event.z - from.z : -Math.cos(this.a.yaw)
+    const v = event.incoming
+    const arrow = v && Math.hypot(v.x, v.z) > .001
+    const x = arrow ? v.x : from ? event.x - from.x : -Math.sin(this.a.yaw)
+    const z = arrow ? v.z : from ? event.z - from.z : -Math.cos(this.a.yaw)
     const distance = Math.max(0.001, Math.hypot(x, z))
     this.impulseX = x / distance
     this.impulseZ = z / distance
     const damage = event.value ?? 1
     const shielded = (event.armorLost ?? 0) >= damage && !event.armorBroken
-    this.force = shielded ? 0.43 : Math.min(1.2, 0.76 + 0.16 * damage)
+    this.force = shielded ? 0.43 : Math.min(1.28, 0.76 + 0.16 * damage + (event.charged ? .15 : 0))
+    this.hitHeight = hit ? clamp((hit.y / this.scale - 1.05) / .65, -1, 1) : 0
+    const moment = hit ? (hit.z - event.z) * this.impulseX - (hit.x - event.x) * this.impulseZ : 0
+    this.torque = .24 * clamp(moment / (.38 * this.scale), -1, 1)
+    const across = this.impulseX * Math.cos(this.a.yaw) - this.impulseZ * Math.sin(this.a.yaw)
+    this.collapseSide = Math.sign(across + this.torque) || (this.a.id % 2 ? -1 : 1)
   }
 
-  slash(time: number, side: -1 | 1 = 1, resistance = 0) {
+  slash(time: number, side: -1 | 1 = 1, resistance = 0, contact?: number) {
     this.slashTime = time
     this.slashSide = side
     this.resistance = resistance
+    this.contact = contact
   }
 
   step(alert = false) {
@@ -112,14 +172,14 @@ export class StickmanRig {
     a: Actor,
     alpha: number,
     closeMix: number,
+    lighting?: Pick<Lighting, 'reflectStep' | 'reflectNeck'>,
   ) {
-    const death = a.hp ? 0 : RESPAWN - a.respawn
+    const death = a.hp ? 0 : Math.max(0, RESPAWN - a.respawn - STEP * (1 - alpha))
     const cs = Math.cos(a.yaw),
       sn = Math.sin(a.yaw)
-    const age = t - this.hurt
-    const wince = this.force * ease(age / 0.046) * (1 - ease((age - 0.046) / 0.197))
-    const lateral = (this.impulseX * cs - this.impulseZ * sn) * wince
-    const depth = (this.impulseX * sn + this.impulseZ * cs) * wince
+    const { x, z, turn, wince, buckle, height } = this.reaction(t - this.hurt)
+    const lateral = x * cs - z * sn
+    const depth = x * sn + z * cs
     const moving = Math.min(1, Math.hypot(this.vx, this.vz))
     const stride = this.walk.phaseAt(alpha)
     if (!a.id) {
@@ -133,10 +193,15 @@ export class StickmanRig {
       scarf.update(a, { x: a.x, y: 0, z: a.z }, scarves[a.id], dt, false)
       return
     }
-    const fall = ease(death / 0.53)
+    // The knees give first. The upper body follows, catches its weight
+    // on the leading hand, then settles while the silhouette dissolves.
+    const drop = ease((death - .066) / .341)
+    const fall = ease((death - .121) / .37)
+    const catchWeight = ease((death - .31) / .097) * (1 - ease((death - .407) / .119))
+    const slump = this.collapseSide * fall
     const settle = ease((death - 0.43) / 0.39)
     const assassin = a.role === 'assassin'
-    const stroke = bladeStroke(assassin ? t - this.slashTime : -1, this.resistance)
+    const stroke = bladeStroke(assassin ? t - this.slashTime : -1, this.resistance, this.contact)
     const s = this.scale
     for (const part of Object.values(b)) {
       if (part !== b.shadows && part !== b.glints) part.slot = actorSlot(a.id)
@@ -162,6 +227,10 @@ export class StickmanRig {
     const ready = assassin ? 0 : (1 - sight) ** 2 * (1 - fall)
     const rest = ready * (1 - watch)
     const guard = ready * watch
+    const pose = stance[a.id]
+    const planted = ready * (1 - moving)
+    const shift = pose.weight * planted
+    const bend = pose.bend * planted
     const carriage = fit.hunter ? 1 : fit.scout ? -1 : 0
     const search = Math.sin(t * 1.27 + a.id * 2.12) * (fit.scout ? 0.225 : 0.103) * rest
     const follow = !assassin && a.cooldown ? Math.sin((Math.PI * a.cooldown) / COOLDOWN) : 0
@@ -170,17 +239,19 @@ export class StickmanRig {
     const drawTurn = 0.96 * shoulder
     // Draw the cutting shoulder back, then drive it across the torso.
     const slashTwist = (0.13 * stroke.wind - 0.52 * stroke.arc + 0.07 * stroke.recoil) * this.slashSide
-    const carryTurn = 0.21 * guard + 0.082 * carriage * rest + 0.25 * search - 0.063 * follow
-    const twist = 0.65 * drawTurn - 0.155 * swing + 0.165 * lateral + slashTwist + carryTurn
-    const hipTurn = 0.18 * swing + 0.115 * shoulder + 0.35 * slashTwist
-    const crouch = 0.062 * stroke.brace + 0.027 * guard + (fit.scout ? 0.04 * rest : 0)
-    const hips = 0.871 + lift - 0.081 * moving - 0.54 * fall - 0.041 * wince - crouch
-    let center = -side * 0.055 + 0.024 * weight + 0.086 * lateral - 0.052 * stroke.arc * this.slashSide
+    const carryTurn = 2.4 * shift + 0.21 * guard + 0.082 * carriage * rest + 0.25 * search - 0.063 * follow
+    const twist = 0.65 * drawTurn - 0.155 * swing + 0.165 * lateral + slashTwist + carryTurn + turn - .21 * slump
+    const hipTurn = 0.18 * swing + 0.115 * shoulder + 0.35 * slashTwist + .23 * turn - .08 * slump
+    const crouch = bend + 0.062 * stroke.brace + 0.027 * guard + (fit.scout ? 0.04 * rest : 0)
+    const kneeDip = (.038 - .019 * height) * buckle
+    const hips = .871 + lift - .081 * moving - .54 * drop - .032 * catchWeight - kneeDip - crouch
+    let center = .094 * slump + shift - side * 0.055 + 0.024 * weight + 0.086 * lateral - 0.052 * stroke.arc * this.slashSide
     const impulse =
+      0.74 * bend +
       fwd * 0.105 +
       0.04 * shoulder -
       0.08 * recoil +
-      0.095 * depth +
+      (.095 + .027 * height) * depth +
       0.29 * fall +
       (assassin ? 0.09 * moving + 0.12 * stroke.brace - 0.04 * stroke.recoil : 0)
     let lean = clamp(impulse, -0.3, 0.336)
@@ -196,7 +267,7 @@ export class StickmanRig {
       s,
       a.yaw + hipTurn,
       a.yaw + twist,
-      side * 0.07 - 0.041 * swing + 0.053 * shoulder - 0.127 * lateral,
+      -.23 * slump - 1.32 * shift + side * 0.07 - 0.041 * swing + 0.053 * shoulder - 0.127 * lateral,
     )
     const belt = spine.at(0, 0.072, 0.01)
     const arm = (j: number) => spine.at(j * fit.shoulder, 0.48, -j * 0.041 * shoulder)
@@ -218,17 +289,19 @@ export class StickmanRig {
     for (const foot of this.walk.boots) {
       const j = foot.side
       let ankle = foot.position(alpha)
-      if (fall > 0) {
-        const rest = p(0.142 * j, j < 0 ? 0.193 : 0.103, j < 0 ? -0.275 : 0.245)
-        ankle = lerp(ankle, againstWall(rest, 0.2), fall)
+      const trail = j !== this.collapseSide
+      if (drop > 0) {
+        const rest = p(0.142 * j, trail ? 0.193 : 0.103, trail ? -0.275 : 0.245)
+        ankle = lerp(ankle, againstWall(rest, 0.2), drop)
       }
       const thigh = spine.at(j * 0.108, j * 0.014 * swing, 0)
       const knee = hinge(thigh, ankle, offset(side * 0.47 + j * 0.2, 0.05, 1), 0.445 * s, 0.429 * s)
-      if (fall > 0) knee.y = Math.max(0.119 * s, knee.y)
+      if (drop > 0) knee.y = Math.max(0.119 * s, knee.y)
       knees.push(knee)
-      const anklePitch = foot.pitch(alpha) * (1 - fall) + (j < 0 ? 0.7 : 0) * fall
+      const anklePitch = foot.pitch(alpha) * (1 - drop) + (trail ? 0.7 : 0) * drop
       const toe = Quaternion.RotationYawPitchRoll(foot.heading(alpha), anklePitch, 0)
       limbs.leg(a, j, thigh, knee, ankle, toe, s)
+      lighting?.reflectStep?.(a.id, j, ankle)
       const contact = (1 - settle) * (1 - ease((ankle.y / s - 0.1) / 0.172))
       if (contact > 0.01)
         b.shadows.add(
@@ -251,6 +324,29 @@ export class StickmanRig {
     for (const h of [-0.043, 0.043])
       b.hide.add(spine.at(0, 0.072 + h, 0.011), 0.371 * s, 0.009 * s, 0.275 * s, leather, rot(hipTurn))
     b.cut.add(spine.at(0.12, 0.089, -0.089), 0.063 * s, 0.057 * s, 0.017 * s, bronze, rot(hipTurn - 0.55))
+    // A buckle follows the ellipse of the leather cinch. Offset the
+    // latch by temperament so the scout's pouch leaves the clasp clear.
+    if (a.id) {
+      const bias = fit.hunter ? -.021 : fit.scout ? .039 : .006
+      const half = fit.hunter ? .054 : .043
+      const metal = fit.scout ? 0xb58754 : bronze
+      const cinch = rot(hipTurn)
+      const seat = (x: number, y: number, raised = 0) => {
+        const z = .133 * Math.sqrt(1 - ((x + bias) / .184) ** 2) + .004 + raised
+        return new Vector3((x + bias) * s, y * s, z * s).applyRotationQuaternionInPlace(cinch).addInPlace(belt)
+      }
+      const l = seat(-half, 0), r = seat(half, 0)
+      for (const sign of [-1, 1]) {
+        const end = seat(half * sign, .037)
+        const midpoint = seat(0, .037 * sign)
+        b.brass.link(end, seat(half * sign, -.037), .009 * s, metal)
+        b.brass.link(seat(-half, .037 * sign), midpoint, .008 * s, sign > 0 ? gilt : metal)
+        b.brass.link(midpoint, seat(half, .037 * sign), .008 * s, metal)
+        b.rivet.add(seat(sign * (half + .023), 0), .012*s, .012*s, .012*s, metal)
+      }
+      b.brass.link(l, seat(.012, .003, .008), .007*s, metal)
+      b.brass.link(seat(.012, .003, .008), r, .007*s, gilt)
+    }
     const pouch = spine.at(-0.157, 0.048, -0.103)
     const flap = rot(hipTurn + 0.53, -0.09, 0.08)
     const atPouch = (x: number, y: number, z: number) =>
@@ -259,11 +355,12 @@ export class StickmanRig {
     b.hide.add(atPouch(0, 0.033, -0.008), 0.14 * s, 0.048 * s, 0.104 * s, leather, flap)
     b.hide.add(atPouch(0, 0.007, -0.008), 0.142 * s, 0.009 * s, 0.108 * s, dark, flap)
     b.rivet.add(atPouch(0, 0.006, -0.063), 0.019 * s, 0.019 * s, 0.009 * s, bronze, flap)
-    const head = p(center, high + 0.206 - 0.049 * fall, lean + 0.013 + 0.164 * fall)
+    const nod = ease((death - .206) / .35)
+    const head = p(center + .047 * slump, high + .206 - .086 * nod, lean + .013 + .164 * nod)
     const look = rot(
-      -0.07 * shoulder + 0.105 * lateral + (a.id ? search : 0),
-      -a.pitch * 0.68 + 0.092 + 0.64 * fall + 0.155 * depth - 0.056 * carriage * rest,
-      0.057 * side - 0.11 * lateral,
+      -.16 * slump + .38 * turn - 0.07 * shoulder + 0.105 * lateral + (a.id ? search : 0),
+      -a.pitch * 0.68 + 0.092 + 0.77 * nod + .094 * buckle + .155 * depth - 0.056 * carriage * rest,
+      0.057 * side - 0.11 * lateral - shift - .19 * slump,
     )
     if (!close) {
       drawCowl(b, a, head, look, s, dye, bandColor)
@@ -284,8 +381,10 @@ export class StickmanRig {
           b.brass.link(roll(side * 0.134), roll(side * 0.142), 0.163 * s, bronze)
         }
       }
+      const collar = p(center, high + 0.036, lean - 0.018)
+      lighting?.reflectNeck?.(a.id, collar, s)
       b.neck.add(
-        p(center, high + 0.036, lean - 0.018),
+        collar,
         1.22 * s,
         1.15 * s,
         1.27 * s,
@@ -297,6 +396,7 @@ export class StickmanRig {
       else {
       // Frame the quiver and its fittings from the same two sockets. The tube
       // spans a twisting torso, so neither hip yaw nor shoulder yaw is enough.
+      const kit = cases[a.id]
       const base = againstWall(spine.at(0.146, 0.036, -0.212), 0.098)
       const lip = againstWall(spine.at(-0.132, 0.48, -0.274 - 0.024 * shoulder), 0.098)
       const axis = lip.subtract(base).normalize()
@@ -335,33 +435,49 @@ export class StickmanRig {
       const towardNeck = offset(-Math.cos(twist), 0, Math.sin(twist))
       const { buckle, tongue, rivets } = limbs.harness(a, path, axis, towardNeck, s)
       for (let i = 0; i < 4; i++) {
-        b.brass.link(buckle[i], buckle[(i + 1) % 4], 0.009 * s, i % 2 ? bronze : gilt)
+        b.brass.link(buckle[i], buckle[(i + 1) % 4], 0.009 * s, i % 2 ? kit.trim : gilt)
         b.rivet.add(buckle[i], 0.011 * s, 0.011 * s, 0.011 * s, bronze)
       }
       b.brass.link(tongue[0], tongue[1], 0.006 * s, gilt)
       for (const stud of rivets) b.rivet.add(stud, 0.012 * s, 0.012 * s, 0.012 * s, gilt)
-      b.quiver.link(base, lip, 0.16 * s, 0xf3ddcc)
+      b.quiver.link(base, lip, 0.16 * s, kit.leather)
       b.hide.link(lerp(base, lip, 0.412), lerp(base, lip, 0.588), 0.174 * s, dark)
       for (const [r, width, diameter, tint] of [
-        [0.012, 0.021, 0.171, bronze],
-        [0.042, 0.01, 0.167, gilt],
+        [0.012, hunter ? .059 : .021, 0.171, kit.trim],
+        [hunter ? .081 : .042, 0.01, 0.167, scout ? leather : gilt],
         [0.094, 0.018, 0.168, dark],
         [0.41, 0.01, 0.18, bronze],
         [0.58, 0.01, 0.18, bronze],
-        [0.855, 0.018, 0.179, gilt],
+        [0.855, hunter ? .036 : .018, 0.179, a.id ? kit.trim : gilt],
       ]) {
         b.brass.link(lerp(base, lip, r), lerp(base, lip, r + width), diameter * s, tint)
       }
-      // A flush, four-sided badge on the barrel follows the curve in profile.
-      const top = onTube(0.805, 0, 0.087),
-        bottom = onTube(0.635, 0, 0.087)
-      for (const sign of [-1, 1]) {
-        const wing = onTube(0.72, 0.38 * sign, 0.087)
-        b.brass.link(top, wing, 0.005 * s, bronze)
-        b.brass.link(bottom, wing, 0.005 * s, bronze)
+      // Hunters wear a double chevron, travelling cases are laced shut.
+      // Keep the inlay inside the existing rim clearance, even at a wall.
+      if (hunter) {
+        for (const height of [.675, .766]) {
+          const tip = onTube(height + .057, 0, .087)
+          for (const side of [-1, 1])
+            b.brass.link(onTube(height - .018, side * .56, .087), tip, .011 * s, kit.trim)
+        }
+      } else if (scout) {
+        for (const side of [-1, 1]) {
+          const from = onTube(.63, side * .38, .086)
+          const to = onTube(.82, -side * .38, .086)
+          const mid = onTube(.725, 0, .087 + side * .003)
+          b.hide.link(from, mid, .01 * s, 0xe5c397)
+          b.hide.link(mid, to, .01 * s, 0xe5c397)
+          for (const eyelet of [from, to]) b.rivet.add(eyelet, .016*s, .016*s, .016*s, kit.trim)
+        }
+      } else {
+        const top = onTube(.805, 0, .087), bottom = onTube(.635, 0, .087)
+        for (const sign of [-1, 1]) {
+          const wing = onTube(.72, .38 * sign, .087)
+          b.brass.link(top, wing, .005 * s, kit.trim)
+          b.brass.link(bottom, wing, .005 * s, kit.trim)
+        }
+        b.rivet.add(onTube(.72, 0, .085), .022 * s, .022 * s, .022 * s, gilt)
       }
-      const face = onTube(0.72, 0, 0.085)
-      b.rivet.add(face, 0.022 * s, 0.022 * s, 0.022 * s, gilt)
       for (const angle of [-1.46, -0.83, -0.21, 0.41, 1.04, 1.67])
         b.rivet.add(onTube(0.91, angle, 0.086), 0.009 * s, 0.009 * s, 0.009 * s, bronze)
       // Pack the shafts in the local plane of the mouth. The bundle tips
@@ -389,7 +505,7 @@ export class StickmanRig {
           nock.subtract(along.scale(0.165 * s)),
           nock.subtract(along.scale(0.031 * s)),
           s,
-          tint,
+          a.id && x < 0 ? kit.vane : tint,
           roll,
         )
         // Dark serving, a narrow brass binding and the split horn nock.
@@ -433,8 +549,11 @@ export class StickmanRig {
           tilt = turn.multiply(tilt)
         }
         const size = s * (scout ? 0.86 : 1)
-        const width = size * (hunter ? 1.11 : 1)
-        const depth = size * (hunter ? 1.045 : 1)
+        // Broader on the free arm, leaving the harness shoulder and
+        // its rivet line in the original socket.
+        const flare = j < 0 ? pose.roll * .35 : 0
+        const width = size * (hunter ? 1.11 : 1) * (1 + flare)
+        const depth = size * (hunter ? 1.045 : 1) * (1 - flare * .42)
         const base = hunter ? (a.id === 1 ? 0x62504c : 0x52565d) : scout ? 0x613a22 : 0x523228
         b.pauldron.add(upper, width, size, depth, base, tilt)
         for (const point of rivetSeats) {
@@ -457,22 +576,31 @@ export class StickmanRig {
       }
       limbs.arm(a, j, upper, elbow, hand, axis, s, lowerGuard)
     }
+    const braceFall = (hand: Vector3, upper: Vector3, j: number) => {
+      const leading = j === this.collapseSide
+      const reach = leading ? .47 : .24
+      const target = againstWall(p(j * .32, leading ? .092 : .17, reach), .1)
+      const weight = leading ? ease((death - .14) / .26) : ease((death - .225) / .31)
+      Vector3.LerpToRef(hand, reachable(upper, target, .666 * s), weight, hand)
+    }
     if (assassin) {
       // Dual daggers stance with alternating left/right slash arcs and torso follow-through.
-      const { wind, arc, lift, brace, recoil } = stroke
+      const { wind, arc, lift, brace, recover, recoil } = stroke
       for (const j of [-1, 1]) {
         const upper = arm(j)
-        let hx = center + j * 0.405
-        let hy = chest - 0.135 + 0.051 * j * weight
-        let hz = lean + 0.31 + j * 0.082 * swing
-        let dirX = j * 0.36
-        let dirY = 0.61
-        let dirZ = 0.72
+        // Match the forward left guard in the close camera.
+        const parry = j < 0 ? 1 - brace : 0
+        let hx = center + j * 0.405 + 0.035 * parry
+        let hy = chest - 0.135 + 0.051 * j * weight - 0.046 * parry
+        let hz = lean + 0.31 + j * 0.082 * swing + 0.083 * parry
+        let dirX = j * 0.36 + 0.13 * parry
+        let dirY = 0.61 - 0.12 * parry
+        let dirZ = 0.72 + 0.09 * parry
         if (j === this.slashSide) {
           hx += j * (0.128 * wind - 0.74 * arc + 0.037 * recoil)
-          hy += 0.143 * wind + 0.058 * lift - 0.13 * arc + 0.034 * recoil
-          hz += -0.07 * wind + 0.21 * arc + 0.126 * lift - 0.078 * recoil
-          dirX += j * (0.18 * wind - 1.29 * arc + 0.14 * recoil)
+          hy += 0.143 * wind + 0.058 * lift - 0.13 * arc + 0.034 * recoil - 0.061 * recover
+          hz += -0.07 * wind + 0.21 * arc + 0.126 * lift - 0.078 * recoil - 0.036 * recover
+          dirX += j * (0.18 * wind - 1.29 * arc + 0.14 * recoil - 0.17 * recover)
           dirY += 0.16 * wind - 0.61 * arc + 0.18 * recoil
           dirZ += 0.2 * arc
         } else {
@@ -487,7 +615,7 @@ export class StickmanRig {
           intended.z = safe.z
         }
         const hand = reachable(upper, intended, 0.65 * s)
-        if (fall > 0) Vector3.LerpToRef(hand, p(j * 0.28, 0.14, 0.44 + j * 0.08), fall, hand)
+        if (fall > 0) braceFall(hand, upper, j)
         const pole = offset(j * 0.55, -0.85, -0.55)
         const elbow = hinge(upper, hand, pole, 0.328 * s, 0.342 * s)
         if (fall > 0) elbow.y = Math.max(elbow.y, 0.133 * s)
@@ -526,12 +654,18 @@ export class StickmanRig {
       const proximity = hit ? 1 - ease(Math.hypot(hit.point.x - a.x, hit.point.z - a.z) / s - 0.2) : 0
       this.tuck = Math.max(proximity, this.tuck * Math.exp(-dt * 10))
     }
-    const liftBow = 0.205 * guard + rest * (0.134 * carriage + 0.022 * breath)
+    // The same nock and grip drive both arms. Let the wrist settle
+    // against the ribcage as the archer relaxes, then recover the exact
+    // ballistic direction when drawing, including the short-shot pose.
+    const loose = rest * (1 - this.tuck)
+    const cradle = pose.cradle * loose
+    const flex = a.id ? .038 * Math.sin(t * 1.8 + a.id * 1.71) * planted : 0
+    const liftBow = shift + 0.205 * guard + rest * (0.134 * carriage + 0.022 * breath)
     const slope = (a.pitch * sight - 0.29 * (1 - sight) + liftBow - 0.05 * follow) * (1 - this.tuck)
-    const dir = offset(0.225 * (a.id ? rest : 1), Math.sin(slope), Math.cos(slope)).normalize()
+    const dir = offset(a.id ? (pose.roll - .32) * loose : .225, Math.sin(slope), Math.cos(slope)).normalize()
     const intendedGrip = p(
-      center + 0.38 - 0.028 * shoulder - this.tuck * 0.16,
-      chest - 0.233 + 0.32 * shoulder + Math.sin(slope) * 0.47 - this.tuck * 0.18 + 0.111 * guard,
+      center + (a.id ? .096 : .38) + cradle + flex - 0.028 * shoulder - this.tuck * 0.16,
+      chest - 0.233 + cradle * .64 - flex * .28 + 0.32 * shoulder + Math.sin(slope) * 0.47 - this.tuck * 0.18 + 0.111 * guard,
       lean +
         0.356 + 0.1 * guard +
         shoulder * (0.355 - 0.29 * (1 - Math.cos(slope))) -
@@ -543,27 +677,61 @@ export class StickmanRig {
       intendedGrip.z = safe.z
     }
     const grip = reachable(arm(-1), intendedGrip, 0.666 * s)
-    const nock = grip
-      .subtract(dir.scale((0.236 + 0.464 * charge) * s))
-      .addInPlace(offset(0.009, 0.067, 0).scale(s))
-    const drawTarget = nock.subtract(dir.scale(0.495 * recoil * s))
-    if (follow) drawTarget.addInPlace(offset(0.052, -0.043, 0).scale(follow * s))
-    const releaseHand = reachable(arm(1), drawTarget, 0.665 * s)
+    const cant = 0.41 + 1.65 * flex + ready * pose.cant - 0.11 * shoulder - 0.19 * carriage * rest - 0.132 * guard + 0.071 * follow
     const bowUp = offset(
-      (0.41 - 0.11 * shoulder - 0.19 * carriage * rest - 0.132 * guard + 0.071 * follow) * (1 - this.tuck),
+      cant * (1 - this.tuck),
       Math.cos(slope),
       -Math.sin(slope),
     ).normalize()
+    // Mount the arrow on the outside of the 24 mm leather wrap.
+    // Use the canted grip frame so the 7 mm shaft cannot sink through
+    // the handle when the archer lowers the bow or pitches up.
+    const shelf = Vector3.Cross(bowUp, dir).normalize()
+    Vector3.CrossToRef(dir, shelf, bowUp)
+    const nock = grip
+      .subtract(dir.scale((0.236 + 0.464 * charge) * s))
+      .addInPlace(bowUp.scale(.067 * s))
+      .addInPlace(shelf.scale(.033 * s))
+    const drawTarget = nock.subtract(dir.scale(0.495 * recoil * s))
+    if (follow) drawTarget.addInPlace(offset(0.052, -0.043, 0).scale(follow * s))
+    const releaseHand = reachable(arm(1), drawTarget, 0.665 * s)
     for (const j of [-1, 1]) {
       const upper = arm(j)
       const hand = j === -1 ? grip : releaseHand
-      if (fall > 0) Vector3.LerpToRef(hand, p(j * 0.26, 0.14, 0.46 + j * 0.083), fall, hand)
+      if (fall > 0) braceFall(hand, upper, j)
       const pole = j === -1 ? offset(-0.38, -1, 0.32) : offset(0.7, -0.95 + 0.48 * shoulder, -1.1)
       const elbow = hinge(upper, hand, pole, 0.328 * s, 0.342 * s)
       if (fall > 0) elbow.y = Math.max(elbow.y, 0.133 * s)
       sleeve(j, upper, elbow, hand, bowUp)
     }
-    if (close || !a.hp) return
+    // By .55s the rising dissolve has passed the flat bow, including
+    // the darkest fragments along the irregular edge.
+    if (close || death > .55) return
+    if (!a.hp) {
+      // Slip the unloaded bow out of the glove as the hands brace. Roll
+      // the limbs flat before the grip strikes stone, then let it bounce.
+      const release = ease((death - .095) / .295)
+      const roll = ease((death - .045) / .269)
+      const rebound = ease((death - .39) / .04) * (1 - ease((death - .43) / .065))
+      const landing = p(.03, .036 + .032 * rebound, .63 + .06 * rebound)
+      const dropped = lerp(grip, landing, release)
+      Vector3.LerpToRef(bowUp, offset(.98, 0, .2), roll, bowUp).normalize()
+      Vector3.LerpToRef(dir, offset(-.2, 0, .98), roll, dir).normalize()
+      // Keep the lower horn off the ground during a crouch. At a wall
+      // slide the loose bow back rather than shortening either limb.
+      dropped.y = Math.max(dropped.y, s * (.032 + .77 * bowUp.y))
+      if (this.maze) {
+        for (const end of [-1, 1]) {
+          const tip = dropped.add(bowUp.scale(.76 * end * s))
+          const safe = againstWall(tip.clone(), .12)
+          dropped.addInPlace(safe.subtractInPlace(tip))
+        }
+      }
+      nock.copyFrom(dropped).subtractInPlace(dir.scale(.236 * s)).addInPlace(bowUp.scale(.067 * s))
+      bowContact(b, dropped, bowUp, dir, s, death, this.maze)
+      drawBow(b, dropped, nock, dir, bowUp, a, s)
+      return
+    }
     this.arrowTip = drawBow(b, grip, nock, dir, bowUp, a, s)
   }
 }

@@ -97,6 +97,38 @@ it.each([0, 1, 2, 3, 4, 5, 6, 7])('keeps the near eye and the face covering visi
     return first(new Ray(point.add(axis), axis.negate()))
   }
   const face = parts.gaze.mesh.thinInstanceGetWorldMatrices()[0]
+  // The oblique crease below the nose is deeper than the cheek folds.
+  // Inspect the centre separately, including the tip and both flanks.
+  for (const x of [-.006, 0, .006]) {
+    for (let y = -.014; y >= -.048; y -= .001) {
+      for (const angle of [-.35, 0, .35]) {
+        const surface = front(new V(x, y, .13), angle)
+        if (surface !== parts.veil.mesh.name)
+          throw Error(`Nose protrusion on ${id} at ${x}, ${y}, angle ${angle}: ${surface}`)
+      }
+    }
+  }
+  // Measure the two corneal openings *after* the outfit's independent
+  // width and height scaling. A small difference in lid tension is fine,
+  // but the centreline must not tilt or shift the apparent gaze.
+  const mesh = parts.gaze.mesh
+  const p = mesh.getVerticesData('position')!
+  const uv = mesh.getVerticesData('uv')!
+  const bounds = [-1, 1].map(side => {
+    const heights: number[] = []
+    for (let i = 0; i < p.length / 3; i++) {
+      if (uv[2 * i] < 1.5 || uv[2 * i] > 3.5 || Math.abs(p[3 * i] - side * .035) > .0001) continue
+      heights.push(V.TransformCoordinates(V.FromArray(p, i * 3), face).y)
+    }
+    const min = Math.min(...heights), max = Math.max(...heights)
+    expect(max - min).toBeGreaterThan(.008)
+    expect(max - min).toBeLessThan(.014)
+    return { centre: (max + min) / 2, span: max - min }
+  })
+  expect(bounds[0].centre).toBeCloseTo(bounds[1].centre, 6)
+  const difference = Math.abs(bounds[0].span - bounds[1].span)
+  expect(difference).toBeGreaterThan(.0002)
+  expect(difference).toBeLessThan(.0008)
   if (id === 1) {
     // The temple sash reaches around both the brow and raised rear seam.
     for (const angle of [0, Math.PI]) {
@@ -111,6 +143,18 @@ it.each([0, 1, 2, 3, 4, 5, 6, 7])('keeps the near eye and the face covering visi
     expect(front(eye, 0)).toBe(parts.gaze.mesh.name)
     expect(front(eye, side * 0.7)).toBe(parts.gaze.mesh.name)
     expect(front(new V(side * 0.04, -0.052, 0.12), 0)).toBe(parts.veil.mesh.name)
+    // Cross the cheek downwards in 2 mm steps. A raised veil must leave
+    // the eye clear, with neither a hole nor exposed skin below the hem.
+    for (const angle of [0, side * .54]) {
+      let covered = false
+      for (let y = eye.y; y >= -.046; y -= .002) {
+        const surface = front(new V(eye.x, y, eye.z), angle)
+        if (surface === parts.veil.mesh.name) covered = true
+        else if (covered || surface !== parts.gaze.mesh.name)
+          throw Error(`Broken veil seam on ${id}, angle ${angle}, y ${y}: ${surface}`)
+      }
+      expect(covered).toBe(true)
+    }
   }
 })
 
@@ -212,6 +256,58 @@ it('staggers blinks on the simulation clock and reopens after a brief hold', () 
   expect(blinkAt(1, 106 * STEP)).toBe(0)
   expect(blinkAt(1, 113 * STEP)).toBe(1)
   expect(blinkAt(1, 123 * STEP)).toBe(0)
+})
+
+it('blends both outer eyelid rows back into the cheek and brow pigmentation', () => {
+  const { gaze } = clothes().parts
+  const p = gaze.mesh.getVerticesData('position')!
+  const c = gaze.mesh.getVerticesData('color')!
+  const uv = gaze.mesh.getVerticesData('uv')!
+  const skin: number[] = []
+  let checked = 0
+  for (let i = 0; i < p.length / 3; i++) {
+    if (uv[i * 2] < 1.5 && c[i * 4 + 3] === 1) skin.push(i)
+  }
+  for (let i = 0; i < p.length / 3; i++) {
+    if (uv[i * 2] < 3.5 || Math.abs(c[i * 4 + 3]) > 1e-7) continue
+    let nearest = -1, distance = Infinity
+    for (const j of skin) {
+      const d = (p[i * 3] - p[j * 3]) ** 2 + (p[i * 3 + 1] - p[j * 3 + 1]) ** 2
+      if (d < distance) {
+        distance = d
+        nearest = j
+      }
+    }
+    expect(nearest).toBeGreaterThanOrEqual(0)
+    for (let k = 0; k < 3; k++) expect(Math.abs(c[i * 4 + k] - c[nearest * 4 + k])).toBeLessThan(.05)
+    checked++
+  }
+  expect(checked).toBeGreaterThan(100)
+})
+
+it('keeps the corneal waterline on the lower margin of both eyes', () => {
+  const { gaze } = clothes().parts
+  const positions = gaze.mesh.getVerticesData('position')!
+  const uv = gaze.mesh.getVerticesData('uv')!
+  // Reconstruct the same normalised height used by eyePigment. The
+  // moving pupil must not pull the waterline along or flip one eye.
+  for (const side of [-1, 1]) {
+    const column = []
+    for (let i = 0; i < positions.length / 3; i++) {
+      if (uv[2 * i] < 1.5 || uv[2 * i] > 3.5) continue
+      if (Math.abs(positions[3 * i] - side * .035) > .0001) continue
+      const rise = (uv[2 * i + 1] - .545) / (.77 * .065) + .5
+      column.push({ y: positions[3 * i + 1], rise })
+    }
+    column.sort((a, b) => a.y - b.y)
+    expect(column.length).toBeGreaterThan(8)
+    expect(column[0].rise).toBeCloseTo(0, 4)
+    expect(column.at(-1)!.rise).toBeCloseTo(1, 4)
+    for (let i = 1; i < column.length; i++) expect(column[i].rise).toBeGreaterThan(column[i - 1].rise)
+    const wet = column.find((p) => Math.abs(p.rise - .125) < .04)!
+    expect(wet.y).toBeGreaterThan(.001)
+    expect(wet.y).toBeLessThan(.004)
+  }
 })
 
 it('both front-facing lids cover the cornea at the closed frame', () => {

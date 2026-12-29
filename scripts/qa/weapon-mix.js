@@ -4,12 +4,12 @@
   const { SoundEngine } = await import('/src/audio/SoundEngine.ts')
   const { GameSimulation } = await import('/src/core/GameSimulation.ts')
   const { center } = await import('/src/core/maze.ts')
-  const { SIZE, FULL_SPEED } = await import('/src/config/balance.ts')
+  const { SIZE, FULL_SPEED, MATCH_TIME, STEP } = await import('/src/config/balance.ts')
   const db = (power) => Math.round(100 * Math.log10(Math.max(1e-16, power))) / 10
-  const cases = ['blade-left', 'blade-right', 'impact-left', 'impact-right', 'boot-left', 'boot-right', 'hit', 'break', 'crowd']
+  const cases = ['blade-left', 'blade-right', 'impact-left', 'impact-right', 'boot-left', 'boot-right', 'hit', 'break', 'crowd', 'chain', 'clutch', 'escapement', 'narrowWin']
 
   async function render(rate, name) {
-    const graph = new OfflineAudioContext(2, Math.round(rate * 0.55), rate)
+    const graph = new OfflineAudioContext(2, Math.round(rate * (name === 'narrowWin' ? 1.15 : 0.55)), rate)
     const sound = new SoundEngine()
     const game = new GameSimulation(89, false, 'assassin')
     const tile = Math.floor(SIZE / 2) * (SIZE + 1)
@@ -39,7 +39,20 @@
     const hurt = { type: 'hurt', actor: 1, source: 0, x, z: z + 1.3, value: 2 }
     const hit = { x: x + side * ear.radius, y: 1.3, z }
     const damage = { type: 'hurt', actor: 0, source: 3, x, z, value: 1, hit }
-    if (name.startsWith('boot')) sound.footfall(ear, 1, sound.room, undefined, side === 1)
+    if (name === 'chain' || name === 'clutch') {
+      ear.hp = name === 'clutch' ? 1 : 5
+      game.tick = 600
+      const kill = { type: 'kill', actor: 1, source: 0, x, z: z + 1.3 }
+      if (name === 'chain') game.history.update(500, game.actors, [kill])
+      game.events.push(swing, { ...hurt, lethal: true }, kill)
+      game.history.update(game.tick, game.actors, game.events)
+      sound.update(game)
+    } else if (name === 'escapement' || name === 'narrowWin') {
+      game.tick = Math.round((MATCH_TIME - (name === 'escapement' ? 3 : 0)) / STEP)
+      ear.xp += 2
+      sound.update(game)
+      if (name === 'narrowWin') sound.end(true)
+    } else if (name.startsWith('boot')) sound.footfall(ear, 1, sound.room, undefined, side === 1)
     else game.events.push(name.startsWith('impact') ? damage : swing)
     if (name === 'hit') game.events.push(hurt)
     if (name === 'crowd') {
@@ -62,7 +75,7 @@
     for (const event of game.events) sound.play(event, ear)
     const voices = sound.voices.size
     const pcm = await graph.startRendering()
-    sound.room.branches.dispose()
+    sound.room?.branches.dispose()
     const left = pcm.getChannelData(0), right = pcm.getChannelData(1)
     let peak = 0, clips = 0
     for (const channel of [left, right]) {
@@ -92,7 +105,7 @@
       tests[name] = trial
       rows.push(trial)
       const boot = name.startsWith('boot')
-      if (trial.clips || trial.peakDb > -2 || trial.rmsDb < (boot ? -55 : -45))
+      if (trial.clips || trial.peakDb > -2 || trial.rmsDb < (boot || name === 'escapement' ? -55 : -45))
         throw Error('Mix level: ' + JSON.stringify(trial))
       if (name.endsWith('left') || name.endsWith('right')) {
         const hand = name.endsWith('left') ? -1 : 1

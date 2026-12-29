@@ -11,6 +11,7 @@ import { atelier, type Parts } from './Atelier'
 import { StickmanRig } from './StickmanRig'
 import { buildRuins } from './Ruins'
 import { createSky } from './Sky'
+import { createTreeline } from './Treeline'
 import { Lighting } from './Lighting'
 import { contactDelay } from './BladeStroke'
 import { Effects } from './Effects'
@@ -69,6 +70,7 @@ function* assemble(
   skylight.groundColor.set(0.22, 0.31, 0.46)
   skylight.intensity = 0.8
   const horizon = createSky(scene, game.actors[0].yaw)
+  createTreeline(scene)
   const glow = new GlowLayer('aura', scene, { mainTextureRatio: 0.5, blurKernelSize: 52 })
   glow.intensity = 0.55
   const light = new Lighting(scene, game, horizon)
@@ -95,7 +97,7 @@ function* assemble(
   glow.addIncludedOnlyMesh(scarf.mesh)
   yield
   const effects = new Effects(scene, game, glow)
-  const relics = new Relics(scene, game, glow, horizon)
+  const relics = new Relics(scene, game, glow, horizon, light.lamps)
   glow.customEmissiveColorSelector = (mesh, _sub, _mat, out) => {
     const color = emissive[mesh.name]
     if (color) out.set(color[0], color[1], color[2], 1)
@@ -176,13 +178,17 @@ export class WorldScene {
       // Cleaves resolve within this tick. A single rebound, even for
       // multiple targets, with a sharper check against hard armour.
       let resistance = 0
+      let contact: number | undefined
       for (const hit of this.game.events) {
-        if (hit.type === 'hurt' && hit.source === e.actor)
+        if (hit.type === 'hurt' && hit.source === e.actor) {
+          const delay = contactDelay(e, e.yaw ?? 0, side, hit)
+          contact = Math.min(contact ?? delay, delay)
           resistance = Math.max(resistance, hit.armorLost ? 1 : 0.58)
+        }
       }
-      rigs[e.actor].slash(this.game.time, side, resistance)
+      rigs[e.actor].slash(this.game.time, side, resistance, contact)
       if (e.actor === 0 && (this.playerRole === 'assassin' || this.game.actors[0].role === 'assassin')) {
-        this.ensureDaggers(assets).slash(this.game.time, side, resistance)
+        this.ensureDaggers(assets).slash(this.game.time, side, resistance, contact)
       }
     }
     if ((e.type === 'hurt' || e.type === 'kill') && e.source !== undefined) {
@@ -234,7 +240,11 @@ export class WorldScene {
     this.contacts.length = waiting
     const activeRole = pose[0].role
     this.playerRole = activeRole
-    for (const a of pose) rigs[a.id].render(parts, time, dt, distance, scarf, limbs, coat, a, alpha, closeMix)
+    for (const a of pose) {
+      const rig = rigs[a.id]
+      rig.render(parts, time, dt, distance, scarf, limbs, coat, a, alpha, closeMix, light)
+      if (a.id && a.charging && rig.arrowTip) effects.sightGlint(pose[0], a, rig.arrowTip)
+    }
     const weaponMix = warming ? 1 : closeMix
     light.update(pose, rigs[0].arrowTip, weaponMix > 0)
     if (activeRole === 'assassin') {
@@ -251,7 +261,7 @@ export class WorldScene {
     ground.render(pose[0], alpha)
     wards.render(pose)
     for (const batch of Object.values(parts)) batch.flush()
-    effects.render(dt, rigs[0].arrowTip, alpha, closeMix)
+    effects.render(dt, rigs[0].arrowTip, alpha, closeMix, assets.daggers)
     relics.render()
   }
 }

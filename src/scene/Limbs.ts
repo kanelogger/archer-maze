@@ -12,6 +12,8 @@ import { patterns } from './Doublet'
 import { garmentIndices, garmentNormals } from './GarmentNormals'
 import type { Lighting } from './Lighting'
 
+type LegCut = 'hunter' | 'ranger' | 'scout'
+const legCuts: LegCut[] = patterns.map(p => p.hunter ? 'hunter' : p.scout ? 'scout' : 'ranger')
 type Finish = 'cloth' | 'leather' | 'brass'
 type Section = [x: number, y: number, z: number, radiusX: number, radiusZ: number, color?: number]
 type Options = {
@@ -45,6 +47,8 @@ const sleeveDyes = patterns.map(({ dye }) => [
   0.14 + 0.81 * ((dye & 255) / 255),
 ])
 
+const trouserDyes = sleeveDyes.map(([red, green, blue]) => [1.17 * red, green, 0.82 * blue])
+
 // The pattern is built once in a neutral pose. Positive Y points from the hinge
 // to the shoulder/hip. The glove and foot patterns have their own local frame.
 class Pattern {
@@ -58,7 +62,7 @@ class Pattern {
   readonly corrections: number[] = []
   private seams: number[] = []
 
-  constructor(readonly sleeve = false) {}
+  constructor(readonly cloth?: 'sleeve' | 'trouser') {}
 
   loft(
     rows: Section[],
@@ -172,7 +176,7 @@ class Pattern {
   }
 
   // A small bevel on each rim gives belts and cuffs a thickness under grazing light.
-  belt(y: number, w: number, d: number, thickness: number, tone: number, sides: number, tilt = 0) {
+  belt(y: number, w: number, d: number, thickness: number, tone: number, sides: number, tilt = 0, cross = 0) {
     const band = this.positions.length
     const a = y + thickness / 2,
       b = y - thickness / 2
@@ -186,9 +190,9 @@ class Pattern {
       ],
       { sides, tone, axis: down },
     )
-    if (tilt) {
+    if (tilt || cross) {
       for (let i = band; i < this.positions.length; i += 3)
-        this.positions[i + 1] += tilt * this.positions[i + 2]
+        this.positions[i + 1] += tilt * this.positions[i + 2] + cross * this.positions[i]
     }
   }
 
@@ -250,8 +254,8 @@ const armSections = [
   0.054, 0.044, 0.034, 0.023, 0.011, 0, -0.015, -0.033, -0.055, -0.083, -0.116,
 ]
 
-function sleeve(isArm: boolean, near: boolean, side: number, lowerGuard = false) {
-  const cloth = new Pattern(isArm)
+function sleeve(isArm: boolean, near: boolean, side: number, lowerGuard = false, cut: LegCut = 'ranger') {
+  const cloth = new Pattern(isArm ? 'sleeve' : 'trouser')
   const upper = isArm ? 0.328 : 0.445
   const width = isArm ? 0.072 : 0.096
   const rows: Section[] = []
@@ -261,7 +265,9 @@ function sleeve(isArm: boolean, near: boolean, side: number, lowerGuard = false)
     const t = (upper - y) / (upper + 0.116)
     const muscle = 1 + 0.12 * Math.sin(t * 5.3) - 0.04 * t
     const taper = 1 - 0.27 * clamp((-y - 0.039) / 0.055, 0, 1)
-    const radius = width * muscle * taper
+    const ease = cut === 'hunter' ? .05 : cut === 'scout' ? .13 : 0
+    const slack = ease * Math.exp(-(((y - .065) / .075) ** 2))
+    const radius = width * muscle * taper * (1 + slack)
     const front = isArm ? -0.006 : 0.007
     rows.push([
       side * 0.005 * Math.sin(t * Math.PI),
@@ -273,7 +279,7 @@ function sleeve(isArm: boolean, near: boolean, side: number, lowerGuard = false)
   }
   cloth.loft(rows, {
     sides: near ? 18 : 10,
-    tone: isArm ? linen : trouser,
+    tone: isArm ? linen : cut === 'hunter' ? 0x282f47 : cut === 'scout' ? 0x413b42 : trouser,
     axis: down,
     gather: near ? 0.061 : 0.041,
     crease: (isArm ? 1 : -1) * (side < 0 ? 0.74 : 1.12),
@@ -282,7 +288,25 @@ function sleeve(isArm: boolean, near: boolean, side: number, lowerGuard = false)
   return cloth.finish(isArm ? 'arm' : 'leg')
 }
 
-function guards(isArm: boolean, side: number, near: boolean) {
+// Dye wear is baked into the bind pose. Damp soil collects in the low
+// seams, while raised toe caps and high creases expose the lighter hide.
+function weather(leather: Pattern, cut: LegCut, sole: boolean) {
+  const p = leather.positions, c = leather.colors
+  const dust = cut === 'scout' ? .58 : cut === 'ranger' ? .38 : .2
+  for (let i = 0, j = 0; i < p.length; i += 3, j += 4) {
+    const x = p[i], y = p[i+1] + (sole ? 0 : .429), z = p[i+2]
+    const grain = .5 + .23 * Math.sin(53*x + 62*z) + .27 * Math.cos(41*y - 30*z + 13*x)
+    const scuff = sole ? clamp((z - .107) / .066, 0, 1) : clamp((z - .028) / .038, 0, 1)
+    const wet = clamp((.123 - y) / .22, 0, 1)
+    const wear = grain * (.17 * scuff + dust * wet)
+    const shade = 1 - .48 * wet + .13 * grain
+    c[j] = c[j] * shade + .43 * wear
+    c[j+1] = c[j+1] * shade + .30 * wear
+    c[j+2] = c[j+2] * shade + .19 * wear
+  }
+}
+
+function guards(isArm: boolean, side: number, near: boolean, cut: LegCut = 'ranger') {
   const hidework = new Pattern(),
     metal = new Pattern()
   const sides = near ? 16 : 10
@@ -319,7 +343,18 @@ function guards(isArm: boolean, side: number, near: boolean) {
         [0, -0.418, 0, 0.053, 0.066],
         [0, -0.446, 0, 0.051, 0.063],
       ]
-  hidework.loft(rows, { sides, tone: isArm ? hide : boot, axis: down, gather: isArm ? 0.013 : 0.036 })
+  const hunter = cut === 'hunter', scout = cut === 'scout'
+  if (!isArm) {
+    for (const row of rows) {
+      const calf = clamp((row[1] + .32) / .19, 0, 1)
+      row[3] *= 1 + calf * (hunter ? .105 : scout ? -.054 : 0)
+      row[4] *= 1 + calf * (hunter ? .064 : scout ? -.045 : 0)
+      if (hunter && row[1] > -.1) row[1] += .018
+      if (scout && row[1] > -.1) row[1] -= .014
+    }
+  }
+  const shaft = hunter ? 0x34272a : scout ? 0x765035 : boot
+  hidework.loft(rows, { sides, tone: isArm ? hide : shaft, axis: down, gather: isArm ? .013 : scout ? .055 : .036 })
   if (isArm) {
     hidework.belt(-0.087, 0.079, 0.078, 0.031, dark, sides)
     hidework.belt(-0.271, 0.05, 0.047, 0.034, dark, sides)
@@ -359,18 +394,44 @@ function guards(isArm: boolean, side: number, near: boolean) {
       metal.belt(-0.241, 0.053, 0.051, 0.0045, brass, sides)
     }
   } else {
-    hidework.belt(-0.074, 0.096, 0.098, 0.04, hide, sides)
-    hidework.belt(-0.152, 0.087, 0.098, 0.027, dark, sides, 0.19)
-    hidework.belt(-0.269, 0.065, 0.079, 0.023, dark, sides, -0.2)
-    hidework.belt(-0.374, 0.063, 0.07, 0.03, hide, sides)
-    metal.belt(-0.062, 0.097, 0.099, 0.006, brass, sides)
-    if (near) {
-      for (const [y, w, tilt] of [
-        [-0.152, 0.089, 0.19],
-        [-0.269, 0.067, -0.2],
-        [-0.374, 0.065, 0],
-      ]) {
-        const at = (i: number, j: number) => [side * w, y + i + j * tilt, j]
+    // Equal topology across cuts. Hunters have a broad reinforced cuff;
+    // scouts tie crossed linen wraps, rangers wear two narrower straps.
+    const cuff = hunter ? -.056 : scout ? -.091 : -.074
+    const rim = hunter ? .107 : scout ? .091 : .096
+    const strap = hunter ? 0x865332 : scout ? 0xc49a62 : 0x573027
+    const cross = side * (scout ? .61 : hunter ? .07 : .22)
+    const bands = [
+      [scout ? -.18 : -.152, hunter ? .096 : scout ? .084 : .087, hunter ? .105 : .098, .19, cross],
+      [scout ? -.234 : -.269, .068, .081, -.2, -cross],
+      [-.374, .063, .07, 0, 0],
+    ]
+    hidework.belt(cuff, rim, rim + .002, hunter ? .055 : .04, hunter ? 0x694432 : hide, sides)
+    metal.belt(cuff + (hunter ? .021 : .012), rim + .001, rim + .003,
+      hunter ? .011 : .006, scout ? 0x9a7248 : brass, sides)
+    for (const [y, w, d, tilt, slope] of bands) {
+      const ankle = y === -.374
+      const start = hidework.positions.length
+      hidework.belt(y, w, d, ankle ? .03 : scout ? .034 : .025, ankle ? hide : strap, sides, tilt, slope)
+      // A diagonal band spans more than one calf section. Fit both the
+      // buckle and bevel to the shaft taper, including its offset at the back.
+      const fit = (p: number[], i: number) => {
+        const h = p[i+1]
+        let j = 1
+        while (j < rows.length - 1 && h < rows[j][1]) j++
+        const hi = rows[j-1], lo = rows[j]
+        const t = clamp((h - hi[1]) / (lo[1] - hi[1]), 0, 1)
+        const gap = scout && slope * side < 0 ? .008 : .004
+        p[i] *= (hi[3] + (lo[3] - hi[3]) * t + gap) / w
+        p[i+2] *= (hi[4] + (lo[4] - hi[4]) * t + gap) / d
+        p[i+2] += hi[2] + (lo[2] - hi[2]) * t
+      }
+      for (let i = start; i < hidework.positions.length; i += 3) fit(hidework.positions, i)
+      if (near) {
+        const at = (i: number, j: number) => {
+          const p = [side * (w + .002), y + i + j * tilt + side * w * slope, j]
+          fit(p, 0)
+          return p
+        }
         const a = at(0.019, -0.016),
           b = at(0.019, 0.016),
           c = at(-0.019, 0.016),
@@ -378,6 +439,8 @@ function guards(isArm: boolean, side: number, near: boolean) {
         metal.cord([a, b, c, d, a], 0.0037, gilt, V.Right())
         metal.cord([at(0, -0.016), at(0, 0.011)], 0.0025, brass, V.Right())
       }
+    }
+    if (near) {
       // Raised back seam under the straps.
       hidework.cord(
         [
@@ -406,13 +469,14 @@ function guards(isArm: boolean, side: number, near: boolean) {
       }
     }
   }
+  if (!isArm) weather(hidework, cut, false)
   const binding = isArm ? 'arm' : 'leg'
   return { leather: hidework.finish(binding), brass: metal.finish(binding) }
 }
 
 // A boot is lofted from heel to toe with a separate flat sole, raised heel,
 // welt and instep. Its local origin is the ankle rather than the sole.
-function shoe(side: number, near: boolean) {
+function shoe(side: number, near: boolean, cut: LegCut) {
   const leather = new Pattern()
   const sides = near ? 16 : 10
   const sections: Section[] = [
@@ -430,7 +494,29 @@ function shoe(side: number, near: boolean) {
     [-side * 0.018, -0.027, 0.206, 0.03, 0.025],
     [-side * 0.02, -0.026, 0.214, 0.002, 0.009],
   ]
-  leather.loft(sections, { sides, tone: boot, axis: front, square: 0.82, gather: 0.025 })
+  // Widen the hunter's forefoot into a box toe. A light scout shoe
+  // tapers early towards the big toe. Keep the ball pivot, heel, contact
+  // plane and maximum reach unchanged in both levels of detail.
+  const hunter = cut === 'hunter', scout = cut === 'scout'
+  const upper = hunter ? 0x49302a : scout ? 0x6d442c : boot
+  for (const row of sections) {
+    const z = row[2]
+    const ball = clamp((z - .055) / .07, 0, 1)
+    const toe = clamp((z - .145) / .055, 0, 1)
+    row[3] *= 1 + (hunter ? .12 * ball + .45 * toe : scout ? -.1 * ball - .14 * toe : 0)
+    row[0] += side * toe * (hunter ? .01 : scout ? -.005 : 0)
+    // Turn the rounded upper under the raised toe welt. Leaving the
+    // original small end cap at instep height opens a horizontal slit.
+    if (z > .2) {
+      row[1] -= z > .21 ? .016 : .004
+      row[4] += z > .21 ? .012 : .002
+    }
+    const crown = ball * (hunter ? .006 : scout ? -.003 : .001)
+    row[1] += crown
+    row[4] += crown
+    if (z >= .129) row[5] = hunter ? 0x755039 : scout ? 0x855737 : 0x54382c
+  }
+  leather.loft(sections, { sides, tone: upper, axis: front, square: hunter ? .68 : scout ? .95 : .82, gather: .025 })
   const sole: Section[] = sections.map(([x, , z, w]) => {
     const up = Math.max(0, z - 0.142) ** 2 * 2.7 + Math.max(0, 1 - Math.abs(z - 0.042) * 20) * 0.012
     return [x, -0.081 + up, z, w + 0.004, 0.017]
@@ -441,7 +527,7 @@ function shoe(side: number, near: boolean) {
       sole.map(([x, y, z, w]) => [x, y + 0.013, z, w + 0.0005, 0.0024]),
       {
         sides,
-        tone: 0x392319,
+        tone: hunter ? 0x916541 : scout ? 0x604230 : 0x533328,
         square: 0.69,
         axis: front,
       },
@@ -485,11 +571,12 @@ function shoe(side: number, near: boolean) {
           [0.04, y - 0.011, z + 0.008],
         ],
         0.0037,
-        welt,
+        scout ? 0xb68954 : welt,
         front,
       )
     }
   }
+  weather(leather, cut, true)
   return leather.finish('shoe')
 }
 
@@ -569,28 +656,38 @@ function glove(side: number, near: boolean) {
 }
 
 function wardrobe(near: boolean) {
-  const left = -1,
-    right = 1
-  return [left, right].map((side) => ({
-    thigh: sleeve(false, near, side),
-    arm: sleeve(true, near, side),
-    guardedArm: sleeve(true, near, side, true),
-    boot: shoe(side, near),
-    glove: glove(side, near),
-    legwear: guards(false, side, near),
-    vambrace: guards(true, side, near),
-  }))
+  return [-1, 1].map(side => {
+    const legs = (cut: LegCut) => ({
+      thigh: sleeve(false, near, side, false, cut),
+      boot: shoe(side, near, cut),
+      legwear: guards(false, side, near, cut),
+    })
+    return {
+      hunter: legs('hunter'),
+      ranger: legs('ranger'),
+      scout: legs('scout'),
+      arm: sleeve(true, near, side),
+      guardedArm: sleeve(true, near, side, true),
+      glove: glove(side, near),
+      vambrace: guards(true, side, near),
+    }
+  })
 }
 
 type Wardrobe = ReturnType<typeof wardrobe>
+// Only CPU patterns are shared. Stream.append consumes the scratch skin
+// matrices synchronously, and each match owns its own GPU buffers.
+let nearbyPatterns: Wardrobe | undefined
+let distantPatterns: Wardrobe | undefined
 
 function pieces(set: Wardrobe, finish: Finish) {
+  // All three leg cuts share the same ring counts and index budget.
   return set.flatMap((s) =>
     finish === 'cloth'
-      ? [s.thigh, s.arm]
+      ? [s.ranger.thigh, s.arm]
       : finish === 'leather'
-        ? [s.legwear.leather, s.vambrace.leather, s.boot, s.glove]
-        : [s.legwear.brass, s.vambrace.brass],
+        ? [s.ranger.legwear.leather, s.vambrace.leather, s.ranger.boot, s.glove]
+        : [s.ranger.legwear.brass, s.vambrace.brass],
   )
 }
 
@@ -789,8 +886,9 @@ class Stream {
       // Store the owner in the stream only. Templates are shared by all actors.
       const alpha = 1 - (actorId + 1) / 16
       const end = this.vertices * 4
-      if (actorId && piece instanceof Pattern && piece.sleeve) {
-        const [red, green, blue] = sleeveDyes[actorId]
+      if (actorId && piece instanceof Pattern && piece.cloth) {
+        const dyes = piece.cloth === 'trouser' ? trouserDyes : sleeveDyes
+        const [red, green, blue] = dyes[actorId]
         for (let i = base * 4; i < end; i += 4) {
           this.colors[i] *= red
           this.colors[i + 1] *= green
@@ -865,8 +963,9 @@ export class Limbs {
   private readonly cloth: Stream
   private readonly leather: Stream
   private readonly brass: Stream
-  private readonly high = wardrobe(true)
-  private readonly low = wardrobe(false)
+  private readonly high = (nearbyPatterns ??= wardrobe(true))
+  private readonly low = (distantPatterns ??= wardrobe(false))
+  private readonly nearby: boolean[] = []
   private readonly pose = new Palette()
   private readonly sling = new Sling()
 
@@ -890,7 +989,13 @@ export class Limbs {
   }
 
   private outfit(actor: Actor, side: number) {
-    const set = distanceSq(this.game.actors[0], actor) < 64 ? this.high : this.low
+    // A detail switch rebuilds the shared index, colour and UV streams.
+    // Keep the high-detail kit until the opponent has taken a full step
+    // away. Otherwise small changes in the chase distance resend all three.
+    const radius = this.nearby[actor.id] ? 8.6 : 8
+    const near = distanceSq(this.game.actors[0], actor) < radius * radius
+    this.nearby[actor.id] = near
+    const set = near ? this.high : this.low
     return set[side < 0 ? 0 : 1]
   }
 
@@ -901,7 +1006,7 @@ export class Limbs {
   }
 
   leg(actor: Actor, side: number, hip: V, knee: V, ankle: V, toe: Quaternion, scale: number): void {
-    const gear = this.outfit(actor, side)
+    const gear = this.outfit(actor, side)[legCuts[actor.id]]
     const right = new V(Math.cos(actor.yaw), 0, -Math.sin(actor.yaw))
     const y = V.Up().applyRotationQuaternionInPlace(toe)
     this.pose.bend(hip, knee, ankle, right, scale, 0.445, 0.429, y)

@@ -89,6 +89,7 @@
   transform: translateY(var(--drop, 0px));
   transition: background-color .18s, border-color .18s, box-shadow .18s;
 }
+#hud .standings.compact { visibility: hidden }
 #hud .standings.clear {
   background-color: #06162b40; border-color: #a7c5d82b;
   box-shadow: none;
@@ -293,3 +294,20 @@
   #hud .vitals { top: 0; margin-top: var(--pad) }
   #hud .hearts { margin-bottom: 10em }
 }
+
+#hud .goal-tip b, #hud .finisher b { color: var(--gold) }
+#hud .finisher b { border-right: 1px solid #ffdc805c; padding-right: .48em }
+#hud .level em { color: #fff0cb; font-size: .93em; font-style: normal; white-space: nowrap }
+#hud .clock.urgent + .level { font-size: .83em }
+@media (max-width: 900px) {
+  #hud .clock.urgent + .level strong { display: none }
+}
+
+/* Keep the clock legible over a close opponent without displacing
+   other HUD elements. Holding M always restores the full map. */
+#hud .score.yielding { border-color: transparent; background: none; box-shadow: none }
+#hud .score.yielding .clock { transform: translateY(-.34em) scale(.72); filter: drop-shadow(0 1px 2px #041225) }
+#hud .goal-tip.yielding, #hud .score.yielding .level, #hud .score.yielding .xp-track { visibility: hidden }
+#hud .radar { transition: opacity 90ms linear }
+#hud .radar.yielding { opacity: .23 }
+#hud .expanded .radar { opacity: 1; transition: none }

@@ -15,6 +15,11 @@ export class MatchHistory {
   hits = 0
   hitTargets = 0
   powers = 0
+  chain = 0
+  bestChain = 0
+  bestChainAt = 0
+  clutch = false
+  private lastKillTick = -Infinity
   private balance = LEVELS[0]
   private slashHit = true
 
@@ -27,7 +32,19 @@ export class MatchHistory {
   }
 
   update(tick: number, actors: Actor[], events: GameEvent[]) {
+    this.clutch = false
     for (const e of events) {
+      // One uninterrupted life. A stray arrow can still earn a kill
+      // after death, but it cannot start a streak for the next life.
+      if (e.type === 'kill' && e.source === 0 && actors[0].hp > 0) {
+        this.clutch = actors[0].hp === 1 && !actors[0].armor
+        this.chain = tick - this.lastKillTick <= Math.round(5 / STEP) ? this.chain + 1 : 1
+        this.lastKillTick = tick
+        if (this.chain > this.bestChain) {
+          this.bestChain = this.chain
+          this.bestChainAt = Math.ceil(tick * STEP)
+        }
+      }
       if (e.type === 'slash' && !e.actor) {
         this.slashes++
         this.slashHit = false
@@ -58,6 +75,8 @@ export class MatchHistory {
           this.peak = Math.max(this.balance, this.peak)
           break
         case 'kill':
+          this.chain = 0
+          this.lastKillTick = -Infinity
           this.deaths.push(tick * STEP)
           this.lost += this.balance - LEVELS[0]
           this.balance = LEVELS[0]

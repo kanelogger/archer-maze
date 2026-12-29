@@ -10,6 +10,11 @@ export interface WallPan {
 
 const shortest = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
 
+// Positive Z is behind the stationary Web Audio listener.
+export function directCutoff(range: number, z: number) {
+  return 15500 - 370 * range - 4200 * Math.max(0, z / Math.max(range, 1))
+}
+
 /** A contact stays where it happened, even when the archer runs away.
  * Only the listener moves. Never consult an opponent's live coordinates. */
 export class ListenerMotion {
@@ -18,17 +23,22 @@ export class ListenerMotion {
   private lastZ: number
   private yaw: number
   private scheduled: number
+  private cutoff: number
 
   constructor(
     private readonly origin: Vec2,
     ear: Actor,
     private readonly panner: PannerNode,
     private readonly onset: number,
+    private readonly frequency: AudioParam,
+    private readonly ceiling: number,
+    private readonly height: number,
   ) {
     this.yaw = ear.yaw
     this.lastX = ear.x
     this.lastZ = ear.z
     this.scheduled = onset
+    this.cutoff = frequency.value
   }
 
   update(maze: Maze, ear: Actor, now: number) {
@@ -36,7 +46,8 @@ export class ListenerMotion {
     const dx = this.origin.x - ear.x,
       dz = this.origin.z - ear.z
     const radius = Math.hypot(dx, dz)
-    if (radius >= VISION || !hasLineOfSight(maze, ear, this.origin)) return false
+    const range = Math.hypot(radius, this.height)
+    if (range >= VISION || !hasLineOfSight(maze, ear, this.origin)) return false
 
     // Multiple simulation ticks can share an audio quantum. Don't queue
     // progressively older poses when a frame is catching up.
@@ -49,6 +60,14 @@ export class ListenerMotion {
     const angle = Math.atan2(u, v) - this.yaw
     const delta = shortest(Math.atan2(dx, dz) - ear.yaw - angle)
     const turn = shortest(ear.yaw - this.yaw)
+    // Keep the filter in step with a changing bearing. Skip imperceptible
+    // retunes, especially when the device sample rate caps both directions.
+    const cutoff = Math.min(this.ceiling, directCutoff(range, -Math.cos(angle + delta) * radius))
+    if (Math.abs(cutoff - this.cutoff) > this.cutoff * 0.015) {
+      if (end === this.onset) this.frequency.setValueAtTime(cutoff, end)
+      else this.frequency.setTargetAtTime(cutoff, start, 0.01)
+      this.cutoff = cutoff
+    }
     // Chord interpolation straight across a half-turn crosses the listener.
     // Subdivide the shorter arc, keeping each chord within 30 degrees.
     const n =

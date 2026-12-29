@@ -13,6 +13,7 @@ import { GameSimulation } from '../core/GameSimulation'
 import { center } from '../core/maze'
 import { statsFor } from '../core/progression'
 import type { Command } from '../core/types'
+import { ARC_STEPS } from '../scene/BladeWake'
 import { Doublet } from '../scene/Doublet'
 import { Presentation } from '../scene/Presentation'
 import { ShoulderCamera } from '../scene/ShoulderCamera'
@@ -473,6 +474,35 @@ it('switches safely between bow and dual daggers before and after assembly with 
     expect(matrices.poseL.every(Number.isFinite)).toBe(true)
     expect(matrices.poseR.every(Number.isFinite)).toBe(true)
     expect(floats.slashGlow).toBeGreaterThan(0)
+    // Compare the leading wake sample with the steel tip actually drawn
+    // by the vertex shader. No offset when switching to the near lens.
+    const wake = scene.getMeshByName('blade wake')!
+    const xyz = wake.getVerticesData('position')!
+    const edge = ARC_STEPS * 2
+    const { vectors3 } = nearDaggers.material!.serialize()
+    for (let axis = 0; axis < 3; axis++) {
+      const tip = vectors3.gripR[axis] + .402 * matrices.poseR[4 + axis]
+      expect(xyz[edge * 3 + axis]).toBeCloseTo(tip, 5)
+    }
+
+    // Even a tucked hand still renders in the near weapon lens.
+    world.render(STEP, view.distance, game.actors, 1, .26)
+    const tucked = nearDaggers.material!.serialize()
+    const lowered = wake.getVerticesData('position')!
+    expect(lowered[edge * 3 + 1]).toBeCloseTo(tucked.vectors3.gripR[1] + .402 * tucked.matrices.poseR[5], 5)
+
+    game.tick += 10
+    world.event({ type: 'slash', actor: 0, x: p.x, z: p.z, y: 1.24, yaw: 0, side: -1 })
+    game.tick += 4
+    world.render(STEP, view.distance, game.actors, 1, 0)
+    expect(wake.getVerticesData('color')![edge * 4 + 3]).toBeLessThan(2)
+    world.render(STEP, view.distance, game.actors, 1, .26)
+    const left = nearDaggers.material!.serialize()
+    const switched = wake.getVerticesData('position')!
+    for (let axis = 0; axis < 3; axis++) {
+      const tip = left.vectors3.gripL[axis] + .402 * left.matrices.poseL[4 + axis]
+      expect(switched[edge * 3 + axis]).toBeCloseTo(tip, 5)
+    }
 
     // Switch back to archer after assembly: bow is lazily created and daggers disabled.
     game.actors[0].role = 'archer'

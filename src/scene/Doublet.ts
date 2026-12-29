@@ -108,6 +108,19 @@ const cuts = [
   { head: 'felt', dye: 0xc3cc79, chest: 0.88, mantle: -0.073, bias: -0.059 },
 ] as const
 
+// Angular opening below the neck wrap, diagonal wrap of the lapel,
+// depth of the front point, and binding dyed to match the headgear.
+const tailoring = {
+  hood:     { opening: .91, lapel: 0,    point: .026, braid: 0xdbac67 },
+  crest:    { opening: .58, lapel: .18,  point: .072, braid: 0xe8ac79 },
+  helm:     { opening: 1.3, lapel: 0,    point: 0,    braid: 0xa1cde1 },
+  mantle:   { opening: .43, lapel: -.18, point: .074, braid: 0x9cce86 },
+  brim:     { opening: .96, lapel: .34,  point: .053, braid: 0xf1be72 },
+  plume:    { opening: .74, lapel: -.28, point: .032, braid: 0xe59aa7 },
+  headwrap: { opening: 1.1, lapel: .12,  point: .097, braid: 0xf5b469 },
+  felt:     { opening: .66, lapel: .25,  point: .01,  braid: 0xd0cd8b },
+}
+
 // One set of measurements for the doublet, armour and coat. Only the cut
 // changes between archers, leaving world scale and combat capsules identical.
 export const patterns = cuts.map((cut, id) => {
@@ -115,7 +128,7 @@ export const patterns = cuts.map((cut, id) => {
   const scout = id >= 6
   const shoulder = 0.198 + (cut.chest - 1) * 0.114
   const skirt = hunter ? 0.79 : scout ? 1.16 : 1
-  return { ...cut, hunter, scout, shoulder, skirt }
+  return { ...cut, ...tailoring[cut.head], hunter, scout, shoulder, skirt }
 })
 
 export class Doublet {
@@ -123,13 +136,16 @@ export class Doublet {
   private readonly xyz = new Float32Array(8 * stride * 3)
   private readonly normals = new Float32Array(this.xyz.length)
   private readonly pattern = new Float32Array(this.xyz.length)
+  // Precomputed diagonal ridges for axial twist, side compression and
+  // buckling at the waist. The live pose only weights these three fields.
+  private readonly folds = new Float32Array(this.xyz.length)
   private readonly indices: Uint16Array
   constructor(scene: Scene, light: Lighting, glow: GlowLayer) {
     const triangles: number[] = [],
       uv: number[] = [],
       dyes: number[] = []
     for (let id = 0; id < 8; id++) {
-      const { chest, mantle, bias, dye, head } = patterns[id]
+      const { chest, mantle, bias, dye, head, opening, lapel, point, braid } = patterns[id]
       for (const panel of [body, cape]) {
         const outer = panel === cape
         for (let j = 0; j < panel.length; j++) {
@@ -138,31 +154,50 @@ export class Doublet {
             ? (j <= 2 ? j : j <= 4 ? 2 + (j - 2) * 0.24 : j - 2) / (cape.length - 3)
             : j / (panel.length - 1)
           const cut = 1 + (chest - 1) * (outer ? 1 : clamp((h - 0.09) / 0.25, 0, 1))
-          const opening = outer ? 0.56 + (head === 'mantle' ? 0.2 : 0.7) * (1 - v) ** 2 : 0
+          // Turn both sides in under the existing wrap. Vary only the
+          // exposed opening so the upper seam stays seated during a draw.
+          const bib = outer ? clamp((.514 - h) / .145, 0, 1) : 0
+          const front = outer ? .56 + (opening - .56) * bib + .22 * (1 - v) ** 2 : 0
           for (let i = 0; i <= samples; i++) {
             const index = uv.length / 2
             const u = i / samples,
-              theta = opening + u * (Math.PI * 2 - opening * 2)
+              theta = front + u * (Math.PI * 2 - front * 2) + lapel * bib
+            const sn = Math.sin(theta), cs = Math.cos(theta)
             const irregular = 1 + 0.14 * Math.sin(theta * 3 + id * 1.3)
             const ridge = Math.sin(theta * 13 + 4 * h + id * 0.47) * 0.34 + Math.sin(theta * 8 - 6 * h) * 0.48
             const furrow = Math.pow(Math.max(0, Math.cos(theta * 16 - 2 * Math.sin(5 * h))), 4)
             const fold = (ridge - 0.74 * furrow) * irregular * (outer ? 0.104 : 0.043)
+            const tip = point * Math.max(0, 1 - 7 * Math.min(u, 1-u))
             const off = outer
-              ? (mantle + bias * Math.sin(theta) - 0.039 * (1 - Math.cos(theta))) * (1 - v) ** 2 -
-                0.012 * Math.sin(theta * 4 + id)
-              : 0.006 * Math.sin(5 * theta + 6 * h)
+              ? (mantle + bias * sn - .039 * (1 - cs) - tip) * (1 - v) ** 2 -
+                .012 * Math.sin(theta * 4 + id)
+              : .006 * Math.sin(5 * theta + 6 * h)
             const flare = outer && head === 'mantle' ? 1 + 0.25 * (1 - v) : 1
             // Turn the upper front of the mantle in under the scarf. Fade
             // out below the neckline and before reaching the shoulder seam.
-            const tuck = outer ? clamp((h - 0.466) / 0.049, 0, 1) * clamp(Math.cos(theta) * 2.4, 0, 1) : 0
-            this.pattern[3 * index] = rx * Math.sin(theta) * cut * flare * (1 + fold) * (1 - 0.18 * tuck)
+            const tuck = outer ? clamp((h - 0.466) / 0.049, 0, 1) * clamp(cs * 2.4, 0, 1) : 0
+            this.pattern[3 * index] = rx * sn * cut * flare * (1 + fold) * (1 - 0.18 * tuck)
             this.pattern[3 * index + 1] = off - 0.013 * tuck
-            this.pattern[3 * index + 2] = rz * Math.cos(theta) * (1 + fold) * (1 - 0.135 * tuck) + dz
+            // The back is cut long behind the quiver. Roll the lapels
+            // forward over the chest rather than burying them in the shirt.
+            const roll = outer ? .081 * clamp(cs * 1.7, 0, 1) * clamp((.5 - h) / .15, 0, 1) : 0
+            this.pattern[3 * index + 2] = rz * cs * (1 + fold) * (1 - .135 * tuck) + dz + roll
+            // Keep cuffs, belt and shoulder sockets fixed. Leave room
+            // for the player's crossed sheaths under the back panel.
+            const free = clamp((h - .105) / .08, 0, 1) * clamp((.49 - h) / .11, 0, 1) *
+              (outer && !id ? clamp(.72 + cs, 0, 1) : 1)
+            const diagonal = 48*h + 4.4*sn + .72*cs
+            this.folds[3*index] = .059 * free * Math.sin(diagonal)
+            this.folds[3*index+1] = .046 * free * sn * Math.sin(diagonal - 8*sn)
+            this.folds[3*index+2] = .065 * free * Math.cos(53*h - 1.7*sn + cs)
             const trim = outer && (j === 3 || i === 1 || i === samples - 1)
+            const binding = outer && (j === 2 || i < 3 || i > samples - 3)
+            const facing = outer && id > 0 && (j === 4 || j === 5 || i === 3 || i === samples - 3)
+            const placket = !outer && h > .11 && h < .49 && (i === 1 || i === samples - 1)
             const m =
-              clamp((outer ? 1.03 : 0.79) + fold * 1.75, 0.38, 1.19) *
-              (trim ? 1.72 : outer && id > 0 ? 1.33 : 1)
-            const c = trim ? 0xffbb69 : dye
+              clamp((outer ? 1.03 : .92) + fold * 1.75, .38, 1.19) *
+              (trim ? 1.76 : binding ? .68 : facing ? 1.49 : placket ? 1.31 : outer && id > 0 ? 1.33 : 1)
+            const c = trim || facing || placket ? braid : dye
             dyes.push(
               ((c >> 16) * m) / 255,
               (((c >> 8) & 255) * m) / 255,
@@ -200,6 +235,9 @@ export class Doublet {
   }
   skin(id: number, pose: Spine, breath: number, tension: number, impact: number) {
     const s = pose.scale
+    const twist = clamp((pose.thorax - pose.pelvis) * 1.52 + .24 * tension, -1, 1)
+    const lean = clamp(-pose.roll * 4, -1, 1)
+    const compression = clamp((.48 - (pose.upper.y - pose.hip.y) / s) * 6 + .62 * impact, 0, 1)
     let k = id * stride * 3
     for (const panel of [body, cape]) {
       for (const [height] of panel) {
@@ -208,9 +246,10 @@ export class Doublet {
         const gather = Math.sin(58 * height + 4 * tension) * 0.009 * shoulder
         const stress = (0.013 * tension + gather) * shoulder
         for (let col = 0; col <= samples; col++) {
-          const x = this.pattern[k],
-            dy = this.pattern[k + 1],
-            back = this.pattern[k + 2]
+          const wrinkle = twist * this.folds[k] + lean * this.folds[k+1] + compression * this.folds[k+2]
+          const x = this.pattern[k] * (1 + wrinkle),
+            dy = this.pattern[k + 1] + .031 * wrinkle,
+            back = this.pattern[k + 2] * (1 + wrinkle)
           const pull = clamp(x * 5, -1, 1)
           const z = back * (1 + breath * shoulder) - stress * pull - 0.022 * impact * shoulder
           this.xyz[k++] = frame.x + (frame.cs * x + frame.sn * z) * s

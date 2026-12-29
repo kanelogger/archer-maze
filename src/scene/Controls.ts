@@ -13,6 +13,8 @@ export class Controls {
   private active = false
   private captured = false
   private retryAt = 0
+  private bow = false
+  private cancel = false
   private held = false
   private pressed = false
   private released = false
@@ -69,6 +71,7 @@ export class Controls {
   }
 
   reset(actor: Actor, { keepView = false } = {}) {
+    this.bow = actor.role === 'archer'
     const heldMap = keepView && this.mapExpanded
     this.clear(keepView && this.fallback)
     if (heldMap) this.keys.add('KeyM')
@@ -92,11 +95,14 @@ export class Controls {
     const f = Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS'))
     const r = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA'))
     const length = Math.max(1, Math.hypot(f, r))
-    const release = this.released
-    const pressed = this.pressed
-    const held = this.held
-    this.pressed = false
-    this.released = false
+    const cancel = this.cancel
+    this.cancel = false
+    // A fresh click after lowering the bow can land inside the same
+    // fixed tick. Consume the cancel first and leave that tap queued.
+    const release = !cancel && this.released
+    const pressed = !cancel && this.pressed
+    const held = !cancel && this.held
+    if (!cancel) this.pressed = this.released = false
     return {
       move: {
         x: (f * toward.x + r * toward.z) / length || 0,
@@ -107,6 +113,7 @@ export class Controls {
       draw: held || release,
       pressed,
       held,
+      cancel,
       release,
       camera,
     }
@@ -114,6 +121,7 @@ export class Controls {
 
   private clear(keepDrag = false) {
     this.keys.clear()
+    this.cancel = false
     this.held = this.pressed = this.released = false
     if (!keepDrag) this.drag = undefined
   }
@@ -131,6 +139,10 @@ export class Controls {
       event.preventDefault()
       this.retryAt = performance.now() + 1300
       this.interrupt()
+    } else if (event.code === 'KeyQ' && !event.repeat && this.bow && this.held) {
+      event.preventDefault()
+      this.cancel = true
+      this.pressed = this.held = this.released = false
     } else if (KEYS.has(event.code)) {
       event.preventDefault()
       this.keys.add(event.code)

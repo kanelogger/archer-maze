@@ -6,6 +6,12 @@ uniform int lampCount;
 varying vec4 fixtureLight;
 uniform vec4 mount; // half width, half height, rise and light probe offset
 
+// Recessed joints lose grazing light first. A wick is an extended
+// emitter, so part of its light still reaches just behind the lip.
+float jointTransmission(float cosine,float openness,float radius){
+  return smoothstep(-radius,.025+.6*(1.-openness),cosine);
+}
+
 // The emitter lies 42 cm off the mounting plane. On that plane the wood,
 // shade and oil reservoir block light close to the fixings. An extended
 // wick leaves a soft penumbra, strongest near the wall and the lower cup.
@@ -107,9 +113,28 @@ vec3 dressedStone(vec2 p,float wall,vec2 slope,float nearWeight,vec2 detail,vec3
   vec4 atlas=blocks[int(floor(cut.x*14.))];
   vec2 flip=2.*step(vec2(.5),cut.yz)-1.;
   vec2 offset=slope*nearWeight*(.004+.012*(1.-face))/size;
-  vec2 coord=atlas.xy+atlas.zw*(.5+flip*(f-.5-offset));
-  vec2 scale=flip*atlas.zw/size;
+  // Each block samples a different part of its slab. Keep the sampling
+  // footprint inside the source even where parallax exposes a joint.
+  vec3 crop=quarry(cut.xy*93.7);
+  vec2 span=.72+.24*crop.zx;
+  vec2 origin=.5+(crop.xy-.5)*(.97-span);
+  vec2 coord=atlas.xy+atlas.zw*(origin+span*flip*(f-.5-offset));
+  vec2 scale=flip*span*atlas.zw/size;
   vec3 large=textureGrad(masonry,coord,dx*scale,dy*scale).rgb;
+  // The broad pits and chips must catch the same moving light as the
+  // fine granite. Use a central difference in metres on this slab alone.
+  // Fade unresolved slopes before a texel spans the entire feature.
+  float chisel=face*(1.-smoothstep(.006,.023,pixel));
+  if(chisel>.001){
+    vec2 stepU=vec2(scale.x*.012,0.),stepV=vec2(0.,scale.y*.012);
+    vec2 sx=dx*scale,sy=dy*scale;
+    vec2 gradient=vec2(
+      textureGrad(masonry,coord+stepU,sx,sy).g-textureGrad(masonry,coord-stepU,sx,sy).g,
+      textureGrad(masonry,coord+stepV,sx,sy).g-textureGrad(masonry,coord-stepV,sx,sy).g);
+    // Limit the slope around bright lichen. It is mostly a change in
+    // reflectance and should not grow spiky silhouettes under a sconce.
+    bevel+=gradient*(.73*chisel*inversesqrt(1.+9.*dot(gradient,gradient)));
+  }
   vec3 salt=textureGrad(albedo,detail*.33+cut.xy,dx*1.31,dy*1.31).rgb;
   vec3 stone=large*(.91+.22*cut.y)*(.78+.43*salt);
   stone*=mix(vec3(.79,.85,.87),vec3(1.11,1.02,.93),cut.z);

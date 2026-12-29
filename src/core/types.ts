@@ -72,6 +72,7 @@ export interface GameEvent extends Vec2 {
   source?: number // attacker
   value?: number // XP gained or damage
   crystal?: Crystal // Last position of a collected gem. Absent on converted powers.
+  incoming?: Vec3 // Velocity at impact, before deflection by stone.
   shotSpeed?: number // Launch speed survives even if the first sweep consumes the arrow.
   power?: Power
   hit?: Vec3

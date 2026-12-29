@@ -102,7 +102,8 @@ it('joins each palm and every fingertip into one oriented closed skin without pi
     const sides = new Map<number, number>()
     let maxGradient = 0
     const isHand = (i: number) => tags[i * 3 + 1] !== 0
-    const draws = (i: number) => flex[4 * i + 2] < 0
+    // Both hands can curl along -Z. Use the view shader's part tag.
+    const draws = (i: number) => flex[4 * i + 3] >= 20
     const faces = [0, 0]
     for (let i = 0; i < triangles.length; i += 3) {
       const a = triangles[i]

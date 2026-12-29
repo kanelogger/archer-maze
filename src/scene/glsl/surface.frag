@@ -95,32 +95,73 @@ float throughMaze(vec3 ray) {
 #ifdef PAVING
 uniform sampler2D masonry;
 uniform vec3 reflectedDyes[8];
-// Below the surface roughness limit, the reflected cloak and scarf merge
-// into soft bands. Intersect the closest visible body before the wall.
-// The axis and scale are the same as for the moving local-light shadows.
-vec3 reflectedCloth(vec3 ray, vec3 background, float limit) {
-  float inv=1./max(.001,dot(ray.xz,ray.xz));
-  float nearest=min(limit,9.);
+uniform float cutHeight[8];
+// Neck and two ankles per visible rig. Their spare lanes hold the
+// interpolated scale and heading, avoiding per-pixel trigonometry.
+uniform vec4 reflectedPose[24];
+
+// Closest point on a bone projected perpendicular to the reflection ray.
+// Return radial miss and depth in actor space. No division by the slope
+// of the ray, including when the camera looks nearly straight down.
+vec2 boneHit(vec3 ray,vec3 a,vec3 b){
+  vec3 d=b-a;
+  vec3 projected=d-ray*dot(ray,d);
+  vec3 q=a+d*sat(-dot(a,projected)/max(.00001,dot(projected,projected)));
+  float t=dot(q,ray);
+  return vec2(length(q-t*ray),t);
+}
+
+vec3 reflectedCloth(vec3 ray,vec3 background,float limit){
+  if(ray.y<=0.)return background;
   vec3 shade=background;
+  float nearest=min(limit,9.);
+  float horizontal=dot(ray.xz,ray.xz);
+  float lateralRange=.83*sqrt(horizontal);
   for(int i=0;i<8;++i){
+    if(reflectedDyes[i].r<=0.)continue;
     vec2 delta=figures[i].xz-pos.xz;
-    float t=dot(ray.xz,delta)*inv;
-    float s=figures[i].y;
-    if(t<=.015 || t>=nearest || s<.5 || reflectedDyes[i].r<=0.)continue;
-    float y=t*ray.y/s;
-    if(y<0. || y>=1.9)continue;
-    float lateral=length(delta-ray.xz*t)/s;
-    if(lateral>.59)continue;
-    vec2 front=vec2(sin(figures[i].w),cos(figures[i].w));
-    float side=abs(dot(front,ray.xz))*sqrt(inv);
-    float width=.17+.095*side*smoothstep(.55,1.18,y)-.055*smoothstep(1.4,1.64,y);
-    float edge=.045+min(.24,.051*t);
-    float silhouette=(1.-smoothstep(width-edge,width+edge,lateral))*(1.-smoothstep(1.7,1.9,y));
-    if(silhouette<.01)continue;
-    vec3 cloak=mix(vec3(.023,.013,.009),vec3(.011,.02,.043),smoothstep(.15,.72,y));
-    float collar=1.-smoothstep(.054,.153+.018*t,abs(y-1.45));
-    vec3 cloth=mix(cloak,.22*reflectedDyes[i],collar);
-    shade=mix(background,cloth,silhouette*(1.-smoothstep(4.,9.,t)));
+    float s=reflectedPose[i*3].w;
+    // Reject the whole rig before loading the limbs. Keep the original
+    // wall test on the actor centre as well as clipping individual bones.
+    float along=dot(ray.xz,delta);
+    if(along<=0. || along>=limit*horizontal ||
+       abs(dot(delta,vec2(ray.z,-ray.x)))>s*lateralRange ||
+       dot(delta,delta)>sq(nearest+s))continue;
+    vec4 left=reflectedPose[i*3+1],right=reflectedPose[i*3+2];
+    vec3 neck=(reflectedPose[i*3].xyz-pos)/s;
+    vec3 hip=vec3(delta.x/s,neck.y*.58,delta.y/s);
+    vec3 axis=vec3(right.w,0.,-left.w);
+    vec2 body=boneHit(ray,hip,neck+vec3(0.,.235,0.));
+    float height=body.y*ray.y-neck.y;
+    float front=abs(dot(ray.xz,vec2(left.w,right.w)));
+    float shoulder=smoothstep(-.58,-.2,height)*(1.-smoothstep(-.09,.11,height));
+    float width=.173+.105*front*shoulder-.052*smoothstep(.02,.21,height);
+    float miss=body.x-width;
+    float t=body.y;
+    // A raised boot separates from its contact point. At a distance
+    // the two shins blend into one rough reflection without alternating
+    // which leg is drawn on top.
+    if(height<-.19){
+      vec2 l=boneHit(ray,(left.xyz-pos)/s,hip-.107*axis);
+      vec2 r=boneHit(ray,(right.xyz-pos)/s,hip+.107*axis);
+      vec2 leg=l.x<r.x?l:r;
+      if(leg.x-.097<miss){
+        miss=leg.x-.097;
+        t=leg.y;
+      }
+    }
+    t*=s;
+    if(t<=0. || t>=nearest)continue;
+    float edge=.035+min(.21,.054*t);
+    float cover=(1.-smoothstep(-edge,edge,miss))*(1.-smoothstep(4.,9.,t));
+    // Use the same rising dissolve plane as the rig and moon shadow.
+    // Rough water blurs the thin broken edge into a soft transition.
+    cover*=smoothstep(-.055,.1,(t*ray.y-cutHeight[i])/s);
+    if(cover<.01)continue;
+    vec3 cloth=mix(vec3(.023,.013,.009),vec3(.011,.02,.043),smoothstep(.15,.72,t*ray.y/s));
+    float collar=1.-smoothstep(.048,.15+.018*t,abs(height));
+    cloth=mix(cloth,.22*reflectedDyes[i],collar);
+    shade=mix(background,cloth,cover);
     nearest=t;
   }
   return shade;
@@ -139,6 +180,12 @@ vec3 reflection(vec3 dir, float blur){
     float dist=min(side.x,side.y);
     float height=dist*dir.y;
     if(height>3.8 || dist>17.)break;
+    // At a grid vertex check both adjoining tiles before advancing
+    // diagonally, just as the simulation does for line of sight.
+    if(abs(side.x-side.y)<.0001){
+      vec2 cellX=cell+vec2(stride.x,0.);
+      alongX=textureLod(ambientMap,(cellX+.5)/19.,0.).r<.2;
+    }
     vec2 advance=alongX?vec2(1.,0.):vec2(0.,1.);
     cell+=advance*stride;
     side+=4.5*advance*inv;
@@ -182,6 +229,11 @@ vec2 chiselled(vec2 uv,vec2 slope,float weight) {
 }
 
 float shadow(vec3 n) {
+  #ifdef WALL
+    // Test the solid plane before perturbing its normal. A bevel on the
+    // far side cannot see the moon, even outside the local shadow map.
+    if(dot(n,moon)<=0.)return 0.;
+  #endif
   vec3 p=shadowPoint*.5+.5;
   float edge=max(abs(shadowPoint.x),abs(shadowPoint.y));
   if(edge>=1.)return .58;
@@ -347,6 +399,10 @@ void main(){
     dye*=mix(.62,.98,smoothstep(.0,3.65,pos.y));
     float corner=texture2D(ambientMap,(pos.xz+N.xz*.62)/85.5).r;
     ao=mix(.45,.89,smoothstep(0.,1.45,pos.y))*(.36+.75*corner);
+    // The broad mip probes the open hemisphere in front of this face.
+    // Opposite masonry cuts blue skylight at the foot of a narrow lane.
+    float opening=textureLod(ambientMap,(pos.xz+N.xz*3.4)/85.5,6.2).r;
+    float vault=mix(opening,1.,smoothstep(.25,3.8,pos.y));
     power=.00062;
   #endif
   #ifdef EDGE
@@ -362,6 +418,7 @@ void main(){
     // Small, long-wave variations in spacing keep the broken courses from
     // lining up periodically down an entire corridor.
     uv+=.039*sin(pos.zx*.53+pos.xz*vec2(.47,-.32));
+    float vault=textureLod(ambientMap,pos.xz/85.5,6.35).r;
     power=.013;
     dye*=mix(vec3(.68,.765,.72),vec3(.94),smoothstep(.38,.91,ao));
   #endif
@@ -414,10 +471,16 @@ void main(){
       // flagstones and moss-filled joints remain diffuse.
       float basin=textureLod(albedo,uv.yx*.63+.155,3.85).g;
       float level=wet*.48+basin*.52+(h-.3)*.24+.059*(ao-.85);
-      float film=(1.-smoothstep(.247,.329,level))*smoothstep(.108,.226,h);
+      // A shallow wet fringe around the pools stays dark and rough.
+      // Use a low-pass height for the free surface. The unfiltered stone
+      // grain can still break the reflection on exposed crowns.
+      float bedrock=textureLod(albedo,uv,3.25).g;
+      level+=.18*(bedrock-h)*(1.-smoothstep(7.,13.,range));
+      float film=(1.-smoothstep(.255,.32,level))*smoothstep(.108,.226,h);
+      float damp=1.-smoothstep(.303,.373,level);
       rough=mix(.77,.245,film);
       power*=1.-.85*film;
-      tex*=mix(vec3(.98,.986,1.),vec3(.69,.745,.79),film);
+      tex*=mix(vec3(.98,.986,1.),vec3(.69,.745,.79),.56*film+.44*damp);
     #endif
     ao*=.56+.44*smoothstep(.07,.34,h);
   #endif
@@ -548,10 +611,25 @@ void main(){
   N=relief(N,uv,power*(1.-smoothstep(5.,16.,range)));
   #ifdef WALL
     N=normalize(N-(front?vec3(bevel,0.):vec3(0.,bevel.y,bevel.x)));
-    sun*=openness;
+    sun*=openness*jointTransmission(dot(wallNormal,moon),openness,.003);
   #endif
   float up=N.y*.5+.5;
   vec3 sky=mix(vec3(.135,.164,.224),vec3(.365,.57,.92),up);
+  #if defined(WALL) || defined(PAVING)
+    // In shadow, a little warm diffuse return survives even when most
+    // of the sky is hidden. Keep direct moon and local lights independent.
+    sky*=mix(vec3(.81,.73,.63),vec3(1.14,1.16,1.18),vault);
+  #endif
+  #if defined(CLOTH) || defined(CLOAK) || defined(LEATHER) || defined(QUIVER) || defined(BRASS) || defined(IRON) || defined(SKIN) || defined(WOOD)
+    // Read the same low-frequency visibility as the first-person rig.
+    // Near a corner the two shoulders receive different sky fill.
+    if(actorCut.x>.5){
+      float aperture=textureLod(ambientMap,(pos.xz+N.xz*1.32)/85.5,5.4).r;
+      sky*=mix(vec3(.65,.6,.53),vec3(1.12,1.15,1.23),aperture);
+      // Cool diffuse return from the wet paving falls off up the boots.
+      sky+=vec3(.047,.086,.15)*(1.-up)*(1.-smoothstep(.06,1.,pos.y))*ao;
+    }
+  #endif
   vec3 color=sky*base*ao*(1.-.71*metal);
   #ifdef FOLIAGE
     // Warm interreflection between neighbouring leaflets is strongest
@@ -591,6 +669,17 @@ void main(){
   #if defined(CLOTH) || defined(CLOAK)
     vec3 fuzz=mix(vec3(.135,.239,.399),sqrt(base)*sky,.34);
     color+=fuzz*grazing*(.25+.75*sun)*(.27+up*.73);
+    // At a low lunar angle light skims fibres on the far shoulder and
+    // scarf. Keep the sheen along the lit fold, off the entire contour.
+    float grazingLight=sat(.43+.57*dot(N,moon));
+    float back=sq(sat(dot(-V,moon)));
+    color+=sun*sky*(.065+.57*sqrt(base))*grazingLight*back*sq(1.-sat(dot(N,V)));
+  #endif
+  #if defined(LEATHER) || defined(QUIVER)
+    // Broad reflection of the opening between walls, strongest on the
+    // burnished rise of a strap. Leave the darker folds matte.
+    float lobe=smoothstep(.04,.81,R.y)*(1.-metal)*ao;
+    color+=sky*lobe*(.032+.16*grazing)*sq(1.-rough);
   #endif
   #if defined(CLOTH) || defined(LEATHER) || defined(BRASS) || defined(WOOD) || defined(CLOAK) || defined(QUIVER) || defined(SKIN)
     // Soft cool bounce from the open sky and reflected amber from the courtyard.
@@ -614,9 +703,13 @@ void main(){
     float d2=dot(delta,delta);
     float window=sat(1.-d2*emitters[i].w);
     if(emitters[i].w>0. && window>.001){
+      #ifdef WALL
+        if(dot(wallNormal,delta)<=0.)continue;
+      #endif
       vec3 L=delta*inversesqrt(max(d2,.001));
       vec3 irradiance=radiance[i]*(window*window/(.44+d2));
       #ifdef WALL
+        irradiance*=jointTransmission(dot(wallNormal,L),openness,.04);
         if(i<lampCount && d2<3.61){
           vec3 displacement=emitters[i].xyz-fixtureLight.xyz;
           if(dot(displacement,displacement)<.00001)lampEnergy=radiance[i].r;
@@ -659,6 +752,7 @@ void main(){
         float anchor=mountingShadow(delta,wallNormal);
         vec3 L=delta*inversesqrt(max(.001,d2));
         vec3 scatter=brdf(L,V,N,base,rough,metal)+.032*base;
+        scatter*=jointTransmission(dot(wallNormal,L),openness,.04);
         color*=1.-.43*anchor*excess;
         color+=vec3(10.,3.32,.66)*scatter*excess*(1.-anchor)*sq(falloff)/(.44+d2);
       }

@@ -26,6 +26,7 @@ import { cell, center } from '../core/maze'
 import { statsFor } from '../core/progression'
 import { atelier } from '../scene/Atelier'
 import { bladeStroke } from '../scene/BladeStroke'
+import { bowContact } from '../scene/Bow'
 import { Coattails } from '../scene/Coattails'
 import { Spine } from '../scene/Doublet'
 import type { Lighting } from '../scene/Lighting'
@@ -110,7 +111,7 @@ function arena(onlyPlayer = false) {
     const size = data.length / game.actors.length
     return data.slice(id * size, (id + 1) * size)
   }
-  return { scene, game, parts, rigs, player, motion, frame, mesh, slot, camera, coat }
+  return { scene, game, parts, rigs, player, motion, frame, mesh, slot, camera, coat, weapon }
 }
 
 // At these wall angles a third-person boom still fits, but its lateral
@@ -381,13 +382,14 @@ it('raises different idle carries into guard, aligns even a quick shot, then low
   const idle = rigs.map(r => r.arrowTip!.y)
   expect(idle[1]).toBeGreaterThan(idle[3] + 0.09)
   expect(idle[3]).toBeGreaterThan(idle[6] + 0.09)
-  expect(Math.abs(idle[1] - idle[2])).toBeGreaterThan(0.008)
+  expect(idle[1] - idle[2]).toBeGreaterThan(0.1)
   for (let tick = 0; tick < 18; tick++) {
     game.tick++
     frame(1, true)
   }
   const guard = rigs.map(r => r.arrowTip!.y)
   expect(guard[1]).toBeGreaterThan(idle[1])
+  expect(guard[1] - guard[2]).toBeGreaterThan(0.1)
   expect(guard[6]).toBeGreaterThan(idle[6] + 0.3)
   const shafts = vi.spyOn(parts.timber, 'link')
   for (let tick = 1; tick <= 6; tick++) {
@@ -548,7 +550,7 @@ it('blends windup into contact continuously and checks the striking wrist on imp
   let prev = bladeStroke(0, 1)
   for (let ms = 1; ms <= 280; ms++) {
     const sample = bladeStroke(ms / 1000, 1)
-    for (const key of ['wind', 'arc', 'recoil', 'brace', 'lift'] as const) {
+    for (const key of ['wind', 'arc', 'recoil', 'brace', 'lift', 'recover'] as const) {
       expect(Math.abs(sample[key] - prev[key])).toBeLessThan(0.061)
     }
     prev = sample
@@ -558,6 +560,13 @@ it('blends windup into contact continuously and checks the striking wrist on imp
   expect(bladeStroke(0.084, 0.58).recoil).toBeCloseTo(0.58)
   expect(bladeStroke(0.084, 1).recoil).toBe(1)
   expect(bladeStroke(0.15, 1).recoil).toBe(0)
+  for (const contact of [0.025, 0.069, 0.113]) {
+    expect(bladeStroke(contact - 0.001, 1, contact).recoil).toBe(0)
+    expect(bladeStroke(contact + 0.026, 1, contact).recoil).toBeCloseTo(1)
+    expect(bladeStroke(contact + 0.09, 1, contact).recoil).toBe(0)
+  }
+  expect(bladeStroke(0.11).recover).toBe(0)
+  expect(bladeStroke(0.163).recover).toBe(1)
   expect(bladeStroke(0.21, 1).arc).toBeGreaterThan(0)
   expect(bladeStroke(0.22, 1)).toEqual(bladeStroke(-0.1))
 })
@@ -626,6 +635,7 @@ it('builds anchored Bezier sleeves on ViewDaggers with smooth circumference and 
   let cuffVerts = 0
   let shoulderVerts = 0
   const maxSides = new Set<number>()
+  const gather: number[] = []
   const positions = mesh.getVerticesData('position')!
   const gloves = [0, 0]
   let minClearance = Infinity
@@ -637,6 +647,7 @@ it('builds anchored Bezier sleeves on ViewDaggers with smooth circumference and 
     }
     if (w > 0) {
       sleeveVerts++
+      if (w > .13 && w < .15) gather.push(Math.hypot(positions[3*i], positions[3*i+1]))
       if (w <= 0.002) cuffVerts++
       if (w >= 0.999) shoulderVerts++
       maxSides.add(Math.round(uvs[i * 2] * 26))
@@ -646,6 +657,7 @@ it('builds anchored Bezier sleeves on ViewDaggers with smooth circumference and 
   expect(cuffVerts).toBe(2 * 27)
   expect(shoulderVerts).toBe(2 * 27)
   expect(maxSides.size).toBe(27)
+  expect(Math.max(...gather) - Math.min(...gather)).toBeGreaterThan(.009)
   expect(gloves[0]).toBeGreaterThan(10000)
   expect(gloves[0]).toBe(gloves[1])
   expect(minClearance).toBeGreaterThan(.019)
@@ -653,6 +665,10 @@ it('builds anchored Bezier sleeves on ViewDaggers with smooth circumference and 
   expect(mesh.getIndices()!.every(index => index < mesh.getTotalVertices())).toBe(true)
 
   Object.assign(player, statsFor(LEVELS[0], 'assassin'), { role: 'assassin', claw: true })
+  daggers.render(player, game.time, 1)
+  const rest = mesh.material!.serialize().vectors3
+  expect(rest.gripL[2] - rest.gripR[2]).toBeGreaterThan(.14)
+  expect(rest.gripR[1] - rest.gripL[1]).toBeGreaterThan(.05)
   daggers.slash(game.time, 1)
   daggers.render(player, game.time + 0.08, 1)
   const { matrices, vectors3, floats } = mesh.material!.serialize()
@@ -662,5 +678,270 @@ it('builds anchored Bezier sleeves on ViewDaggers with smooth circumference and 
   expect(vectors3.gripR.every(Number.isFinite)).toBe(true)
   expect(floats.claw).toBe(1)
   expect(floats.slashGlow).toBeGreaterThan(0)
+  expect(vectors3.gripL[2]).toBeLessThan(rest.gripL[2] - .08)
+  daggers.render(player, game.time + ASSASSIN_COOLDOWN, 1)
+  expect(mesh.material!.serialize().vectors3.gripL[2]).toBeCloseTo(rest.gripL[2])
   daggers.dispose()
+})
+
+it('keeps dagger bevels sharp and prevents the UV seam from crossing a facet', () => {
+  const { scene } = arena(true)
+  const daggers = new ViewDaggers(scene, { moon: Vector3.Up() } as Lighting)
+  const mesh = scene.getMeshByName('first person daggers')!
+  const part = mesh.getVerticesData('partInfo')!
+  const uv = mesh.getVerticesData('uv')!
+  const vertices = mesh.getVerticesData('position')!
+  const normals = mesh.getVerticesData('normal')!
+  const indices = mesh.getIndices()!
+  const edges = new Map<string, Vector3>()
+  let facets = 0, sharp = 0
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i], b = indices[i + 1], c = indices[i + 2]
+    if (part[a * 4] !== 3) continue
+    const u = [uv[2 * a], uv[2 * b], uv[2 * c]]
+    expect(Math.max(...u) - Math.min(...u)).toBeLessThanOrEqual(0.25)
+    facets++
+  }
+  for (let i = 0; i < mesh.getTotalVertices(); i++) {
+    if (part[i * 4] !== 3 || uv[i * 2] % 1 !== 0) continue
+    const key = part[i * 4 + 1] + '/' + vertices.slice(i * 3, i * 3 + 3).join()
+    const n = Vector3.FromArray(normals, i * 3)
+    const other = edges.get(key)
+    if (other) {
+      expect(Vector3.Dot(n, other)).toBeLessThan(-0.5)
+      sharp++
+    } else edges.set(key, n)
+  }
+  expect(facets).toBeGreaterThan(0)
+  expect(sharp).toBeGreaterThan(0)
+  expect(sharp).toBe(edges.size)
+  daggers.dispose()
+})
+
+it('transfers a grazing arrow along its flight and carries the reaction through a second hit', () => {
+  const { game, player, rigs, frame } = arena(true)
+  Object.assign(player, center(game.maze.plazas[0]), { yaw: 0, pitch: .1 })
+  const { x, z } = player
+  const before = { ...player }
+  const rig = rigs[0]
+  const hurt = {
+    type: 'hurt' as const, actor: 0, x, z, value: 2, charged: true,
+    hit: { x: x + .36, y: 1.52, z: z - .16 }, incoming: { x: 0, y: -1, z: 38 },
+  }
+  const arms = vi.spyOn(Limbs.prototype, 'arm')
+  rig.impact(game.time, hurt)
+  game.tick += 3
+  frame()
+  expect(rig.carry.depth).toBeGreaterThan(1.15)
+  expect(rig.carry.lateral).toBeCloseTo(0)
+  // A right-shoulder hit pushes that shoulder farther forward than the left.
+  expect(arms.mock.calls[1][2].z - arms.mock.calls[0][2].z).toBeGreaterThan(.08)
+  const last = rig.carry.depth
+  rig.impact(game.time, { ...hurt, incoming: { x: 22, y: 0, z: 0 } })
+  frame()
+  expect(rig.carry.depth).toBeCloseTo(last)
+  game.tick += 3
+  frame()
+  expect(rig.carry.lateral).toBeGreaterThan(1.15)
+  game.tick += 10
+  frame()
+  expect(rig.carry.lateral).toBeLessThan(0)
+  game.tick += 6
+  frame()
+  expect(rig.carry.lateral).toBe(0)
+  expect(player).toEqual(before)
+})
+
+it.each([-1, 1])('catches a fatal hit on the falling side (%i) before dissolving', side => {
+  const { game, player, rigs, frame, parts } = arena(true)
+  Object.assign(player, center(game.maze.plazas[0]), { yaw: 0, pitch: 0 })
+  const { x, z } = player
+  const arms = vi.spyOn(Limbs.prototype, 'arm')
+  const legs = vi.spyOn(Limbs.prototype, 'leg')
+  frame()
+  const bow = parts.recurve.mesh.getVertexBuffer('world0')!.getData() as Float32Array
+  die(player, game.time)
+  rigs[0].impact(game.time, {
+    type: 'hurt', actor: 0, x, z, value: 1, lethal: true,
+    hit: { x: x - side * .4, y: 1.2, z }, incoming: { x: side * 33, y: 0, z: 0 },
+  })
+  const lead = side > 0 ? 1 : 0
+  const heights: number[] = []
+  for (let i = 1; i <= 34; i++) {
+    game.tick++
+    advanceTimers(player)
+    arms.mockClear()
+    legs.mockClear()
+    frame()
+    const hand = arms.mock.calls[lead][4]
+    expect(rigs[0].arrowTip).toBeUndefined()
+    if (i <= 32) {
+      expect(parts.recurve.mesh.thinInstanceCount).toBe(2)
+      for (const offset of [0, 16]) {
+        expect(bow[offset + 13] + bow[offset + 5]).toBeGreaterThan(.02)
+        if (i >= 24) expect(bow[offset + 13]).toBeLessThan(.07)
+      }
+    }
+    heights.push(legs.mock.calls[lead][2].y)
+    expect(hand.y).toBeGreaterThan(.06)
+    if (i === 24) expect(parts.shadows.mesh.thinInstanceCount).toBeGreaterThan(5)
+    if (i === 25) {
+      expect(hand.y).toBeLessThan(.15)
+      expect(arms.mock.calls[1 - lead][4].y).toBeGreaterThan(hand.y + .12)
+      expect(legs.mock.calls[lead][4].z).toBeGreaterThan(z + .2)
+    }
+  }
+  expect(parts.recurve.mesh.isEnabled()).toBe(false)
+  expect(heights[0]).toBeGreaterThan(.84)
+  expect(heights[24]).toBeLessThan(.31)
+  expect(heights[33]).toBeGreaterThan(heights[24] + .015)
+})
+
+it('snaps a full draw more firmly than a tap and restores the near bow on cooldown', () => {
+  const { player, mesh, weapon: bow } = arena(true)
+  const weapon = mesh('first person recurve')
+  const sample = (charge: number, t: number) => {
+    Object.assign(player, { charging: true, charge, cooldown: 0 })
+    bow.render(player, t, 1)
+    Object.assign(player, { charging: false, charge: 0, cooldown: COOLDOWN })
+    bow.render(player, t + STEP, 1)
+    player.cooldown = COOLDOWN - .096
+    bow.render(player, t + STEP + .096, 1)
+    const peak = weapon.material!.serialize().floats.recoil
+    player.cooldown = 0
+    bow.render(player, t + STEP + COOLDOWN, 1)
+    const { floats } = weapon.material!.serialize()
+    expect(floats.recoil).toBe(0)
+    expect(floats.loaded).toBe(1)
+    expect(floats.pull).toBe(0)
+    return peak
+  }
+  const tap = sample(.05, 1)
+  expect(tap).toBeGreaterThan(.5)
+  expect(sample(MAX_CHARGE, 2)).toBeGreaterThan(tap + .25)
+  bow.dispose()
+})
+
+it('projects the fallen recurve on clear stone, clips the full strip at a wall and leaves no residue', () => {
+  const { game, parts } = arena(true)
+  const shadows = vi.spyOn(parts.shadows, 'add')
+  const wall = CELL * 4
+  game.maze.walls.fill(0)
+  for (let x = 0; x < SIZE; x++) game.maze.walls[4 * SIZE + x] = 1
+  const along = new Vector3(.6, 0, .8)
+  const facing = new Vector3(-.8, 0, .6)
+  const grip = new Vector3(12, .036, wall - 2)
+  const sample = (height: number, age: number) => {
+    shadows.mockClear()
+    grip.y = height
+    bowContact(parts, grip, along, facing, 1, age, game.maze)
+    return shadows.mock.calls
+  }
+  expect(sample(.6, .23)).toHaveLength(0)
+  const flat = sample(.036, .395)
+  expect(flat).toHaveLength(5)
+  const area = flat.reduce((sum, [, w, , l]) => sum + w*l, 0)
+  expect(sample(.068, .43).reduce((sum, [, w, , l]) => sum + w*l, 0)).toBeLessThan(area)
+  expect(sample(.036, .48)).toHaveLength(0)
+  grip.z = wall - .49
+  const clipped = sample(.036, .395)
+  expect(clipped.length).toBeGreaterThanOrEqual(3)
+  expect(clipped.reduce((sum, [, w, , l]) => sum + w*l, 0)).toBeLessThan(area)
+  for (const [center, width, , length, , rotation] of clipped) {
+    for (const x of [-1, 1]) for (const z of [-1, 1]) {
+      const corner = new Vector3(x * width / 2, 0, z * length / 2)
+      corner.applyRotationQuaternionInPlace(rotation!)
+      expect(center.z + corner.z).toBeLessThanOrEqual(wall + 1e-6)
+    }
+  }
+})
+
+it('keeps four individual glove pads around each dagger after tightening the grip', () => {
+  const { scene } = arena(true)
+  const daggers = new ViewDaggers(scene, { moon: Vector3.Up() } as Lighting)
+  const mesh = scene.getMeshByName('first person daggers')!
+  const p = mesh.getVerticesData('position')!
+  const info = mesh.getVerticesData('partInfo')!
+  const idx = mesh.getIndices()!
+  const points = Array.from({ length: mesh.getTotalVertices() }, (_, i) => Vector3.FromArray(p, i * 3))
+  for (const side of [-1, 1]) {
+    const ray = new Ray(new Vector3(-side * .031, -.12, .004), Vector3.Up())
+    const depths: number[] = []
+    for (let i = 0; i < idx.length; i += 3) {
+      const first = idx[i] * 4
+      if (Math.abs(info[first] - 1.22) > .001 || info[first + 1] !== side) continue
+      const hit = ray.intersectsTriangle(points[idx[i]], points[idx[i+1]], points[idx[i+2]])
+      if (hit) depths.push(hit.distance)
+    }
+    depths.sort((a,b) => a - b)
+    expect(depths).toHaveLength(8)
+    for (let n = 0; n < 8; n += 2) expect(depths[n+1] - depths[n]).toBeGreaterThan(.008)
+    for (let n = 1; n < 7; n += 2) {
+      const gap = depths[n+1] - depths[n]
+      expect(gap).toBeGreaterThan(.0005)
+      expect(gap).toBeLessThan(.0035)
+    }
+    expect(depths[4] - depths[3]).toBeLessThan(depths[2] - depths[1])
+  }
+  daggers.dispose()
+})
+
+it('does not rebuild all three limb streams for a chase oscillating across eight metres', () => {
+  const { game, frame, mesh } = arena()
+  const [player, other] = game.actors
+  game.maze.walls.fill(0)
+  Object.assign(player, { x: 30, z: 30, yaw: 0 })
+  Object.assign(other, { x: 30, z: 37.9 })
+  frame()
+  const streams = ['archer brass', 'archer leather', 'archer cloth'].map(name => mesh(name))
+  const updates = streams.map(m => vi.spyOn(m, 'updateIndices'))
+  const near = streams.map(m => m.subMeshes[0].indexCount)
+  for (const z of [38.1, 37.9, 38.15, 37.8, 38.5]) {
+    other.z = z
+    frame()
+    expect(streams.map(m => m.subMeshes[0].indexCount)).toEqual(near)
+  }
+  for (const update of updates) expect(update).not.toHaveBeenCalled()
+  other.z = 38.7
+  frame()
+  for (const [i, m] of streams.entries()) expect(m.subMeshes[0].indexCount).toBeLessThan(near[i])
+  other.z = 38.1
+  frame()
+  for (const update of updates) expect(update).toHaveBeenCalledTimes(1)
+  other.z = 37.9
+  frame()
+  for (const update of updates) expect(update).toHaveBeenCalledTimes(2)
+  expect(streams.map(m => m.subMeshes[0].indexCount)).toEqual(near)
+})
+
+it('seats each arrow beyond the leather winding through different carries and draw pitches', () => {
+  const { game, parts, frame } = arena()
+  game.maze.walls.fill(0)
+  const wood = vi.spyOn(parts.timber, 'link')
+  const leather = vi.spyOn(parts.hide, 'link')
+  for (const pull of [0, .5, 1]) {
+    for (const a of game.actors) {
+      Object.assign(a, { x: 14 + a.id * 3, z: 24, yaw: .8 * a.id, pitch: (a.id - 3) * .05,
+        charging: pull > 0, charge: MAX_CHARGE * pull })
+    }
+    wood.mockClear()
+    leather.mockClear()
+    game.tick++
+    frame()
+    const shafts = wood.mock.calls.filter(([p,q]) => Math.hypot(q.x-p.x,q.y-p.y,q.z-p.z) > .8)
+    const grips = leather.mock.calls.filter(([, , , color]) => color === 0x391d16)
+    expect(grips).toHaveLength(8)
+    expect(shafts).toHaveLength(8)
+    for (const [i, [a, b]] of shafts.entries()) {
+      const [from, to] = grips[i]
+      const direction = new Vector3(b.x - a.x, b.y - a.y, b.z - a.z).normalize()
+      const up = new Vector3(to.x - from.x, to.y - from.y, to.z - from.z).normalize()
+      const delta = new Vector3(a.x - (from.x + to.x) / 2, a.y - (from.y + to.y) / 2, a.z - (from.z + to.z) / 2)
+      const clearance = Vector3.Dot(delta, Vector3.Cross(up, direction))
+      expect(clearance).toBeGreaterThan(.024 + .007)
+      expect(clearance).toBeLessThan(.035)
+      expect(Vector3.Dot(direction, up)).toBeCloseTo(0, 5)
+      expect(Vector3.Dot(delta, up)).toBeCloseTo(.067, 5)
+    }
+  }
 })

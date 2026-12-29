@@ -4,7 +4,8 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import type { Scene } from '@babylonjs/core/scene'
 import { COOLDOWN, MAX_CHARGE } from '../config/balance'
 import { clamp, rng } from '../core/math'
-import type { Actor } from '../core/types'
+import type { Actor, Maze } from '../core/types'
+import { sweep } from '../core/collision'
 import type { Parts } from './Atelier'
 
 const tau = 2 * Math.PI
@@ -179,6 +180,43 @@ function wrap(b: Parts, grip: V, up: V, lateral: V, forward: V, s: number) {
   }
 }
 
+// The fallen bow lies just above the stones. Project the grip and two
+// chords per limb into the same radial falloff batch as the boots.
+export function bowContact(
+  b: Parts, grip: V, along: V, facing: V, scale: number, age: number, maze?: Maze,
+) {
+  const height = grip.y / scale
+  if (height >= .124 || age >= .478) return
+  const contact = clamp((.124 - height) / .088, 0, 1) * clamp((.478 - age) / .039, 0, 1)
+  const shade = (from: V, to: V, width: number) => {
+    const dx = to.x - from.x, dz = to.z - from.z
+    const length = Math.hypot(dx, dz)
+    if (length < .001) return
+    const center = V.Lerp(from, to, .5)
+    center.y = .007
+    const breadth = width * scale * contact
+    const half = (length * .64 + .04 * scale) * Math.sqrt(contact)
+    const end = new V(dx / length * half, 0, dz / length * half)
+    // Expand walls by the half-width so the corners of the entire
+    // projected strip stay on walkable stone, even at a diagonal.
+    const tip = (v: V) => maze ? sweep(maze, center, v, [], -1, breadth * .5)?.point ?? v : v
+    const left = tip(center.subtract(end)), right = tip(center.add(end))
+    const extent = Math.hypot(right.x - left.x, right.z - left.z)
+    if (extent < .002) return
+    center.x = (left.x + right.x) * .5
+    center.z = (left.z + right.z) * .5
+    b.shadows.add(center, breadth, 1, extent, 0xffffff, Quaternion.RotationYawPitchRoll(Math.atan2(dx, dz), 0, 0))
+  }
+  const at = (side: number, u: number) => grip.add(along.scale(side * (riser + span * u) * scale))
+    .addInPlace(facing.scale(profile(u) * scale))
+  shade(at(-1, 0), at(1, 0), .142)
+  for (const side of [-1, 1]) {
+    const elbow = at(side, .45)
+    shade(at(side, 0), elbow, .11)
+    shade(elbow, at(side, 1), .083)
+  }
+}
+
 export function drawBow(b: Parts, grip: V, nock: V, dir: V, bowUp: V, a: Actor, s: number): V | undefined {
   const side = V.Cross(bowUp, dir).normalize()
   const plane = V.Cross(side, bowUp).normalize()
@@ -252,7 +290,7 @@ export function drawBow(b: Parts, grip: V, nock: V, dir: V, bowUp: V, a: Actor, 
     }
   }
 
-  if (a.cooldown > 0) return
+  if (!a.hp || a.cooldown > 0) return
   const shaft = (distance: number) => nock.add(dir.scale(s * distance))
   const tip = shaft(0.95)
   b.timber.link(nock, shaft(0.901), 0.014 * s, 0xe8c27f)

@@ -13,11 +13,16 @@ import { ShoulderCamera } from '../scene/ShoulderCamera'
 import {
   buffMarkup,
   clearStandingsUntil,
+  clippedOpponent,
+  combatTip,
   crossingTarget,
+  finishGap,
   healthMarkup,
   killMarkup,
   layoutPlates,
   levelNoticeText,
+  markBearing,
+  nearHead,
   meleeHighlights,
   playerSilhouette,
   rangeHint,
@@ -457,4 +462,81 @@ it('uses arrow icon for archer kills and dagger icon for assassin kills in finis
   expect(aiAssassinKill.feed).not.toContain(paths.arrow)
   expect(aiAssassinKill.feed).toContain('夜刃')
   expect(aiAssassinKill.feed).toContain('<strong>你</strong>')
+})
+
+it('coaches the first attack and reports actual full draw damage even after a kill', () => {
+  const p = createActor(0, '你', { x: 0, z: 0 }, 0)
+  expect(combatTip(p, 5, false)).toContain('蓄力')
+  expect(combatTip(p, 5, true)).toBe('')
+  Object.assign(p, { charging: true, charge: MAX_CHARGE, kills: 1 })
+  expect(combatTip(p, 40, true)).toContain('2 ♥')
+  applyPower(p, 'claw')
+  expect(combatTip(p, 40, true)).toContain('3 ♥')
+  Object.assign(p, { role: 'assassin', charging: false, kills: 0 })
+  expect(combatTip(p, 5, false)).toContain('连砍')
+  expect(combatTip(p, 11, false)).toBe('')
+  p.invulnerable = 1
+  expect(combatTip(p, 20, false)).toContain('解除保护')
+  p.hp = 0
+  expect(combatTip(p, 20, false)).toBe('')
+})
+
+it('reports last-second XP gaps and respects tiebreakers on equal XP', () => {
+  const p = createActor(0, '你', { x: 0, z: 0 }, 0)
+  const a = createActor(1, '苍苔', { x: 0, z: 0 }, 0)
+  expect(finishGap(p, [a, p])).toBe('与榜首同分')
+  expect(finishGap(p, [p, a])).toBe('同分居首')
+  a.xp += 4
+  expect(finishGap(p, [a, p])).toBe('差 4')
+  p.xp += 7
+  expect(finishGap(p, [p, a])).toBe('领先 3')
+  expect(killMarkup(p, a, 1, true).finisher).toContain('残血反击')
+  expect(killMarkup(p, a, 3, true).finisher).toContain('3 连杀')
+})
+
+it('retains crossfire directions while merging repeated and wrapped incoming bearings', () => {
+  const hits: Parameters<typeof markBearing>[0] = []
+  markBearing(hits, Math.PI - .1, 0)
+  markBearing(hits, 0, .1)
+  markBearing(hits, -Math.PI + .1, .2)
+  expect(hits.map(h => h.at)).toEqual([.2, .1])
+  markBearing(hits, Math.PI / 2, .21)
+  markBearing(hits, -Math.PI / 2, .22)
+  expect(hits.map(h => h.at)).toEqual([.22, .21, .2])
+  markBearing(hits, 1, 1)
+  expect(hits).toEqual([{ angle: 1, at: 1 }])
+})
+
+it('keeps the rank list out of a close fight until a stable slot opens', () => {
+  const dock = new StandingsDock()
+  const tall = { ...face, bottom: floor }
+  dock.place(board, floor, [tall], [tall], 1)
+  expect(dock.compact).toBe(true)
+  dock.place(board, floor, [face], [], 1.1)
+  expect(dock.compact).toBe(true)
+  expect(dock.place(board, floor, [face], [], 1.2)?.drop).toBeGreaterThan(0)
+  expect(dock.compact).toBe(false)
+  dock.place(board, floor, [tall], [tall], 1.3)
+  expect(dock.compact).toBe(true)
+  dock.place(undefined, floor, [], [], 1.4)
+  expect(dock.compact).toBe(false)
+})
+
+it('reserves visible torsos for a right-edge fight even when the head has left the viewport', () => {
+  const rival = createActor(2, '燃石', { x: 4, z: 5 }, 0)
+  const visible = clippedOpponent(rival, p => p.y > .9 ? null : { x: 950, y: 380 - p.y * 220 }, 1024, 576)
+  expect(visible).toBeDefined()
+  expect(visible!.top).toBeLessThan(190)
+  expect(visible!.bottom).toBe(380)
+  expect(clippedOpponent(rival, () => null, 1024, 576)).toBeUndefined()
+  expect(clippedOpponent(rival, () => ({ x: 210, y: 190 }), 1024, 576)).toBeUndefined()
+})
+
+it('can clear a top panel for close eyes above a visible neck, even without a name anchor', () => {
+  const actor = createActor(1, '夜鸮', { x: 2, z: 4 }, 0)
+  const clock = { left: 720, right: 960, top: 18, bottom: 116 }
+  const head = nearHead(actor, p => p.y > actor.height ? null : { x: 850, y: 520 - p.y * 245 }, 945)!
+  expect(clearStandingsUntil(clock, [head], 1, 0)).toBeGreaterThan(1)
+  expect(nearHead(actor, () => null, 945)).toBeUndefined()
+  expect(nearHead(actor, () => ({ x: 850, y: 700 }), 945)).toBeUndefined()
 })

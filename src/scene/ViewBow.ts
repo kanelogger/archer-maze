@@ -7,13 +7,17 @@ import type { Scene } from '@babylonjs/core/scene'
 import { COOLDOWN, MAX_CHARGE } from '../config/balance'
 import { clamp, rng } from '../core/math'
 import type { Actor } from '../core/types'
-import type { Lighting } from './Lighting'
-import weaponLight from './glsl/weapon.glsl?raw'
+import { type Lighting, weaponLight } from './Lighting'
 import yewGrain from './glsl/yew.glsl?raw'
 import { media } from '../media'
 import { gloveInput, gloveSurface, type Glove } from './GloveSurface'
 import { HandPattern, linenFold, type HandPiece, type Section as Row } from './ViewHands'
 import { STILL_HANDS } from './Footwork'
+
+function ease(t: number) {
+  const u = clamp(t, 0, 1)
+  return u * u * (3 - 2 * u)
+}
 
 const nockZ = -0.234,
   drawZ = -0.437
@@ -30,7 +34,7 @@ attribute vec4 color, flex;
 attribute vec2 uv;
 uniform mat4 projection, pose;
 uniform vec3 grip;
-uniform float pull, handPull, raised, recoil, loaded;
+uniform float pull, handPull, gripPressure, raised, recoil, loaded;
 varying vec3 point, surface;
 varying vec4 dye;
 varying vec2 grain;
@@ -39,7 +43,7 @@ varying vec3 glove, hidePos, planeWeight;
 void main(){
   float part = floor(flex.w * .1);
   float flexion = part > 1.5 ? handPull : pull;
-  if(tailoring.y>.5) flexion=clamp(flexion,0.,1.);
+  if(tailoring.y>.5) flexion=part < .5 ? gripPressure : clamp(flexion,0.,1.);
   vec3 p = position + flexion * flex.xyz;
   // The string springs forward independently while the drawing hand
   // stays at the cheek, then returns with a fresh arrow.
@@ -771,6 +775,7 @@ export class ViewBow {
           'grip',
           'pull',
           'handPull',
+          'gripPressure',
           'raised',
           'recoil',
           'loaded',
@@ -779,6 +784,7 @@ export class ViewBow {
         samplers: ['hideTex', 'clothTex'],
       },
     )
+    light.bindWeaponSky?.(this.material)
     const texture = (name: string) => {
       const path = media('/art/' + name + '.webp')
       const found = scene.getTextureByName(path)
@@ -813,9 +819,15 @@ export class ViewBow {
     const { moving, stride, lateral, depth } = carry
     const motion = moving * (1 - 0.58 * this.raised)
     const relax = actor.cooldown > 0 ? this.releaseCharge * Math.exp(-30 * age) * Math.cos(77 * age) : 0
-    const recoil = actor.cooldown > 0 ? Math.sin((Math.PI * age) / COOLDOWN) : 0
-    const recover = clamp(1 - actor.cooldown / 0.115, 0, 1)
-    const loaded = recover * recover * (3 - 2 * recover)
+    // Let go quickly, then fold the drawing wrist back in a longer arc.
+    // A short flick carries less energy than a release from the cheek.
+    const release = .63 + .37 * this.releaseCharge
+    const recoil = release * ease(age / .096) * (1 - ease((age - .096) / (COOLDOWN - .096)))
+    const snap = release * ease(age / .024) * (1 - ease((age - .024) / .068))
+    const loaded = ease(1 - actor.cooldown / .115)
+    const tension = 1 - .81 * charge
+    const breath = Math.cos(time * 3) * tension
+    const flinch = Math.abs(lateral) + Math.abs(depth)
     const raised = this.raised
     // Keep the grip, arrow and release motion visible when drawing through
     // a fast turn. Use the existing arm lift so re-aiming stays continuous.
@@ -828,19 +840,23 @@ export class ViewBow {
       -0.24 +
         0.081 * raised +
         0.009 * motion * Math.cos(2 * stride - 1.06) +
-        0.003 * Math.cos(time * 3) -
+        0.003 * breath + .009 * snap - .013 * flinch -
         1.22 * lower,
-      0.916 + 0.009 * raised + 0.024 * recoil + 0.021 * depth,
+      0.916 + 0.009 * raised + 0.024 * recoil + 0.021 * depth + .011 * snap,
     )
     Quaternion.RotationYawPitchRoll(
       0.04 + 0.028 * raised,
-      0.15 - 0.2 * raised - 0.11 * recoil,
-      -0.36 + 0.27 * raised - 0.25 * lower,
+      0.15 - 0.2 * raised - 0.11 * recoil - .025 * snap + .019 * depth,
+      -0.36 + 0.27 * raised - 0.25 * lower + .028 * snap - .038 * lateral + .008 * breath,
     ).toRotationMatrix(this.matrix)
     this.material.setMatrix('pose', this.matrix)
     this.material.setVector3('grip', this.grip)
     this.material.setFloat('raised', raised)
     this.material.setFloat('pull', charge + relax)
+    // Keep the grip closed through the initial shock. The knuckles
+    // unload later than the vibrating string, without moving the riser.
+    const pressure = actor.cooldown ? this.releaseCharge * (1 - ease((age - .024) / .12)) : charge
+    this.material.setFloat('gripPressure', pressure)
     this.material.setFloat('handPull', charge + this.releaseCharge * (1 - loaded))
     this.material.setFloat('recoil', recoil)
     this.material.setFloat('loaded', loaded)

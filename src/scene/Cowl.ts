@@ -197,10 +197,16 @@ function hoodPoint(u: number, row: number): Point {
   const pucker = bump(diagonal / 0.016) - 0.69 * bump((diagonal - 0.027) / 0.02)
   const tip = clamp((0.166 - y) / 0.033, 0, 1)
   const peak = bump((y - 0.093) / 0.076) * bump((u - 0.5) / 0.165) * tip
+  // The rolled opening pulls two shallow folds towards each temple.
+  // Leave both the facing and its lining anchored at the original rim.
+  const hem = Math.min(u, 1 - u)
+  const bias = hem - .072 + .36 * y + .008 * Math.sin(a * 3 + y * 35)
+  const tension = (bump(bias / .024) - .59 * bump((bias - .035) / .027)) *
+    bump((y + .013) / .082) * clamp(hem * 30, 0, 1)
   const fold =
     (grain - 0.11 * tuck + 0.05 * neck * Math.sin(8 * a + y * 57) - 0.063 * pinch - 0.075 * pucker) *
     fullness *
-    tip
+    tip - .026 * tension
   // Fold the raw edge inside the neck wrap. The bottom 8 cm compress
   // towards the neck as the archer looks down to aim.
   const collar = clamp((-y - 0.077) / 0.092, 0, 1) * fullness
@@ -208,7 +214,8 @@ function hoodPoint(u: number, row: number): Point {
   const v = (1 + cs) / (1 + Math.cos(gap))
   const z = back + (lip - back) * v + fold * cs * 0.18 - 0.052 * peak + 0.074 * collar
   const rise = 0.009 * neck * Math.sin(4 * a + y * 18) - 0.018 * neck * fullness ** 4 + 0.019 * peak
-  const shade = 1.01 + fold * 2.3 - 0.27 * neck + 0.09 * crown - 0.25 * bump((u - 0.5) * 38)
+  const shade = 1.01 + fold * 2.3 - 0.27 * neck + 0.09 * crown - 0.25 * bump((u - 0.5) * 38) -
+    .14 * tension - .21 * bump(hem / .028)
   return [x, y + rise, z, 0xffffff, shade]
 }
 
@@ -235,6 +242,9 @@ export function hoodShell(scene: Scene) {
     const shade = thread ? (i % 2 ? 1.46 : 2.38) : d === 2 ? 0.63 : 1.21
     return [x, y + top * bead, z - (1 - top) * bead, tint, shade]
   })
+  // Bind the facing to the hood. The separate veil can now be pulled
+  // higher on one cheek without dragging the sewn rim off the crown.
+  facing(shell)
   return shell.mesh(scene, 'hood')
 }
 
@@ -273,8 +283,7 @@ export function feltHat(scene: Scene) {
   return hat.mesh(scene, 'blocked felt')
 }
 
-export function faceWrap(scene: Scene) {
-  const cloth = new Panels()
+function facing(cloth: Panels) {
   for (const edge of [0, 1]) {
     // A rolled and topstitched facing closes the lining around the hood.
     cloth.patch(
@@ -297,7 +306,10 @@ export function faceWrap(scene: Scene) {
       0.3,
     )
   }
+}
 
+export function faceWrap(scene: Scene) {
+  const cloth = new Panels()
   // A bias-cut veil bears on the nose and wraps towards the jaw. An
   // underturned lining makes a thick hem rather than a flat front sheet.
   for (const layer of [0, 1]) {
@@ -305,18 +317,21 @@ export function faceWrap(scene: Scene) {
       0, 0.002, 0.004, 0.006, 0.008, 0.011, 0.015, 0.021, 0.029, 0.039, 0.049, 0.06, 0.071, 0.082, 0.095,
       0.106, 0.116,
     ]
+    const turnback = layer ? 0 : 3
     cloth.patch(
       56,
-      edge.length - 1,
-      (u, _v, _j, i) => {
+      edge.length - 1 + turnback,
+      (u, _v, _j, row) => {
+        const i = row - turnback
         const theta = (u - 0.5) * 3.67
         const cheek = Math.sin(theta),
           front = Math.cos(theta)
         const nose = bump(cheek * 3.6)
-        const offset = edge[i]
+        const offset = edge[Math.max(0, i)]
         const tension = Math.sin(cheek * 6.1 + 0.65) * .0033
         const bridge = -0.022 + 0.020 * nose + 0.006 * cheek + tension
-        const y = bridge - layer * (0.047 + 0.026 * cheek) - offset
+        const overlap = .047 + .026 * cheek
+        const y = bridge - layer * overlap - offset
         const seam = i === 3
         const roll = 0.0032 * bump((offset - 0.0027) / 0.0022) - 0.002 * bump((offset - 0.008) / 0.0018)
         const diagonal = offset + 0.023 * cheek + 0.009 * cheek * cheek + 0.005 * Math.sin(cheek * 8)
@@ -328,18 +343,36 @@ export function faceWrap(scene: Scene) {
         const dart = bump((offset - .026 + .049 * cheek - .014 * layer) / .007)
         const gather = (Math.sin(23 * cheek - 54 * offset) + .58 * Math.cos(39 * cheek + 68 * offset)) *
           (.0018 + jaw * .0014) * bump((Math.abs(cheek) - .51) / .32)
+        // The bridge holds the cloth away from the tip. Carry the
+        // tension through the diagonal tuck before it falls to the jaw.
+        const support = .006 * bump(cheek / .18) * bump((offset + layer * overlap - .037) / .019)
         const depth =
-          .133 + gather - .0043 * dart +
+          .133 + support + gather - .0043 * dart +
           0.02 * nose * Math.exp(-offset * 22) +
           0.006 * layer +
           tuck +
           roll -
           (0.019 * offset) / 0.116
+        // The lower wrap comes forward over the first. Its rolled edge
+        // casts a soft contact shadow along the diagonal on the fabric below.
+        const contact = layer ? 0 : bump((offset - overlap + .003) / .007)
+        const ridge = layer ? bump((offset - .003) / .003) : 0
+        const x = .113 * cheek * (1 - .16 * jaw)
+        if (i < 0) {
+          // Roll the top edge back into the cheek and nose. The innermost
+          // row sits inside the skin even on a narrow or recessed face.
+          const t = -i / turnback
+          const inset = (.012 + .023 * Math.max(0, front)) * t * t
+          const lip = .0028 * Math.sin(t * Math.PI)
+          return [x * (1 - .08 * t), y + lip - .004 * t * t, front * (depth - inset),
+            i === -1 ? 0x666277 : 0x2a2a36, .94 - .55 * t]
+        }
         const light =
           .92 + tuck * 31 + roll * 55 - .28 * Math.abs(cheek) - .15 * bump((offset - .012) / .003) -
-          .19 * dart + gather * 45 - .19 * jaw
+          .19 * dart + gather * 45 - .19 * jaw - .25 * contact + .17 * ridge
         const binding = seam ? (i + Math.floor(84 * u)) % 2 ? 0x947f63 : 0x514838 : 0
-        return [.113 * cheek * (1 - .16 * jaw), y, front * depth, binding || (layer ? 0x343944 : 0x41485b), light]
+        const tint = layer ? (i < 3 ? 0x515466 : 0x343944) : 0x41485b
+        return [x, y, front * depth, binding || tint, Math.max(.19, light)]
       },
       0.68,
     )
@@ -356,7 +389,21 @@ function faceDepth(x: number, y: number) {
   const nose = 0.02 * bump(x / 0.016) * bump((y + 0.011) / 0.04)
   const socket = 0.009 * bump((y - 0.007) / 0.014) * bump((r - 0.035) / 0.024)
   const cheek = 0.009 * bump((y + 0.016) / 0.018) * bump((r - 0.057) / 0.026)
-  return skull + brow + nose - socket + cheek
+  // A shallow furrow between the brows and the tear trough beneath the
+  // lower lid. Every surface sewn onto the face shares the same relief.
+  const furrow = bump((r - .009 + .11 * (y - .02)) / .0036) * bump((y - .022) / .014)
+  const trough = bump((y + .002 - 7.6 * (r - .035) ** 2) / .0035) * bump((r - .035) / .022)
+  return skull + brow + nose - socket + cheek - .0017 * furrow - .0019 * trough
+}
+
+// Both the socket and the outer rows of the eyelids share this falloff.
+// Offset the softer infraorbital pad only, leaving the gaze axis centred.
+function socketShade(x: number, y: number) {
+  const temple = bump(x / .086)
+  const r = Math.abs(x)
+  const orbital = bump((r - .036) / .029) * bump((y - .015) / .016)
+  const pad = bump((r - .043) / .023) * bump((y + .004 + .026 * x) / .007)
+  return .27 + .76 * temple * bump((y + .003) / .055) - .195 * orbital + .055 * pad
 }
 
 export function eyesInShadow(scene: Scene) {
@@ -367,10 +414,7 @@ export function eyesInShadow(scene: Scene) {
     (u, v) => {
       const x = (u - 0.5) * 0.206
       const y = -0.042 + v * 0.126
-      const temple = bump(x / 0.086)
-      const orbital = bump((Math.abs(x) - 0.036) / 0.027) * bump((y - 0.015) / 0.013)
-      const shade = 0.27 + 0.76 * temple * bump((y + 0.003) / 0.055) - 0.29 * orbital
-      return [x, y, faceDepth(x, y), 0xbe8264, shade]
+      return [x, y, faceDepth(x, y), 0xbe8264, socketShade(x, y)]
     },
     0.53,
   )
@@ -400,7 +444,10 @@ export function eyesInShadow(scene: Scene) {
     const lid = (u: number) => {
       const t = (u - 0.5) * 2
       const x = side * 0.035 + t * 0.0186
-      const h = 0.0056 * (1 - 0.984 * t * t) ** 0.76 * (1 - side * t * 0.11)
+      // The left and right outer corners have slightly different lid
+      // tension. Centre and travel use the same curve on the moving lids.
+      const tension = 1 + .025 * side - .045 * t
+      const h = .0056 * (1 - .984 * t * t) ** .76 * (1 - side * t * .11) * tension
       const y = 0.0066 + side * 0.0011 * t - 0.00062 * t * t
       return { x, y, h, t }
     }
@@ -412,7 +459,8 @@ export function eyesInShadow(scene: Scene) {
         const ey = (2 * v - 1) * h
         // The iris moves independently in the fragment shader.
         const shade = (1 - 0.36 * v * v) * (0.97 - 0.18 * t * t)
-        const z = faceDepth(x, y + ey) + 0.0027 + 0.0042 * (1 - t * t) - 0.001 * v * v
+        const dome = bump(t / .51) * (1 - .72 * (2 * v - 1) ** 2)
+        const z = faceDepth(x, y + ey) + 0.0027 + 0.0042 * (1 - t * t) - 0.001 * v * v + .00061 * dome
         return [x, y + ey, z, 0xe3d8c9, shade]
       },
       0.065,
@@ -433,11 +481,16 @@ export function eyesInShadow(scene: Scene) {
           // closes the crease, with the outer folds of skin held in place.
           const travel = (-0.27 * h - margin - upper * 0.00018) * (1 - v)
           const edge = 0.0022 + 0.003 * (1 - t * t)
-          const roll = 0.0023 * Math.sin(v * Math.PI)
-          const z = faceDepth(x, py) + edge * (1 - v) + 0.0006 + roll
+          const raised = Math.sin(v * Math.PI)
+          const roll = (.0021 + .00018 * side * upper) * raised * raised
+          const z = faceDepth(x, py) + edge * (1 - v) + .0006 + roll
           const lash = v < 0.2
-          const color = lash ? (upper === 1 ? 0x301e1c : 0x744134) : 0xc2896f
-          return [x, py, z, color, upper > 0 ? 0.68 + 0.2 * v : 0.85 - 0.12 * v, travel]
+          const rim = upper < 0 && v > 0 && v < .2
+          const color = rim ? 0xb97762 : lash ? (upper === 1 ? 0x301e1c : 0x744134) : 0xbe8264
+          const lip = upper > 0 ? .68 + .2 * v : .85 - .12 * v
+          const join = clamp((v - .36) / .55, 0, 1)
+          const shade = lip + (socketShade(x, py) - lip) * join * join * (3 - 2 * join)
+          return [x, py, z, color, shade, travel]
         },
         0.107,
         4,
@@ -447,18 +500,21 @@ export function eyesInShadow(scene: Scene) {
   return face.mesh(scene, 'eyes in shade')
 }
 
-// Independent brow height, eye spacing, orbital height and complexion.
-// The face is instanced separately from the hood, preserving the sewn rim.
+// Brow height, eye spacing, orbital height, complexion, facial projection,
+// veil rise and the angle of the knot pulling one side taut.
 const portraits = [
-  [0, 1, 1, 0xffe7ce],
-  [-0.002, 0.93, 1.07, 0xf5c8a4],
-  [0.002, 1.045, 0.93, 0xcba486],
-  [0.004, 0.94, 1.03, 0xffedda],
-  [-0.002, 0.97, 0.88, 0xd69b73],
-  [0.003, 1.04, 1.05, 0xffddc4],
-  [0.001, 0.958, 0.89, 0xe7ad86],
-  [0.004, 1.018, 0.91, 0xd9b595],
-]
+  [0, 1, 1, 0xffe7ce, 1, 0, 0],
+  [-.002, .93, 1.07, 0xf5c8a4, .976, .003, -.096],
+  [.002, 1.045, .93, 0xcba486, 1.039, -.005, .067],
+  [.004, .94, 1.03, 0xffedda, .991, .004, .094],
+  [-.002, .97, .88, 0xd69b73, 1.024, -.008, -.068],
+  [.003, 1.04, 1.05, 0xffddc4, 1.008, .006, -.037],
+  [.001, .958, .89, 0xe7ad86, .965, -.003, .118],
+  [.004, 1.018, .91, 0xd9b595, 1.032, .001, -.123],
+].map(([height, spacing, opening, tone, depth, rise, cant]) => ({
+  height, spacing, opening, tone, depth, rise,
+  knot: Quaternion.RotationAxis(V.Forward(), cant),
+}))
 const veilDyes = [0xe6e2e1, 0xecc7fc, 0x93e8eb, 0xa0dbb1, 0xedcea0, 0xffbfcc, 0xffba9c, 0xd0d49f]
 
 export function drawCowl(
@@ -482,9 +538,9 @@ export function drawCowl(
   // crown on the player's pattern. It only closes the void behind the eyes.
   b.cap.add(p(0, -0.018, -0.004), 0.191 * width * s, 0.23 * tilt * s, 0.178 * s, 0x080a10, look)
   b.hood.add(head, width * s, tilt * s, s, dye, look)
-  b.veil.add(head, width * s, tilt * s, s, veilDyes[a.id], look)
-  const [browHeight, spacing, opening, tone] = portraits[a.id]
-  b.gaze.add(p(0, browHeight, 0.008), width * spacing * s, tilt * opening * s, s, tone, look)
+  const { height, spacing, opening, tone, depth, rise, knot } = portraits[a.id]
+  b.veil.add(p(0, rise, 0), width * s, tilt * s, depth * s, veilDyes[a.id], look.multiply(knot))
+  b.gaze.add(p(0, height, .008), width * spacing * s, tilt * opening * s, depth * s, tone, look)
   const side = a.id % 2 ? 1 : -1
   const [x, y, z] = hoodPoint(side > 0 ? 0 : 1, 6)
   b.rivet.add(p(x, y, z + 0.003), 0.014 * s, 0.017 * s, 0.01 * s, 0xb8894d, look)

@@ -1,7 +1,7 @@
 import { ARMOR, ASSASSIN_COOLDOWN, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWER_KINDS, POWERS, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { clamp, distance, forward } from '../core/math'
-import { meleeTargets } from '../core/combat'
+import { attackDamage, isFullCharge, meleeTargets } from '../core/combat'
 import type { GameSimulation } from '../core/GameSimulation'
 import type { Actor, Aim, GameEvent, Role, Vec3 } from '../core/types'
 import { icon } from './icons'
@@ -81,6 +81,7 @@ export function clearStandingsUntil(board: Rect | undefined, bodies: Rect[], tim
  * head. Only move after a sustained overlap. Yield the lower slot immediately
  * if a second actor enters it, then wait before trying again. */
 export class StandingsDock {
+  compact = false
   private low = false
   private since?: number
   private clearUntil = 0
@@ -94,6 +95,7 @@ export class StandingsDock {
     if (!home || home.right <= home.left || home.bottom <= home.top) {
       this.low = false
       this.since = undefined
+      this.compact = false
       this.clearUntil = this.retryAt = 0
       return
     }
@@ -117,7 +119,35 @@ export class StandingsDock {
         this.low = time - this.since >= 0.08
       }
     }
+    // When neither eight-row slot is safe, leave just the player's
+    // place in the radar footer. Keep the grid dimensions for the next
+    // frame so hiding the rows cannot cause a layout oscillation.
+    this.compact = this.active && !this.low && (!room || this.compact)
     return { bounds: this.low ? lower : home, drop: this.low ? drop : 0, clear: this.active && !this.low }
+  }
+}
+
+// A low aim can move the name anchor above the screen even though
+// the eyes are still visible between the timer and the minimap.
+export function nearHead(actor: Actor, project: Project, height: number): Rect | undefined {
+  const at = (fraction: number) => project({ x: actor.x, y: actor.height * fraction, z: actor.z })
+  const eyes = at(.89)
+  if (!eyes || eyes.y > height * .57) return
+  const neck = at(.75)
+  const radius = clamp(neck ? Math.abs(eyes.y - neck.y) * .73 : height * .054, 9, height * .15)
+  return { left: eyes.x - radius, right: eyes.x + radius, top: eyes.y - radius, bottom: eyes.y + radius }
+}
+
+export function clippedOpponent(actor: Actor, project: Project, width: number, height: number): Rect | undefined {
+  const at = (y: number) => project({ x: actor.x, y: actor.height * y, z: actor.z })
+  const chest = at(.7), waist = at(.39)
+  const visible = chest ?? waist
+  if (!visible || visible.x < width * .62) return
+  const w = chest && waist ? Math.max(12, Math.abs(chest.y - waist.y) * .86) : height * .13
+  return {
+    left: visible.x - w, right: visible.x + w,
+    top: Math.max(0, visible.y - w * (chest ? 1.5 : 2.5)),
+    bottom: at(0)?.y ?? height,
   }
 }
 
@@ -372,19 +402,56 @@ export function levelNoticeText(level: number, role: Role) {
   return `升级！ Lv.${level} · 生命回满${role === 'assassin' ? ' · 移速提升' : ''}`
 }
 
-export function killMarkup(killer: Actor, victim: Actor) {
+export function combatTip(p: Actor, time: number, landedHit: boolean) {
+  if (!p.hp) return ''
+  if (p.charging && p.role === 'archer') {
+    if (isFullCharge(p.charge))
+      return `<b>${p.claw ? '满蓄＋锐爪' : '满蓄'} · ${attackDamage(p, p.charge)} ♥ 伤害</b>松开发射`
+    return landedHit ? '' : '准星变金后松开左键 · Q 收弓'
+  }
+  if (p.invulnerable) return '先找掩体，攻击会解除保护'
+  if (p.deaths || p.hp < p.maxHp || p.kills) return ''
+  if (time < 3.5) return `<img src="${media('/crystal.svg')}" alt="">收集水晶，倒计时结束时经验最高者胜`
+  if (time >= 10 || landedHit) return ''
+  return p.role === 'assassin' ? '靠近对手，准星变金时按住左键连砍' : '按住左键蓄力，准星变金后松开'
+}
+
+export function killMarkup(killer: Actor, victim: Actor, chain = 1, clutch = false) {
+  const accolade = chain > 1 ? `${chain} 连杀` : clutch ? '残血反击' : ''
   const weapon = icon(killer.role === 'assassin' ? 'dagger' : 'arrow')
   const name = (a: Actor) => (!a.id ? '<strong>你</strong>' : a.name)
   return {
-    finisher: `<div class="finisher">${weapon}击败 ${victim.name}</div>`,
+    finisher: `<div class="finisher">${weapon}${accolade ? `<b>${accolade}</b>` : ''}击败 ${victim.name}</div>`,
     feed: name(killer) + weapon + name(victim),
   }
+}
+
+// XP ties are broken by kills, deaths and time. Use the actual order.
+export function finishGap(player: Actor, ranks: Actor[]) {
+  const leading = ranks[0] === player
+  const gap = Math.abs(player.xp - ranks[leading ? 1 : 0].xp)
+  if (!gap) return leading ? '同分居首' : '与榜首同分'
+  return leading ? `领先 ${gap}` : `差 ${gap}`
 }
 
 const noTargets: readonly Actor[] = []
 
 export function meleeHighlights(game: Pick<GameSimulation, 'maze' | 'actors'>, player: Actor) {
   return player.role === 'assassin' && player.hp > 0 ? meleeTargets(game.maze, player, game.actors) : noTargets
+}
+
+const impactLifetime = .72
+const arcLimit = 3
+type Bearing = { angle: number; at: number }
+
+// A second hit must not erase the direction of a flanking shot. Merge
+// adjacent 50° sectors in world coordinates, including across ±π.
+export function markBearing(hits: Bearing[], angle: number, at: number) {
+  for (let i = hits.length - 1; i >= 0; i--) {
+    if (at - hits[i].at >= impactLifetime || Math.cos(hits[i].angle - angle) > .64) hits.splice(i, 1)
+  }
+  hits.unshift({ angle, at })
+  if (hits.length > arcLimit) hits.pop()
 }
 
 const panel = `
@@ -398,13 +465,13 @@ const panel = `
   <div class="nameplates"></div>
   <section class="vitals">
     <div class="hearts glass"></div>
-    <div class="goal-tip glass"><img src="${media('/crystal.svg')}" alt="">收集水晶，倒计时结束时经验最高者胜</div>
+    <div class="goal-tip glass"></div>
     <div class="buffs"></div>
     <div class="feed"></div>
   </section>
   <section class="score glass">
     <div class="clock">${icon('timer')}<b></b></div>
-    <div class="level"><strong></strong><span></span></div>
+    <div class="level"><strong></strong><em></em><span></span></div>
     <div class="xp-track"><i></i></div>
   </section>
   <aside class="intel">
@@ -419,7 +486,7 @@ const panel = `
       <div class="ranks"></div>
     </div>
   </aside>
-  <div class="damage-arc"><svg viewBox="-50 -50 100 100"><path d="M-19 -39 Q0 -50 19 -39 Q0 -44 -19 -39"/></svg></div>
+  ${'<div class="damage-arc" hidden><svg viewBox="-50 -50 100 100"><path d="M-19 -39 Q0 -50 19 -39 Q0 -44 -19 -39"/></svg></div>'.repeat(arcLimit)}
   <div class="crosshair">
     <svg viewBox="-30 -30 60 60">
       <circle class="charge" r="24" pathLength="1" transform="rotate(-90)"/>
@@ -453,6 +520,12 @@ export class HudOverlay {
   private lastHint = -1
   private through?: number
   private sightWidth = 0
+  private tipBounds?: Rect
+  private timerBounds?: Rect
+  private radarBounds?: Rect
+  private clearTipUntil = 0
+  private clearClockUntil = 0
+  private clearRadarUntil = 0
   private standingsBounds?: Rect
   private standingsFloor = 0
   private readonly dock = new StandingsDock()
@@ -460,9 +533,9 @@ export class HudOverlay {
   private hpKey = ''
   private scoreXP = -1
   private lastShot = -1
-  private lastKill = -1
-  private lastHurt = -1
-  private incoming = 0
+  private lastKill = -Infinity
+  private readonly hits: Bearing[] = []
+  private readonly arcs: HTMLElement[]
   private unclaimedConversion = 0
   private withinReach: readonly Actor[] = noTargets
   private xp = 0
@@ -473,6 +546,7 @@ export class HudOverlay {
 
   constructor(private readonly game: GameSimulation) {
     this.root.innerHTML = panel
+    this.arcs = Array.from(this.root.querySelectorAll<HTMLElement>('.damage-arc'))
     this.root.hidden = false
     this.map = new MinimapRenderer(this.root.querySelector('canvas')!, game)
     const plates = this.node('.nameplates')
@@ -519,21 +593,26 @@ export class HudOverlay {
         this.verdictUntil = time + 0.86
       }
       if (e.actor === 0 && e.source !== undefined) {
-        this.lastHurt = time
         const attacker = actors[e.source]
-        this.incoming = Math.atan2(attacker.x - e.x, attacker.z - e.z)
+        // The shooter may already have moved around a corner or respawned.
+        const angle = e.incoming
+          ? Math.atan2(-e.incoming.x, -e.incoming.z)
+          : Math.atan2(attacker.x - e.x, attacker.z - e.z)
+        markBearing(this.hits, angle, time)
       }
     }
     if (e.type === 'kill' && e.source !== undefined) {
       const killer = actors[e.source],
         victim = actors[e.actor]
-      const { finisher, feed } = killMarkup(killer, victim)
+      const { chain, clutch } = this.game.history
+      const { finisher, feed } = killMarkup(killer, victim, chain, clutch)
       if (!killer.id) {
         this.lastKill = time
         this.verdict = finisher
         this.verdictUntil = time + 1.15
       }
       if (!victim.id) {
+        this.hits.length = 0
         this.defeatedBy = killer.name
         this.xpUntil = 0
         this.verdictUntil = 0
@@ -578,13 +657,13 @@ export class HudOverlay {
       !leader.hp ? '榜首阵亡' : leader === player ? '你的位置已公开' : '榜首 · ' + leader.name,
     )
     this.vitals(player)
-    this.score(player)
+    this.score(player, ranks)
     this.reticle(player, aim)
     this.messages(player)
     const intro = this.node('.goal-tip')
-    const coach =
-      this.game.time < 6 && player.hp === player.maxHp && !player.charging && !player.kills && !player.deaths
-    if (intro.hidden === coach) intro.hidden = !coach
+    const tip = combatTip(player, this.game.time, this.game.history.hits > 0)
+    if (intro.hidden === !!tip) intro.hidden = !tip
+    this.html('.goal-tip', tip)
     const hint = this.node('.fallback')
     if (hint.hidden === fallback) hint.hidden = !fallback
     for (let i = 0; i < ranks.length; i++) {
@@ -611,20 +690,36 @@ export class HudOverlay {
     }
     const bodies: Rect[] = []
     const lowerBodies: Rect[] = []
+    const heads: Rect[] = []
     for (const actor of ranks) {
       if (!actor.id || !actor.hp || !hasLineOfSight(this.game.maze, player, actor)) continue
       const p = project({ x: actor.x, y: actor.height + 0.13 * actor.scale, z: actor.z })
-      if (!p) continue
-      points.push({ ...p, range: distance(player, actor), id: actor.id })
+      const range = distance(player, actor)
+      if (range < 5 * actor.scale && player.hp) {
+        const head = nearHead(actor, project, innerHeight)
+        if (head) heads.push(head)
+      }
+      if (!p) {
+        // In a point-blank fight the name anchor can leave the screen
+        // before the chest and bow. Clear the view without adding a tag.
+        if (range < 5 * actor.scale) {
+          const exposed = clippedOpponent(actor, project, innerWidth, innerHeight)
+          if (exposed) bodies.push(exposed)
+        }
+        continue
+      }
+      points.push({ ...p, range, id: actor.id })
       if (short || p.x > innerWidth * 0.62) {
         const waist = project({ x: actor.x, y: actor.height * 0.39, z: actor.z })
         const span = waist ? Math.abs(waist.y - p.y) : innerHeight * 0.35
         const w = Math.max(9, span * 0.38)
-        bodies.push({ left: p.x - w, right: p.x + w, top: p.y, bottom: p.y + span })
+        const body = { left: p.x - w, right: p.x + w, top: p.y, bottom: p.y + span }
+        bodies.push(body)
         if (p.x + w > innerWidth * 0.65) {
           // A clear waist is insufficient for docking. Include the legs,
           // allowing for lateral perspective between the head and boots.
           const boot = project({ x: actor.x, y: 0, z: actor.z })
+          if (range < 4 * actor.scale) body.bottom = boot?.y ?? innerHeight
           lowerBodies.push({
             left: Math.min(p.x, boot?.x ?? p.x) - w,
             right: Math.max(p.x, boot?.x ?? p.x) + w,
@@ -637,7 +732,7 @@ export class HudOverlay {
     if (!points.length) {
       this.through = undefined
       for (const tag of this.tags) if (!tag.hidden) tag.hidden = true
-      if (!this.dock.active) return
+      if (!this.dock.active && !bodies.length && !heads.length && !this.clearTipUntil && !this.clearClockUntil && !this.clearRadarUntil) return
     }
     // Read the panel bounds only when their contents or the viewport resize.
     // Countdown digits use tabular numerals, so they never invalidate the layout.
@@ -647,7 +742,7 @@ export class HudOverlay {
       this.node('.intel').classList.contains('expanded'),
       short,
       player.maxHp,
-      this.node('.goal-tip').hidden,
+      this.cache.get('.goal-tip'),
       player.claw,
       player.growth,
       player.armor,
@@ -663,7 +758,10 @@ export class HudOverlay {
     if (key !== this.panelKey) {
       this.panelKey = key
       this.sightWidth = 0
-      this.panels = ['.vitals', '.score', '.notices', '.life-status', '.fallback']
+      this.tipBounds = this.node('.goal-tip').getBoundingClientRect()
+      this.timerBounds = this.node('.score').getBoundingClientRect()
+      this.radarBounds = this.node('.radar').getBoundingClientRect()
+      this.panels = ['.vitals', '.notices', '.life-status', '.fallback']
         .map((s) => this.node(s).getBoundingClientRect())
         .filter((r) => r.width && r.height)
       if (short) this.hintSize = warning.getBoundingClientRect()
@@ -671,10 +769,21 @@ export class HudOverlay {
       // from its parent, even when resizing while the board is already low.
       const { top, bottom, left, right } = this.node('.intel').getBoundingClientRect()
       const height = this.node('.standings').getBoundingClientRect().height
-      this.panels.push({ top, bottom: bottom - height, left, right })
+      this.panels.push(this.timerBounds, { top, bottom: bottom - height, left, right })
       this.standingsBounds = height ? { top: bottom - height, bottom, left, right } : undefined
       this.standingsFloor = innerHeight - top
     }
+    const now = this.game.time
+    const fullMap = this.node('.intel').classList.contains('expanded')
+    const tipUntil = clearStandingsUntil(this.tipBounds, heads, now, this.clearTipUntil)
+    const clockUntil = clearStandingsUntil(this.timerBounds, heads, now, this.clearClockUntil)
+    const radarUntil = fullMap ? 0 : clearStandingsUntil(this.radarBounds, heads, now, this.clearRadarUntil)
+    this.clearTipUntil = tipUntil > now ? tipUntil : 0
+    this.clearClockUntil = clockUntil > now ? clockUntil : 0
+    this.clearRadarUntil = radarUntil > now ? radarUntil : 0
+    this.node('.goal-tip').classList.toggle('yielding', !!this.clearTipUntil)
+    this.node('.score').classList.toggle('yielding', !!this.clearClockUntil)
+    this.node('.radar').classList.toggle('yielding', !!this.clearRadarUntil)
     const occupied = this.panels.concat(playerSilhouette(player, project, arm, innerHeight))
     const placement = this.dock.place(
       this.standingsBounds,
@@ -687,8 +796,10 @@ export class HudOverlay {
     const drop = placement?.drop ? placement.drop + 'px' : ''
     if (board.style.getPropertyValue('--drop') !== drop) board.style.setProperty('--drop', drop)
     board.classList.toggle('clear', !!placement?.clear)
+    board.classList.toggle('compact', this.dock.compact)
+    this.html('.map-key b', this.dock.compact ? '第' + (ranks.indexOf(player) + 1) + '名' : '↑ N')
     if (!points.length) return
-    if (placement) occupied.push(placement.bounds)
+    if (placement && !this.dock.compact) occupied.push(placement.bounds)
     if (short) {
       const slot = rangeHint(innerWidth, innerHeight, this.hintSize, occupied.concat(bodies), this.lastHint)
       if (slot) {
@@ -765,10 +876,11 @@ export class HudOverlay {
     if (p.speedTime) this.node('.speed-time').style.transform = `scaleX(${p.speedTime / BUFF_TIME})`
   }
 
-  private score(p: Actor) {
+  private score(p: Actor, ranks: Actor[]) {
     const time = MATCH_TIME - this.game.time
     this.html('.clock b', formatTime(time))
     this.node('.clock').classList.toggle('urgent', time <= 30)
+    this.html('.level em', time <= 30 ? finishGap(p, ranks) : '')
     if (this.scoreXP === p.xp) return
     this.scoreXP = p.xp
     this.html('.level strong', 'Lv.' + p.level)
@@ -799,14 +911,20 @@ export class HudOverlay {
     sight.classList.toggle('short', !isAssassin && p.charging && aim.outOfRange && !aim.blocked)
     sight.classList.toggle('confirmed', time - this.lastShot < 0.2)
     sight.classList.toggle('kill', time - this.lastKill < 0.42)
-    const arc = this.node('.damage-arc')
-    const strength = p.hp ? Math.max(0, 1 - (time - this.lastHurt) / 0.72) : 0
-    if (arc.style.opacity !== String(strength)) {
-      arc.style.opacity = String(strength)
-      this.node('.damage-edge').style.opacity = String(strength)
+    while (this.hits.length && time - this.hits[this.hits.length - 1].at >= impactLifetime) this.hits.pop()
+    const strength = this.hits.length ? 1 - (time - this.hits[0].at) / impactLifetime : 0
+    const edge = this.node('.damage-edge')
+    if (edge.style.opacity !== String(strength)) {
+      edge.style.opacity = String(strength)
       this.node('.hearts').classList.toggle('flinch', strength > 0.68)
     }
-    if (strength) arc.style.transform = `translate(-50%,-50%) rotate(${this.incoming - p.yaw}rad)`
+    for (let i = 0; i < this.arcs.length; i++) {
+      const arc = this.arcs[i], hit = this.hits[i]
+      if (arc.hidden === !!hit) arc.hidden = !hit
+      if (!hit) continue
+      arc.style.opacity = String((1 - (time - hit.at) / impactLifetime) * (i ? .78 : 1))
+      arc.style.transform = `translate(-50%,-50%) rotate(${hit.angle - p.yaw}rad)`
+    }
   }
 
   private messages(p: Actor) {

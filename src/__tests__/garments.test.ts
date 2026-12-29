@@ -3,7 +3,7 @@ import { Ray } from '@babylonjs/core/Culling/ray'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import { Scene } from '@babylonjs/core/scene'
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
-import { Matrix, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
+import { Matrix, Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { CELL, MAX_CHARGE, STEP } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
@@ -258,4 +258,126 @@ it('keeps a continuous leather cinch against the quiver through full draws and t
     }
   }
   expect(scene.meshes.length - meshCount).toBe(3)
+})
+
+it('distinguishes all seven lapel openings and hems in the actual submitted silhouettes', () => {
+  const { scene, game, coat } = wardrobe()
+  const spine = new Spine(V.Zero(), new V(0, .48, 0), 1, 0, 0, 0)
+  const knees = [new V(-.1, .56, 0), new V(.1, .56, 0)]
+  coat.begin()
+  for (const a of game.actors) {
+    a.yaw = 0
+    coat.doublet.skin(a.id, spine, 0, 0, 0)
+    coat.drape(a, new V(0, 1, 0), knees, 1, 0, 0, 0)
+  }
+  coat.flush()
+  const torso = coat.doublet.mesh.getVerticesData('position')!
+  const tails = scene.getMeshByName('riding coat')!.getVerticesData('position')!
+  const panel = tails.length / 8 / 2
+  const edge = (id: number, right: number) => {
+    // Follow the two front edges of the lapel at the upper chest.
+    const row = torso.length / 8 * id + (24 + 9) * 45 * 3
+    return V.FromArray(torso, row + right * 44 * 3)
+  }
+  for (let i = 1; i < 8; i++) for (let j = 1; j < i; j++) {
+    const left = V.Distance(edge(i, 0), edge(j, 0))
+    const right = V.Distance(edge(i, 1), edge(j, 1))
+    expect(Math.max(left, right)).toBeGreaterThan(.017)
+    let difference = 0
+    for (const side of [0, 1]) {
+      for (let k = 1; k <= 25; k++) {
+        const y = (id: number) => tails[(2 * id + side + 1) * panel - 3 * k + 1]
+        difference = Math.max(difference, Math.abs(y(i) - y(j)))
+      }
+    }
+    expect(difference).toBeGreaterThan(.05)
+  }
+})
+
+it('gathers the compressed waist and the lifted leg independently, leaving the collar and belt pinned', () => {
+  const { scene, game, coat } = wardrobe()
+  const actor = game.actors[0]
+  actor.yaw = 0
+  const spine = new Spine(new V(0, .93, 0), new V(0, 1.41, 0), 1, 0, 0, 0)
+  const sample = (impact: number, kneeY: number) => {
+    coat.begin()
+    coat.doublet.skin(0, spine, 0, 0, impact)
+    coat.drape(actor, new V(0, 1, 0), [new V(-.1, kneeY, .11), new V(.1, .5, 0)], 1, 0, 0, 0)
+    coat.flush()
+    const chest = coat.doublet.mesh.getVerticesData('position')!
+    const skirt = scene.getMeshByName('riding coat')!.getVerticesData('position')!
+    return [chest.slice(0, chest.length / 8), skirt.slice(0, skirt.length / 8)]
+  }
+  const [relaxed, rest] = sample(0, .5)
+  const [braced, step] = sample(1, .81)
+  let inward = 0, outward = 0
+  for (let i = 0; i < relaxed.length; i += 3) {
+    const h = relaxed[i+1] - .93
+    const change = Math.abs(braced[i]) - Math.abs(relaxed[i])
+    if (h > .54 || h < .08) expect(change).toBe(0)
+    if (h < .15 || h > .26) continue
+    inward = Math.min(inward, change)
+    outward = Math.max(outward, change)
+  }
+  expect(inward).toBeLessThan(-.003)
+  expect(outward).toBeGreaterThan(.003)
+  expect(step.slice(rest.length / 2)).toEqual(rest.slice(rest.length / 2))
+  let lifted = 0
+  for (let i = 1; i < rest.length / 2; i += 3) {
+    const rise = Math.abs(step[i] - rest[i])
+    if (i < 3 * 25) expect(rise).toBe(0)
+    lifted = Math.max(lifted, rise)
+  }
+  expect(lifted).toBeGreaterThan(.011)
+})
+
+it('fits three different lasts and boot cuffs on the same grounded ankle at both detail levels', () => {
+  const { scene, game, light, glow } = wardrobe()
+  const limbs = new Limbs(scene, light, glow, game)
+  const count = scene.meshes.length
+  const leather = scene.getMeshByName('archer leather')!
+  const upload = vi.spyOn(leather.geometry!, 'updateVerticesDataDirectly')
+  const sample = (id: number, range: number, side: number, pitch = 0) => {
+    const actor = game.actors[id]
+    Object.assign(actor, { yaw: 0, x: game.actors[0].x + range, z: game.actors[0].z })
+    const ankle = new V(0, .103, 0)
+    const knee = new V(0, .532, 0)
+    const hip = new V(0, .977, 0)
+    upload.mockClear()
+    limbs.begin()
+    limbs.leg(actor, side, hip, knee, ankle, Quaternion.RotationYawPitchRoll(0, pitch, 0), 1)
+    limbs.flush()
+    const p = upload.mock.calls.find(([name]) => name === 'position')![1] as Float32Array
+    const colors = leather.getVerticesData('color')!
+    let ground = Infinity, length = 0, toe = 0, cuff = 0, tint = 0, samples = 0
+    for (let k = 0; k < p.length; k += 3) {
+      const x = Math.abs(p[k]), y = p[k + 1], z = p[k + 2]
+      ground = Math.min(ground, y)
+      length = Math.max(length, z)
+      if (y > .39) cuff = Math.max(cuff, x)
+      if (z > .14) {
+        toe = Math.max(toe, x)
+        tint += colors[k / 3 * 4]
+        samples++
+      }
+    }
+    return { ground, length, toe, cuff, tint: tint / samples, indices: leather.subMeshes[0].indexCount }
+  }
+  for (const range of [2, 12]) for (const side of [-1, 1]) {
+    const [hunter, ranger, scout] = [1, 3, 6].map(id => sample(id, range, side))
+    expect(hunter.toe).toBeGreaterThan(ranger.toe + .008)
+    expect(ranger.toe).toBeGreaterThan(scout.toe + .004)
+    expect(hunter.cuff).toBeGreaterThan(ranger.cuff + .007)
+    expect(ranger.cuff).toBeGreaterThan(scout.cuff + .002)
+    expect(scout.tint).toBeGreaterThan(ranger.tint)
+    for (const kit of [hunter, ranger, scout]) {
+      expect(kit.ground).toBeGreaterThanOrEqual(0)
+      expect(kit.ground).toBeLessThan(.007)
+      expect(kit.length).toBeCloseTo(.214, 5)
+      expect(kit.indices).toBe(ranger.indices)
+    }
+    for (const id of [1, 2, 3, 4, 5, 6, 7]) for (const angle of [-.45, -.12, .16, .53])
+      expect(sample(id, range, side, angle).ground).toBeGreaterThanOrEqual(0)
+  }
+  expect(scene.meshes.length).toBe(count)
 })

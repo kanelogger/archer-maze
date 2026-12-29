@@ -10,10 +10,9 @@ import { Presentation } from './Presentation'
 import { HudOverlay } from '../ui/HudOverlay'
 import type { Controls } from './Controls'
 import type { SoundEngine } from '../audio/SoundEngine'
-import type { Role } from '../core/types'
+import type { Actor, Role } from '../core/types'
 
 export class MatchSession {
-  readonly game: GameSimulation
   private readonly scene: Scene
   private readonly meter: SceneInstrumentation
   private readonly view: ShoulderCamera
@@ -36,10 +35,10 @@ export class MatchSession {
     private sound: SoundEngine,
     staged = false,
     playerRole: Role = 'archer',
+    readonly game = new GameSimulation(seed, false, playerRole),
   ) {
     this.constructed = !staged
     this.prepared = !staged
-    this.game = new GameSimulation(seed, false, playerRole)
     this.motion = new Presentation(this.game.actors)
     this.scene = new Scene(engine)
     // Only Controls handles mouse input. Babylon's default pointer capture suppresses
@@ -71,11 +70,11 @@ export class MatchSession {
     }
   }
 
-  start() {
+  start(enableControls = true) {
     this.hud ??= new HudOverlay(this.game)
     this.motion.save()
     this.loadStarted = performance.now()
-    this.controls.start(this.game.actors[0])
+    if (enableControls) this.controls.start(this.game.actors[0])
     this.sound.start(this.game)
   }
 
@@ -144,8 +143,7 @@ export class MatchSession {
   }
 
   frame(delta: number) {
-    const { game, controls, view, world, hud, sound } = this
-    if (!hud) throw Error('The session must be started before rendering')
+    const { game, controls, view } = this
     const player = game.actors[0]
     this.accumulator = Math.min(this.accumulator + delta, 5 * STEP)
     while (this.accumulator >= STEP && !game.done) {
@@ -153,28 +151,48 @@ export class MatchSession {
       const command = player.hp ? controls.read(view.shotOrigin) : undefined
       this.motion.save()
       game.step(command)
-      sound.update(game)
-      for (const e of game.events) {
-        if (!e.actor && (e.type === 'kill' || e.type === 'respawn')) {
-          // Preserve the held map and right drag across spectator time.
-          // Movement, shots and the old heading never enter the next life.
-          controls.reset(player, { keepView: true })
-        }
-        world.event(e)
-        hud.event(e)
-        sound.play(e, player)
-      }
-      view.update(player, STEP)
-      world.step()
+      this.presentStep()
     }
+    this.render(delta, this.accumulator / STEP)
+  }
+
+  savePose() {
+    this.motion.save()
+  }
+
+  // Solo advances locally. A network client presents the same effects and
+  // animation steps after applying each tick supplied by the host.
+  presentStep() {
+    const { game, controls, view, world, hud, sound } = this
+    if (!hud) throw Error('The session must be started before rendering')
+    const player = game.actors[0]
+    sound.update(game)
+    for (const e of game.events) {
+      if (!e.actor && (e.type === 'kill' || e.type === 'respawn')) {
+        // Preserve the held map and right drag across spectator time.
+        // Movement, shots and the old heading never enter the next life.
+        controls.reset(player, { keepView: true })
+      }
+      world.event(e)
+      hud.event(e)
+      sound.play(e, player)
+    }
+    view.update(player, STEP)
+    world.step()
+  }
+
+  render(delta: number, alpha: number, preview?: (self: Actor) => void) {
+    const { game, controls, view, world, hud, sound } = this
+    if (!hud) throw Error('The session must be started before rendering')
+    const player = game.actors[0]
     if (player.role === 'archer') sound.draw(player.charging)
-    const alpha = this.accumulator / STEP
     const pose = this.motion.sample(alpha)
+    preview?.(pose[0])
     view.present(pose[0])
     world.render(delta, view.distance, pose, alpha, view.weaponMix, !this.ready)
     this.scene.render()
     hud.render(
-      aim(game.maze, player, game.actors, player.charge, view.camera.position),
+      aim(game.maze, preview ? pose[0] : player, game.actors, player.charge, view.camera.position),
       controls.fallback,
       view.project,
       view.weaponMix ? 0 : view.distance,

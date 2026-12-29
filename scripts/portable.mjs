@@ -5,10 +5,21 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
+const lan = process.argv.includes('--lan')
 const bundle = await build({
   root,
   configFile: false,
   mode: 'portable',
+  plugins: lan ? [{
+    name: 'local-duel',
+    transformIndexHtml: {
+      order: 'pre',
+      handler: html => html
+        .replace('/src/main.ts', '/src/lan/client.ts')
+        .replace('<main id="home">', '<main id="home" hidden>')
+        .replace('Archer Maze .io', '局域网双人对战'),
+    },
+  }] : [],
   build: {
     write: false,
     copyPublicDir: false,
@@ -68,6 +79,6 @@ const module =
   '<script type="module">const bundledMedia=' + JSON.stringify(assets) + ';\n' + code + '\n</script>'
 html = html.replace('</body>', () => module + '\n</body>')
 await mkdir(resolve(root, 'output'), { recursive: true })
-const filename = resolve(root, 'output', 'ArcherMaze.html')
+const filename = resolve(root, 'output', lan ? 'ArcherMaze-LAN.html' : 'ArcherMaze.html')
 await writeFile(filename, html)
 console.log(filename, Buffer.byteLength(html), 'bytes')

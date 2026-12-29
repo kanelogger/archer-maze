@@ -64,10 +64,10 @@ export class Controls {
     return this.keys.has('KeyM')
   }
 
-  start(actor: Actor) {
+  start(actor: Actor, capture = true) {
     this.reset(actor)
     this.active = true
-    this.requestLock()
+    if (capture) this.requestLock()
   }
 
   reset(actor: Actor, { keepView = false } = {}) {

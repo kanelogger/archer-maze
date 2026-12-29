@@ -8,7 +8,10 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "preview": "vite preview",
-    "portable": "tsc --noEmit && node scripts/portable.mjs"
+    "portable": "tsc --noEmit && node scripts/portable.mjs",
+    "lan:build": "tsc --noEmit && node scripts/portable.mjs --lan",
+    "lan": "npm run lan:build && bun scripts/lan.mjs",
+    "lan:pack": "npm run lan:build && bun build scripts/lan.mjs --compile --outfile output/ArcherMaze-LAN"
   },
   "dependencies": { "@babylonjs/core": "^8.56.0" },
   "devDependencies": {

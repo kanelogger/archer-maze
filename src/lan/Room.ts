@@ -1,0 +1,231 @@
+import { STEP } from '../config/balance'
+import { cancelDraw } from '../core/combat'
+import { GameSimulation } from '../core/GameSimulation'
+import { clamp } from '../core/math'
+import type { Actor, Command } from '../core/types'
+import { NAME_PATTERN, type ClientMessage, type Player, type ServerMessage, type Snapshot } from './protocol'
+
+export interface Peer {
+  send(text: string): unknown
+  close(code: number, reason: string): unknown
+}
+
+const SECOND = Math.round(1 / STEP)
+const SEATS = [0, 1] as const
+
+function send(peer: Peer, message: ServerMessage) {
+  peer.send(JSON.stringify(message))
+}
+
+// Only extract input fields. Seat, camera, charge duration and hits belong to the server.
+function commandFrom(data: Omit<Command, 'camera'>): Command | undefined {
+  if (!data?.move || !Number.isFinite(data.yaw) || !Number.isFinite(data.pitch)) return
+  const { x, z } = data.move
+  if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 1 || Math.abs(z) > 1) return
+  if (typeof data.draw !== 'boolean' || typeof data.release !== 'boolean') return
+  return {
+    move: { x, z },
+    yaw: data.yaw,
+    pitch: clamp(data.pitch, -40 * Math.PI / 180, 25 * Math.PI / 180),
+    draw: data.draw,
+    release: data.release,
+    pressed: data.pressed === true,
+    held: data.held === true,
+    cancel: data.cancel === true,
+  }
+}
+
+class InputBuffer {
+  private latest?: Command
+  private edges: Command[] = []
+  private expires = 0
+
+  push(command: Command, tick: number) {
+    // Keep quick taps and cancellations in order even if several packets arrive
+    // in one tick. Never build up a queue of old movement or camera samples.
+    if (command.pressed || command.release || command.cancel) {
+      if (this.edges.length >= 8) return
+      this.edges.push(command)
+    }
+    this.latest = {
+      ...command, pressed: false, release: false, cancel: false,
+      draw: command.draw && !command.release && !command.cancel,
+    }
+    this.expires = tick + SECOND / 2
+  }
+
+  clear(actor?: Actor) {
+    this.latest = undefined
+    this.edges.length = 0
+    if (actor) cancelDraw(actor)
+  }
+
+  read(actor: Actor, tick: number) {
+    if (!actor.hp || tick >= this.expires) this.clear(actor)
+    return this.edges.shift() ?? this.latest
+  }
+}
+
+interface Client {
+  player: Player
+  peer: Peer
+  loaded: boolean
+  inResults: boolean
+  input: InputBuffer
+}
+
+interface Match {
+  game: GameSimulation
+  loading: number
+  countdown: number
+  events: Snapshot['events']
+}
+
+// Snapshots are encoded synchronously before the next simulation tick.
+function snapshot({ game, events }: Match): Snapshot {
+  const { tick, actors, arrows, crystals, orbs } = game
+  return { tick, actors, arrows, crystals, orbs, events }
+}
+
+/** One room, two peers. Only step() advances the match clock, at 60 Hz. */
+export class Room {
+  private clients: (Client | undefined)[] = [undefined, undefined]
+  private match?: Match
+
+  constructor(private nextSeed: () => number) {}
+
+  connect(peer: Peer) {
+    const seat = this.clients.findIndex(client => !client)
+    if (seat < 0) {
+      send(peer, { type: 'error', message: '房间已满' })
+      peer.close(4001, '房间已满')
+      return
+    }
+    this.clients[seat] = {
+      peer, player: { name: '玩家' + (seat + 1), role: 'archer', ready: false },
+      loaded: false, inResults: false, input: new InputBuffer(),
+    }
+    this.lobby()
+  }
+
+  disconnect(peer: Peer) {
+    const seat = this.clients.findIndex(client => client?.peer === peer)
+    if (seat < 0) return
+    this.clients[seat] = undefined
+    this.reset()
+    this.lobby('对手已离开，等待新玩家加入')
+  }
+
+  private reset(inResults = false) {
+    this.match = undefined
+    for (const client of this.clients) {
+      if (!client) continue
+      client.player.ready = client.loaded = false
+      client.inResults = inResults
+      client.input.clear()
+    }
+  }
+
+  private lobby(notice?: string) {
+    const players = this.clients.map(client => client?.player ?? null)
+    for (const seat of SEATS) {
+      const client = this.clients[seat]
+      if (client && !client.inResults) send(client.peer, { type: 'lobby', seat, players, notice })
+    }
+  }
+
+  private broadcast(message: ServerMessage) {
+    const text = JSON.stringify(message)
+    for (const client of this.clients) client?.peer.send(text)
+  }
+
+  receive(peer: Peer, raw: string) {
+    if (raw.length > 1024) return
+    const seat = this.clients.findIndex(client => client?.peer === peer)
+    const client = this.clients[seat]
+    if (!client) return
+    let message: ClientMessage
+    try {
+      message = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (!message || typeof message !== 'object') return
+    const match = this.match
+    if (!match) {
+      if (client.inResults) {
+        if (message.type !== 'rematch') return
+        client.inResults = false
+      } else if (message.type === 'ready') {
+        const name = typeof message.name === 'string' ? message.name.trim() : ''
+        const role = message.role
+        if (!NAME_PATTERN.test(name) || (role !== 'archer' && role !== 'assassin')) {
+          send(peer, { type: 'error', message: '请检查昵称和职业' })
+          return
+        }
+        const opponent = this.clients[1 - seat]?.player
+        if (opponent?.ready && opponent.name === name) {
+          send(peer, { type: 'error', message: '对手已使用这个昵称，请换一个' })
+          return
+        }
+        client.player = { name, role, ready: true }
+      } else if (message.type === 'unready') {
+        client.player.ready = false
+      } else return
+      this.lobby()
+      const [first, second] = this.clients
+      if (first?.player.ready && second?.player.ready) {
+        const players = [first.player, second.player]
+        const seed = this.nextSeed()
+        const game = new GameSimulation(seed, false, 'archer', players)
+        this.match = { game, loading: 45 * SECOND, countdown: 3 * SECOND, events: [] }
+        this.broadcast({ type: 'prepare', seed, players, snapshot: snapshot(this.match) })
+      }
+      return
+    }
+    if (match.loading && message.type === 'loaded') {
+      client.loaded = true
+      if (this.clients.every(c => c?.loaded)) {
+        match.loading = 0
+        this.broadcast({ type: 'countdown', seconds: match.countdown / SECOND })
+      }
+    }
+    if (match.countdown) return
+    const actor = match.game.actors[seat]
+    if (message.type === 'idle') client.input.clear(actor)
+    if (message.type === 'input' && actor.hp && message.life === actor.deaths) {
+      const command = commandFrom(message.command)
+      if (command) client.input.push(command, match.game.tick)
+    }
+  }
+
+  step() {
+    const match = this.match
+    if (!match) return
+    if (match.loading) {
+      if (!--match.loading) {
+        this.reset()
+        this.lobby('加载超时，请双方重新准备')
+      }
+      return
+    }
+    if (match.countdown) {
+      if (--match.countdown % SECOND === 0)
+        this.broadcast({ type: 'countdown', seconds: match.countdown / SECOND })
+      return
+    }
+    const { game, events } = match
+    game.stepDuel(this.clients.map((client, seat) => client?.input.read(game.actors[seat], game.tick)))
+    // The simulation clears its event array on every tick. Keep both ticks'
+    // events so an instant arrow impact or a slash + hit cannot disappear.
+    if (game.events.length) events.push({ tick: game.tick, events: game.events.slice() })
+    if (game.tick % 2 === 0 || game.done) {
+      this.broadcast({ type: 'frame', snapshot: snapshot(match) })
+      events.length = 0
+    }
+    if (game.done) {
+      this.broadcast({ type: 'results', ranks: game.rankings() })
+      this.reset(true)
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { BotController } from '../ai/BotController'
+import { cameraPose } from './cameraPose'
 import { MatchHistory } from './MatchHistory'
 import {
   ARROW_CAP, ARROW_TTL, CELL, CRYSTALS, DROP_DELAY, GRAVITY, isHealing, isScheduled,
@@ -19,6 +20,7 @@ const names = ['你', '夜鸮', '燃石', '苍苔', '岚', '青栎', '泡芙', '
 const directions = [SIZE, 1, -SIZE, -1]
 const zero = { x: 0, z: 0 }
 const playerPitch = -0.15
+type DuelPlayer = { name: string; role: Role }
 
 // Orient each spawn down its longest open lane, with room behind the initial camera.
 function lane(maze: Maze, i: number) {
@@ -43,16 +45,17 @@ export class GameSimulation {
   readonly orbs: Orb[] = []
   readonly arrows: Arrow[] = []
   readonly events: GameEvent[] = []
-  readonly history = new MatchHistory(names.length)
+  readonly history: MatchHistory
   readonly ledger = {
-    initial: names.length * LEVELS[0], natural: 0, converted: 0, minted: 0,
+    initial: 0, natural: 0, converted: 0, minted: 0,
     lost: 0, expired: 0, overWall: 0,
   }
   tick = 0
   get time() { return this.tick * STEP }
   get done() { return this.time >= MATCH_TIME }
 
-  private readonly bots: BotController
+  private readonly bots?: BotController
+  private readonly duelArms?: number[]
   private readonly spawnRng: Rng
   private readonly crystalRng: Rng
   private readonly weightedRng: Rng
@@ -66,13 +69,14 @@ export class GameSimulation {
   private readonly activeBuckets: Actor[][] = []
   private readonly sprays = new Map<number, { start: Vec2; delta: Vec2 }>()
   private readonly pendingSlashes: Array<{ attackerId: number; yaw: number; side: -1 | 1 }> = []
-  private readonly nextSlashSide = new Int8Array(names.length).fill(1)
+  private readonly nextSlashSide: Int8Array
   private nextWeightedTime = 0
   private nextId = 1
 
-  constructor(seed: number, readonly allBots = false, playerRole: Role = 'archer') {
+  constructor(seed: number, readonly allBots = false, playerRole: Role = 'archer', duel?: readonly DuelPlayer[]) {
+    if (duel && (allBots || duel.length !== 2)) throw Error('A duel requires two human players')
     this.maze = createMaze(rng(seed))
-    this.bots = new BotController(rng(seed ^ 0x8e75))
+    if (!duel) this.bots = new BotController(rng(seed ^ 0x8e75))
     this.spawnRng = rng(seed ^ 0x4304)
     this.crystalRng = rng(seed ^ 0x52de)
     this.weightedRng = rng(seed ^ 0x91c0)
@@ -85,10 +89,36 @@ export class GameSimulation {
     this.orbZones = [ring, junctions, plazas, open]
     for (const i of plazas) this.placeWeightedOrb(i)
 
+    if (duel) {
+      // Opposite edges of a 3x3 plaza share a clear lane to the central power-up.
+      const plaza = plazas[Math.floor(this.spawnRng() * plazas.length)]
+      for (const [id, player] of duel.entries()) {
+        const i = plaza + (id ? SIZE : -SIZE)
+        // Compensate for the offset shoulder view with the wall behind the archer.
+        const yaw = id * Math.PI - (player.role === 'archer' ? 0.055 : 0)
+        const actor = createActor(id, player.name, center(i), yaw, player.role)
+        actor.pitch = -0.11
+        this.actors.push(actor)
+        this.lastSpawns.set(i, 0)
+      }
+      this.duelArms = this.actors.map(a => cameraPose(this.maze, a, Infinity, 0).distance)
+    } else {
+      this.startSolo(playerRole)
+    }
+    this.history = new MatchHistory(this.actors.length)
+    this.history.setRole(this.actors[0].role)
+    this.ledger.initial = this.actors.length * LEVELS[0]
+    this.nextSlashSide = new Int8Array(this.actors.length).fill(1)
+    this.addOrbs(ORBS.initial - this.orbs.length)
+    this.scheduleWeightedOrbs()
+    this.refillScheduledOrbs()
+    this.refill(CRYSTALS.initial - this.crystals.length)
+  }
+
+  private startSolo(playerRole: Role) {
     const start = this.startLane()
     this.actors.push(createActor(0, names[0], center(start.i), start.yaw, playerRole))
-    this.history.setRole(playerRole)
-    if (!allBots) this.actors[0].pitch = playerPitch
+    if (!this.allBots) this.actors[0].pitch = playerPitch
     this.lastSpawns.set(start.i, 0)
     for (let i = 1; i < names.length; i++) {
       const pos = this.spawn()
@@ -104,10 +134,6 @@ export class GameSimulation {
         z: player.z + ahead.z * steps * CELL - ahead.x * offset,
       })
     }
-    this.addOrbs(ORBS.initial - this.orbs.length)
-    this.scheduleWeightedOrbs()
-    this.refillScheduledOrbs()
-    this.refill(CRYSTALS.initial - this.crystals.length)
   }
 
   private startLane() {
@@ -121,13 +147,28 @@ export class GameSimulation {
     return pool[Math.floor(this.spawnRng() * pool.length)]
   }
 
-  private spawn() {
+  private spawn(opponent?: Actor) {
     for (const [i, time] of this.lastSpawns) {
       if (this.time - time >= 5) this.lastSpawns.delete(i)
     }
     const alive = this.actors.filter(a => a.hp > 0)
     const excluded = new Set(this.lastSpawns.keys())
     for (const orb of this.orbs) excluded.add(cell(orb))
+    if (opponent) {
+      // Farthest-point spawns can leave duelists searching the entire maze.
+      // Prefer a nearby corner out of sight, with a short route back into play.
+      const path = distances(this.maze, [cell(opponent)])
+      const nearby = this.maze.open.filter(i => !excluded.has(i)
+        && path[i] >= 3 * CELL && path[i] <= 5 * CELL
+        && distanceSq(center(i), opponent) >= (2 * CELL) ** 2)
+      if (nearby.length) {
+        const hidden = nearby.filter(i => !hasLineOfSight(this.maze, center(i), opponent))
+        const pool = hidden.length ? hidden : nearby
+        const i = pool[Math.floor(this.spawnRng() * pool.length)]
+        this.lastSpawns.set(i, this.time)
+        return center(i)
+      }
+    }
     const pos = spawnPoint(this.maze, alive, excluded, this.spawnRng)
     this.lastSpawns.set(cell(pos), this.time)
     return pos
@@ -138,7 +179,7 @@ export class GameSimulation {
   }
 
   botAlert(id: number) {
-    return this.bots.isAlert(id)
+    return this.bots?.isAlert(id) ?? false
   }
 
   cancelDraw() {
@@ -155,15 +196,23 @@ export class GameSimulation {
   }
 
   step(input?: Command): void {
+    this.advance([input])
+  }
+
+  stepDuel(inputs: readonly (Command | undefined)[]): void {
+    if (!this.duelArms) throw Error('This match is not a duel')
+    this.advance(inputs)
+  }
+
+  private advance(inputs: readonly (Command | undefined)[]): void {
     this.events.length = 0
     this.pendingSlashes.length = 0
     if (this.done) return
     this.tick++
     for (const actor of this.actors) advanceTimers(actor)
-    const commands = this.bots.update(this)
-    if (!this.allBots && input) commands.set(0, input)
+    const commands = this.bots?.update(this)
     for (const actor of this.actors) {
-      if (actor.hp) this.control(actor, commands.get(actor.id))
+      if (actor.hp) this.control(actor, commands?.get(actor.id) ?? inputs[actor.id])
     }
     this.separate()
     this.collectOrbs()
@@ -173,10 +222,15 @@ export class GameSimulation {
     // Keep the respawn frame free of stale commands and pickups at the spawn point.
     for (const actor of this.actors) {
       if (actor.hp || actor.respawn) continue
-      const pos = this.spawn()
+      const pos = this.spawn(this.duelArms ? this.actors[1 - actor.id] : undefined)
       respawn(actor, pos, lane(this.maze, cell(pos)).yaw)
-      if (!this.allBots && !actor.id) actor.pitch = playerPitch
+      if (this.duelArms || (!this.allBots && !actor.id)) actor.pitch = playerPitch
       this.events.push({ type: 'respawn', actor: actor.id, ...pos })
+    }
+    if (this.duelArms) {
+      for (const actor of this.actors) {
+        this.duelArms[actor.id] = cameraPose(this.maze, actor, this.duelArms[actor.id], STEP).distance
+      }
     }
     if (this.tick % Math.round(CRYSTALS.interval / STEP) === 0) this.refill(CRYSTALS.batch)
     if (this.time >= this.nextWeightedTime) {
@@ -191,6 +245,7 @@ export class GameSimulation {
   private control(actor: Actor, command?: Command) {
     if (!command) {
       actor.vx = actor.vz = 0
+      if (this.duelArms) cancelDraw(actor)
       return
     }
     actor.yaw = command.yaw
@@ -213,7 +268,10 @@ export class GameSimulation {
     }
     if (charge === null) return
     const start = muzzle(actor)
-    const { velocity } = aim(this.maze, actor, this.actors, charge, command.camera?.(actor))
+    const camera = this.duelArms
+      ? cameraPose(this.maze, actor, this.duelArms[actor.id], STEP)
+      : command.camera?.(actor)
+    const { velocity } = aim(this.maze, actor, this.actors, charge, camera)
     if (this.arrows.length >= ARROW_CAP) this.arrows.shift()
     const charged = isFullCharge(charge)
     this.arrows.push({

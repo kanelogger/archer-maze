@@ -3,7 +3,7 @@ import { BASE_HP, CELL, LEVELS, MATCH_TIME, MAX_CHARGE, PROTECTION, RESPAWN, STE
 import { GameSimulation } from '../core/GameSimulation'
 import { hasLineOfSight } from '../core/collision'
 import { distance, forward } from '../core/math'
-import { cell, distances } from '../core/maze'
+import { cell, center, distances } from '../core/maze'
 import type { Actor, Command, Role } from '../core/types'
 
 function duel(first: Role, second: Role, seed = 23) {
@@ -52,6 +52,64 @@ it('reconstructs both shoulder views on the host and lands simultaneous charged 
     expect(g.arrows.map(arrow => arrow.owner)).toEqual([0, 1])
     for (let step = 0; step < 15; step++) g.stepDuel([])
     expect(g.actors.map(actor => actor.hp)).toEqual([BASE_HP - 2, BASE_HP - 2])
+  }
+})
+
+it.each([1, 3, 5])('lands both committed strokes when a symmetric duel turns lethal at %i HP', hp => {
+  const game = duel('assassin', 'assassin')
+  game.crystals.length = game.orbs.length = 0
+  const p = center(game.maze.plazas[0])
+  for (const a of game.actors) Object.assign(a, p, { hp, z: p.z + (a.id ? 1 : -1) })
+  const attacks = game.actors.map(a => ({ ...input(a), held: true }))
+  const ticks = 1 + 15 * Math.floor(hp / 2)
+  for (let i = 0; i < ticks; i++) game.stepDuel(attacks)
+  expect(game.events.map(e => e.type)).toEqual(['slash', 'slash', 'hurt', 'kill', 'hurt', 'kill'])
+  for (const a of game.actors) {
+    expect(a).toMatchObject({ hp: 0, kills: 1, deaths: 1, respawn: RESPAWN })
+    expect(game.events.find(e => e.type === 'kill' && e.actor === a.id)?.source).toBe(1 - a.id)
+  }
+  expect(game.history).toMatchObject({ slashes: Math.ceil(hp / 2), hits: Math.ceil(hp / 2), chain: 0 })
+  expect(game.crystals.reduce((sum, c) => sum + c.value, 0)).toEqual(game.ledger.minted)
+})
+
+it('preserves the claw of the second attacker through simultaneous death and pickup', () => {
+  const game = duel('assassin', 'assassin')
+  const [a, b] = game.actors
+  const p = center(game.maze.plazas[0])
+  Object.assign(a, p, { hp: 3, z: p.z - 1 })
+  Object.assign(b, p, { hp: 2, z: p.z + 1 })
+  game.crystals.length = game.orbs.length = 0
+  game.orbs.push({ id: 3000, kind: 'claw', x: b.x, z: b.z })
+  game.stepDuel(game.actors.map(a => ({ ...input(a), held: true })))
+  expect(game.events.filter(e => e.type === 'hurt').map(e => e.value)).toEqual([2, 3])
+  expect(a.hp + b.hp).toBe(0)
+  expect(b.claw).toBe(false)
+})
+
+it.each(['archer', 'assassin'] as const)('plants the boots when two %s players drive into each other', role => {
+  const game = duel(role, role)
+  game.crystals.length = game.orbs.length = 0
+  const p = center(game.maze.plazas[0])
+  const [a, b] = game.actors
+  for (const actor of game.actors) Object.assign(actor, p, { z: p.z + (actor.id ? actor.radius : -actor.radius) })
+  for (let tick = 0; tick < 30; tick++) {
+    game.stepDuel(game.actors.map(actor => ({ ...input(actor), move: { x: 0, z: actor.id ? -1 : 1 } })))
+    for (const actor of game.actors) expect(Math.hypot(actor.vx, actor.vz)).toBeLessThan(1e-8)
+    expect(distance(a, b)).toBeCloseTo(a.radius + b.radius, 7)
+  }
+})
+
+it('transfers denied separation to the moving player when the other is pinned against a wall', () => {
+  const game = duel('archer', 'assassin')
+  game.crystals.length = game.orbs.length = 0
+  const [a, b] = game.actors
+  Object.assign(a, { x: 1.5 * CELL, z: CELL + a.radius })
+  Object.assign(b, { x: a.x, z: a.z + a.radius + b.radius })
+  for (let tick = 0; tick < 30; tick++) {
+    game.stepDuel([undefined, { ...input(b), move: { x: 0, z: -1 } }])
+    expect(a.z).toBeCloseTo(CELL + a.radius, 7)
+    expect(b.vz).toBeCloseTo(0, 7)
+    expect(distance(a, b)).toBeCloseTo(a.radius + b.radius, 7)
   }
 })
 

@@ -38,7 +38,7 @@ export class PlayerPolicy {
   readonly counts = { roam: 0, collect: 0, chase: 0, strafe: 0, retreat: 0, lastSeen: 0 }
   breaks = 0
 
-  constructor(seed: number) {
+  constructor(seed: number, private readonly advanced = false) {
     this.random = rng(seed ^ 0x6b287d)
   }
 
@@ -159,7 +159,7 @@ export class PlayerPolicy {
     const len = Math.max(1, Math.hypot(f, r))
     const range = aim ? distance(me, aim) : Infinity
     const facing = Math.abs(angle(aimYaw - yaw))
-    const drawFor = clamp(0.1 + (range - 2) * 0.044, 0.11, MAX_CHARGE)
+    const drawFor = this.advanced && range>4.2 ? MAX_CHARGE : clamp(0.1 + (range - 2) * 0.044, 0.11, MAX_CHARGE)
     const held = melee
       ? range < 4.25 && facing < 1.05
       : !!aim && facing < 0.5 && !me.cooldown && me.charge < drawFor
@@ -170,6 +170,12 @@ export class PlayerPolicy {
       draw: held || release, held, release, pressed: held && !this.held,
       camera: (shooter) => cameraPose(game.maze, shooter, eye.distance, STEP),
     }
+    // Optional skill comparison. Keep observation, delayed reaction, aim
+    // error, map knowledge and ordinary path selection identical.
+    if(this.advanced && aim && stepping && !me.stepCooldown && facing<.22 && (
+      melee ? (plan.mode==='chase' && range>3.9 && range<7.3) :
+        (plan.mode==='retreat' || (plan.mode==='strafe' && me.charge>.22))
+    ))command.evade=true
     this.held = held
     return { command, f, r, dx, dy, held }
   }

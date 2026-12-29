@@ -178,7 +178,9 @@ const brow = cut.findIndex((row) => row[4] === 0)
 const bump = (t: number) => Math.exp(-t * t)
 
 function hoodPoint(u: number, row: number): Point {
-  const [y, w, back, lip, gap] = cut[row]
+  const [y, w, back, lip, opening] = cut[row]
+  const jaw = bump((y + .108) / .071)
+  const gap = opening * (1 - .12 * jaw)
   const a = gap + (2 * Math.PI - 2 * gap) * u
   const sn = Math.sin(a),
     cs = Math.cos(a)
@@ -203,25 +205,37 @@ function hoodPoint(u: number, row: number): Point {
   const bias = hem - .072 + .36 * y + .008 * Math.sin(a * 3 + y * 35)
   const tension = (bump(bias / .024) - .59 * bump((bias - .035) / .027)) *
     bump((y + .013) / .082) * clamp(hem * 30, 0, 1)
+  // The crown is held on the forehead and releases towards the nape.
+  // Longer ridges at the temples turn into smaller folds at the collar.
+  const temple = bump((Math.abs(u - .5) - .303 - y * .34) / .107)
+  const ridge = y - .032 + .086 * Math.abs(sn) - .031 * cs + .021 * Math.sin(3 * a + .3)
+  const dartFold = (.092 * bump(ridge / .022) - .075 * bump((ridge - .027) / .016)) * temple
   const fold =
-    (grain - 0.11 * tuck + 0.05 * neck * Math.sin(8 * a + y * 57) - 0.063 * pinch - 0.075 * pucker) *
+    (grain - 0.123 * tuck + 0.064 * neck * Math.sin(8 * a + y * 57) - 0.078 * pinch - 0.091 * pucker) *
     fullness *
-    tip - .026 * tension
+    tip - .042 * tension + dartFold
   // Fold the raw edge inside the neck wrap. The bottom 8 cm compress
   // towards the neck as the archer looks down to aim.
   const collar = clamp((-y - 0.077) / 0.092, 0, 1) * fullness
   const x = w * sn * (1 + fold - 0.17 * collar) + 0.009 * peak
   const v = (1 + cs) / (1 + Math.cos(gap))
-  const z = back + (lip - back) * v + fold * cs * 0.18 - 0.052 * peak + 0.074 * collar
-  const rise = 0.009 * neck * Math.sin(4 * a + y * 18) - 0.018 * neck * fullness ** 4 + 0.019 * peak
+  const z = back + (lip - back) * v + fold * cs * 0.18 - 0.058 * peak + 0.074 * collar
+    + .013 * jaw * bump(hem / .042)
+    + .025 * bump((y - .087) / .046) * bump(hem / .068)
+  const rise = 0.009 * neck * Math.sin(4 * a + y * 18) - 0.018 * neck * fullness ** 4 + 0.017 * peak
+    - .012 * dartFold + .006 * Math.sin(2 * a) * tip * fullness
   const shade = 1.01 + fold * 2.3 - 0.27 * neck + 0.09 * crown - 0.25 * bump((u - 0.5) * 38) -
     .14 * tension - .21 * bump(hem / .028)
-  return [x, y + rise, z, 0xffffff, shade]
+  // Fold the loose lower corner back into the facing, instead of
+  // continuing the face opening down the whole length of the neck.
+  const jawTurn = clamp((-y - .047) / .154, 0, 1)
+  return [x * (1 - .082 * jawTurn), y + rise + .055 * jawTurn,
+    z + .016 * jawTurn * fullness, 0xffffff, shade]
 }
 
 export function hoodShell(scene: Scene) {
   const shell = new Panels()
-  shell.patch(48, cut.length - 1, (u, _v, _j, i) => hoodPoint(u, i))
+  shell.patch(64, cut.length - 1, (u, _v, _j, i) => hoodPoint(u, i))
   // The inner lining runs to the rolled edge on both sides of the arch.
   shell.patch(32, cut.length - 1, (u, _v, _j, i) => {
     const [x, y, z] = hoodPoint(u, i)
@@ -238,12 +252,27 @@ export function hoodShell(scene: Scene) {
     const bead = [0.005, 0.0045, 0.003, 0.0038, 0.003, 0.001, 0.0003][d]
     const top = clamp((y - 0.061) * 10, 0, 1)
     const thread = d === 3
-    const tint = thread ? 0xffc679 : d > 4 ? 0x635b58 : 0xdec7ad
-    const shade = thread ? (i % 2 ? 1.46 : 2.38) : d === 2 ? 0.63 : 1.21
+    const tint = thread ? 0xe1bd86 : d > 4 ? 0x635b58 : 0xc1b7ac
+    const shade = thread ? (i % 2 ? 1.25 : 2.06) : d === 2 ? 0.63 : 1.14
     return [x, y + top * bead, z - (1 - top) * bead, tint, shade]
   })
   // Bind the facing to the hood. The separate veil can now be pulled
   // higher on one cheek without dragging the sewn rim off the crown.
+  // Two rows of worn topstitching just behind the turned face opening.
+  // Double the vertical sampling here to keep the stitches short.
+  for (const side of [0, 1]) {
+    shell.patch(6, 2 * brow, (u, _v, j, row) => {
+      const margin = .006 + .009 * u
+      const t = side ? 1 - margin : margin
+      const i = Math.floor(row / 2)
+      const p = hoodPoint(t, i), q = hoodPoint(t, Math.min(brow, i + 1))
+      const point = (k: 0 | 1 | 2) => p[k] + (q[k] - p[k]) * (row % 2) * .5
+      const lip = .0016 * Math.sin(Math.PI * u)
+      const thread = j === 2 || j === 4
+      return [point(0) + (side ? -lip : lip), point(1), point(2) + lip,
+        thread ? 0xd6a663 : 0x383843, thread ? (row % 2 ? 1.36 : 2.31) : .92]
+    }, .25)
+  }
   facing(shell)
   return shell.mesh(scene, 'hood')
 }
@@ -330,8 +359,9 @@ export function faceWrap(scene: Scene) {
         const offset = edge[Math.max(0, i)]
         const tension = Math.sin(cheek * 6.1 + 0.65) * .0033
         const bridge = -0.022 + 0.020 * nose + 0.006 * cheek + tension
-        const overlap = .047 + .026 * cheek
-        const y = bridge - layer * overlap - offset
+        const overlap = .051 + .031 * cheek + .004 * Math.sin(4 * cheek + .3)
+        const length = layer * overlap + offset
+        const y = bridge - length + Math.max(0, length - .071) * .704
         const seam = i === 3
         const roll = 0.0032 * bump((offset - 0.0027) / 0.0022) - 0.002 * bump((offset - 0.008) / 0.0018)
         const diagonal = offset + 0.023 * cheek + 0.009 * cheek * cheek + 0.005 * Math.sin(cheek * 8)
@@ -345,9 +375,10 @@ export function faceWrap(scene: Scene) {
           (.0018 + jaw * .0014) * bump((Math.abs(cheek) - .51) / .32)
         // The bridge holds the cloth away from the tip. Carry the
         // tension through the diagonal tuck before it falls to the jaw.
-        const support = .006 * bump(cheek / .18) * bump((offset + layer * overlap - .037) / .019)
+        const support = .013 * bump(cheek / .21) * bump((offset + layer * overlap - .034) / .022)
+        const pressed = bump((Math.abs(cheek) - .27) / .17) * bump((offset - .032) / .021)
         const depth =
-          .133 + support + gather - .0043 * dart +
+          .141 + support + gather - .0043 * dart - .0026 * pressed +
           0.02 * nose * Math.exp(-offset * 22) +
           0.006 * layer +
           tuck +
@@ -357,7 +388,7 @@ export function faceWrap(scene: Scene) {
         // casts a soft contact shadow along the diagonal on the fabric below.
         const contact = layer ? 0 : bump((offset - overlap + .003) / .007)
         const ridge = layer ? bump((offset - .003) / .003) : 0
-        const x = .113 * cheek * (1 - .16 * jaw)
+        const x = .122 * cheek * (1 - .18 * jaw)
         if (i < 0) {
           // Roll the top edge back into the cheek and nose. The innermost
           // row sits inside the skin even on a narrow or recessed face.
@@ -369,7 +400,7 @@ export function faceWrap(scene: Scene) {
         }
         const light =
           .92 + tuck * 31 + roll * 55 - .28 * Math.abs(cheek) - .15 * bump((offset - .012) / .003) -
-          .19 * dart + gather * 45 - .19 * jaw - .25 * contact + .17 * ridge
+          .19 * dart + gather * 45 - .19 * jaw - .25 * contact + .17 * ridge - .11 * pressed
         const binding = seam ? (i + Math.floor(84 * u)) % 2 ? 0x947f63 : 0x514838 : 0
         const tint = layer ? (i < 3 ? 0x515466 : 0x343944) : 0x41485b
         return [x, y, front * depth, binding || tint, Math.max(.19, light)]
@@ -527,20 +558,22 @@ export function drawCowl(
   accent: number,
 ): void {
   // Small pattern variations keep the different archer silhouettes distinct.
-  const { hunter, scout, head: style } = patterns[a.id]
+  const knife = a.role === 'assassin'
+  const { hunter, scout, head: hat } = patterns[a.id]
+  const style = knife ? 'hood' : hat
   const width =
-    1 + (style === 'mantle' ? 0.123 : hunter ? 0.061 : scout ? -0.049 : 0) + 0.015 * ((a.id % 3) - 1)
+    1 + (knife ? -.039 : style === 'mantle' ? 0.123 : hunter ? 0.061 : scout ? -0.049 : 0) + 0.015 * ((a.id % 3) - 1)
   const tilt =
-    1 + (style === 'mantle' ? 0.117 : scout ? 0.045 : hunter ? -0.022 : 0) + 0.014 * (((a.id * 3) % 5) - 2)
+    1 + (knife ? -.035 : style === 'mantle' ? 0.117 : scout ? 0.045 : hunter ? -0.022 : 0) + 0.014 * (((a.id * 3) % 5) - 2)
   const p = (x: number, y: number, z: number) =>
     new V(x * width * s, y * tilt * s, z * s).applyRotationQuaternionInPlace(look).addInPlace(head)
   // Keep the dark skull clear of the curved nape, including the shallowest
   // crown on the player's pattern. It only closes the void behind the eyes.
   b.cap.add(p(0, -0.018, -0.004), 0.191 * width * s, 0.23 * tilt * s, 0.178 * s, 0x080a10, look)
-  b.hood.add(head, width * s, tilt * s, s, dye, look)
+  b.hood.add(head, width * s, tilt * s, s, knife ? 0xa594a3 : dye, look)
   const { height, spacing, opening, tone, depth, rise, knot } = portraits[a.id]
   b.veil.add(p(0, rise, 0), width * s, tilt * s, depth * s, veilDyes[a.id], look.multiply(knot))
-  b.gaze.add(p(0, height, .008), width * spacing * s, tilt * opening * s, depth * s, tone, look)
+  b.gaze.add(p(0, height, .008), width * spacing * (a.id ? 1 : 1.084) * s, tilt * opening * s, depth * s, tone, look)
   const side = a.id % 2 ? 1 : -1
   const [x, y, z] = hoodPoint(side > 0 ? 0 : 1, 6)
   b.rivet.add(p(x, y, z + 0.003), 0.014 * s, 0.017 * s, 0.01 * s, 0xb8894d, look)
@@ -565,7 +598,7 @@ export function drawCowl(
     const cant = Quaternion.RotationYawPitchRoll(0, wide ? .013 : -.02, wide ? -.047 : .065)
     const q = look.multiply(cant)
     const w = wide ? 1.08 : .937
-    const hat = p(0, .079, .023)
+    const hat = p(0, .079, .044)
     b.hat.add(hat, width * w * s, (wide ? 1 : 1.04) * s, s, wide ? 0x80502b : 0x56603c, q)
     // Strap clasp sits over the temple instead of the centre of the face.
     const clasp = new V(.116 * w * width, .031, .142).scaleInPlace(s).applyRotationQuaternionInPlace(q).addInPlace(hat)
@@ -584,7 +617,7 @@ export function drawCowl(
     }
     b.rivet.add(p(0, .095, .227), .024 * s, .026 * s, .014 * s, 0xb38957, look)
   } else if (style === 'headwrap') {
-    band(0.095, 0.52, 0.09)
+    band(.103, .47, .063)
     band(0.129, 0.45, -0.079)
     b.cap.add(p(0.117, 0.108, -0.106), 0.105 * s, 0.087 * s, 0.077 * s, accent, look)
   } else if (style === 'crest' || style === 'plume') {

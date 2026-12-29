@@ -15,6 +15,7 @@ export class Controls {
   private retryAt = 0
   private bow = false
   private cancel = false
+  private evade = false
   private held = false
   private pressed = false
   private released = false
@@ -96,7 +97,8 @@ export class Controls {
     const r = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA'))
     const length = Math.max(1, Math.hypot(f, r))
     const cancel = this.cancel
-    this.cancel = false
+    const evade = this.evade
+    this.cancel = this.evade = false
     // A fresh click after lowering the bow can land inside the same
     // fixed tick. Consume the cancel first and leave that tap queued.
     const release = !cancel && this.released
@@ -114,6 +116,7 @@ export class Controls {
       pressed,
       held,
       cancel,
+      ...(evade ? {evade:true} : {}),
       release,
       camera,
     }
@@ -122,6 +125,7 @@ export class Controls {
   private clear(keepDrag = false) {
     this.keys.clear()
     this.cancel = false
+    this.evade = false
     this.held = this.pressed = this.released = false
     if (!keepDrag) this.drag = undefined
   }
@@ -139,6 +143,9 @@ export class Controls {
       event.preventDefault()
       this.retryAt = performance.now() + 1300
       this.interrupt()
+    } else if (event.code === 'Space') {
+      event.preventDefault()
+      if (!event.repeat) this.evade = true
     } else if (event.code === 'KeyQ' && !event.repeat && this.bow && this.held) {
       event.preventDefault()
       this.cancel = true

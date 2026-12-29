@@ -52,7 +52,7 @@ void main(){
   #ifdef WIND
     float u=fract(atan(local.z,local.x)/6.283185+.5);
     float alpha=pow(1.-u,2.)*smoothstep(0.,.057,u);
-    gl_FragColor=vec4(tint,.52*alpha*fade);
+    gl_FragColor=vec4(tint,.33*alpha*fade);
   #else
     vec3 n=normalize(N);
     float f=pow(1.-abs(dot(n,normalize(eye))),3.);
@@ -125,6 +125,11 @@ export class Wards {
   }
   // The hit test has consumed the last plate. Keep its shell intact until
   // the interpolated blade reaches it, without starting the ripple early.
+  resetFilm() {
+    this.hits.fill(-1)
+    this.pendingBreak.fill(0)
+  }
+
   holdBreak(actor: number) {
     this.pendingBreak[actor] = 1
   }

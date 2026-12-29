@@ -2,6 +2,7 @@ import { Matrix, Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { Color3 } from '@babylonjs/core/Maths/math.color'
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
 import type { Scene } from '@babylonjs/core/scene'
+import type { AbstractMesh } from '@babylonjs/core/Meshes/abstractMesh'
 import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import type { Material } from '@babylonjs/core/Materials/material'
 import '@babylonjs/core/Meshes/thinInstanceMesh'
@@ -29,6 +30,7 @@ export function material(scene: Scene, name: string, light = 0) {
 
 /** All instances of one primitive share geometry, lighting, and a draw call. */
 export class Batch<T extends Material = StandardMaterial> {
+  private static readonly dormant = new WeakMap<AbstractMesh, Batch<Material>>()
   slot = 1
   private matrices: Float32Array
   private colors: Float32Array
@@ -40,6 +42,7 @@ export class Batch<T extends Material = StandardMaterial> {
     readonly mat: T,
     capacity = 64,
   ) {
+    Batch.dormant.set(mesh, this)
     mesh.material = mat
     mesh.alwaysSelectAsActiveMesh = true
     mesh.doNotSyncBoundingInfo = true
@@ -82,14 +85,40 @@ export class Batch<T extends Material = StandardMaterial> {
     )
   }
 
+  // The static scenery pass compacts *these same* buffers in place. No
+  // second mesh, VAO, shader variant or draw is needed for the visible set.
+  staticInstances() {
+    return { mesh: this.mesh, matrices: this.matrices, colors: this.colors }
+  }
+
+  private attach() {
+    this.mesh.thinInstanceSetBuffer('matrix', this.matrices, 16, false)
+    this.mesh.thinInstanceSetBuffer('color', this.colors, 4, false)
+    this.dirty = false
+  }
+
+  // Inactive wards and particles have no instances on the loading screen.
+  // Bind their final attributes before asking Babylon to compile. A count
+  // of one selects the instanced shader only during this readiness check.
+  static prepareShader(mesh: AbstractMesh) {
+    const batch = Batch.dormant.get(mesh)
+    if (!batch || mesh.isEnabled()) return mesh.isReady(true)
+    if (batch.dirty) batch.attach()
+    batch.mesh.thinInstanceCount = 1
+    try {
+      return mesh.isReady(true)
+    } finally {
+      batch.mesh.thinInstanceCount = 0
+    }
+  }
+
   flush() {
     const mesh = this.mesh
     mesh.setEnabled(this.count > 0)
     if (!this.count) return
+    if (!mesh.thinInstanceCount) Batch.dormant.delete(mesh)
     if (this.dirty) {
-      mesh.thinInstanceSetBuffer('matrix', this.matrices, 16, false)
-      mesh.thinInstanceSetBuffer('color', this.colors, 4, false)
-      this.dirty = false
+      this.attach()
       mesh.thinInstanceCount = this.count
     } else {
       mesh.thinInstanceCount = this.count

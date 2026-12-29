@@ -14,6 +14,8 @@ export class MatchHistory {
   slashes = 0
   hits = 0
   hitTargets = 0
+  deflections = 0
+  returnHits = 0
   powers = 0
   chain = 0
   bestChain = 0
@@ -50,7 +52,10 @@ export class MatchHistory {
         this.slashHit = false
         continue
       }
-      if (e.type === 'hurt' && e.source === 0) {
+      if (e.type === 'deflect' && !e.actor) this.deflections++
+      if (e.type === 'hurt' && e.source === 0 && e.returned) {
+        this.returnHits++
+      } else if (e.type === 'hurt' && e.source === 0) {
         if (this.role === 'assassin') {
           this.hitTargets++
           if (!this.slashHit) {

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
+import '@babylonjs/core/Culling/ray'
 import { Scene } from '@babylonjs/core/scene'
 import { cameraPose, ShoulderCamera } from '../scene/ShoulderCamera'
 import { GameSimulation } from '../core/GameSimulation'
@@ -215,6 +216,75 @@ it('does not snap to the pivot while moving tangentially past a rounded corner',
     expect(hasLineOfSight(maze, actor, pose)).toBe(true)
     expect(pose.distance).toBeGreaterThan(3.8)
     arm = pose.distance
+  }
+})
+
+// Consecutive poses from full policy matches, held fixed so a change to
+// bot decisions cannot silently remove the cases. These originally shifted
+// the lens by 3.495 m and 2.871 m inside a single simulation step.
+it.each([
+  {
+    role: 'archer' as const, seed: 6, tick: 14182, limit: 0.2,
+    from: { x: 8.397530, z: 71.815800, yaw: -6.527107 },
+    to: { x: 8.373430, z: 71.914913, yaw: -6.521707 },
+  },
+  {
+    role: 'assassin' as const, seed: 11, tick: 3815, limit: 0.65,
+    from: { x: 49.862136, z: 26.787261, yaw: 20.122496 },
+    to: { x: 49.984621, z: 26.971213, yaw: 20.222396 },
+  },
+])('anticipates the exposed corner for $role at seed $seed, tick $tick', ({ role, seed, limit, from, to }) => {
+  const game = new GameSimulation(seed, false, role)
+  const a = Object.assign(game.actors[0], statsFor(110, role), { pitch: -0.0987 }, from)
+  const first = cameraPose(game.maze, a, Infinity, STEP)
+  Object.assign(a, to)
+  const next = cameraPose(game.maze, a, first.distance, STEP)
+  expect(Math.hypot(first.x - next.x, first.y - next.y, first.z - next.z)).toBeLessThan(limit)
+  expect(next.distance).toBeGreaterThan(1.5 * a.scale)
+  expect(next.yaw).toBe(to.yaw)
+  expect(next.pitch).toBe(a.pitch)
+  expect(sweep(game.maze, { x: a.x, y: 1.43 * a.scale, z: a.z }, next, [], -1, 0.29)).toBeNull()
+})
+
+it('keeps the shoulder out when passing the clear side of an exposed corner', () => {
+  // The running capture at seed 1, tick 595, crossed this buttress during
+  // a draw. A purely radial anticipation rule retracted to 1.42 m.
+  const game = new GameSimulation(1)
+  const a = Object.assign(game.actors[0], { x: 41.59, z: 67.547, yaw: -6.211, pitch: -0.0987 })
+  const view = cameraPose(game.maze, a, Infinity, STEP)
+  expect(view.distance).toBeGreaterThan(2.7)
+  expect(sweep(game.maze, { x: a.x, y: 1.43, z: a.z }, view, [], -1, 0.359)).toBeNull()
+})
+
+it('banks into a sidestep without displacing the optical axis and settles at full draw', () => {
+  const engine = new NullEngine()
+  try {
+    const game = new GameSimulation(3)
+    const a = Object.assign(game.actors[0], center(game.maze.plazas[0]), { yaw: 0.37, pitch: -0.16 })
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    view.update(a, 0)
+    let roll = 0
+    for (let i = 0; i < 110; i++) {
+      a.vx = a.speed * Math.cos(a.yaw)
+      a.vz = -a.speed * Math.sin(a.yaw)
+      a.charge = i > 30 ? MAX_CHARGE : 0
+      const origin = view.shotOrigin(a)
+      view.update(a, STEP)
+      view.present(a)
+      const camera = view.camera
+      roll = Math.max(roll, Math.abs(camera.rotation.z))
+      camera.getViewMatrix(true)
+      const ray = camera.getForwardRay()
+      expect(ray.direction.x).toBeCloseTo(Math.sin(a.yaw) * Math.cos(a.pitch), 5)
+      expect(ray.direction.z).toBeCloseTo(Math.cos(a.yaw) * Math.cos(a.pitch), 5)
+      expect(ray.direction.y).toBeCloseTo(Math.sin(a.pitch), 5)
+      for (const key of ['x', 'y', 'z'] as const) expect(ray.origin[key]).toBeCloseTo(origin[key], 4)
+    }
+    expect(roll).toBeGreaterThan(0.001)
+    expect(roll).toBeLessThanOrEqual(0.005)
+    expect(view.camera.rotation.z).toBeCloseTo(0, 6)
+  } finally {
+    engine.dispose()
   }
 })
 

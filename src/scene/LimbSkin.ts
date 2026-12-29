@@ -1,7 +1,7 @@
 import { Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
 import { clamp } from '../core/math'
 
-export type Binding = 'arm' | 'leg' | 'hand' | 'shoe'
+export type Binding = 'arm' | 'leg' | 'hand' | 'shoe' | 'rigid'
 
 const stride = 12
 const bones = 11 // palm plus two bending links for each digit
@@ -57,7 +57,7 @@ export class Skin {
   }
 
   point(binding: Binding, y: number, z: number) {
-    if (binding === 'hand') return 0
+    if (binding === 'hand' || binding === 'rigid') return 0
     if (binding === 'shoe') {
       const ankle = 0.69 * curve((y + 0.015) / 0.088) * curve((0.095 - z) / 0.084)
       const toe = curve((z - 0.095) / 0.069)
@@ -115,6 +115,11 @@ export class Palette {
     a[m + 9] = p.x
     a[m + 10] = p.y
     a[m + 11] = p.z
+  }
+
+  waist(center: V, yaw: number, scale: number) {
+    const c = Math.cos(yaw), s = Math.sin(yaw)
+    this.write(0, center, new V(c, 0, -s), V.Up(), new V(s, 0, c), scale)
   }
 
   bend(a: V, pivot: V, b: V, side: V, scale: number, upper: number, lower: number, endUp: V) {

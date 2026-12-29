@@ -3,6 +3,7 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { createActor } from '../core/combat'
 import { statsFor } from '../core/progression'
 import { Footwork, MAX_STRIDE_SCALE, hinge, reachable, strideSpeed } from '../scene/Footwork'
+import { Balance } from '../scene/Balance'
 import { ASSASSIN_SPEEDS, BOOST, CELL, LEVELS, SIZE, SPEEDS, STEP } from '../config/balance'
 
 it.each([10, 110])('plants the foot at a world position on forward, reverse and side steps (%s XP)', (xp) => {
@@ -138,4 +139,99 @@ it('lets a sprinting actor slide beside stone without putting a boot toe through
     walk.update(1, 0)
     for (const foot of walk.boots) expect(foot.ankle.x + 0.19).toBeLessThan(CELL * 4)
   }
+})
+
+it.each([-1, 1])('turns around the supporting leg without skating (direction %i)', direction => {
+  const a = createActor(0, 'turn', { x: 12, z: 12 }, 0)
+  const walk = new Footwork(a)
+  const steps: number[] = []
+  let lift = 0, travel = 0
+  for (let tick = 0; tick < 100; tick++) {
+    const before = walk.boots.map(boot => ({ locked: boot.grounded, ankle: boot.ankle.clone() }))
+    if (tick < 60) a.yaw += direction * 2 * Math.PI / 60
+    walk.update(1, 0)
+    expect(walk.boots.some(b => b.grounded)).toBe(true)
+    for (const [index, boot] of walk.boots.entries()) {
+      const distance = Vector3.Distance(boot.ankle, before[index].ankle)
+      travel += distance
+      if (before[index].locked && boot.grounded) expect(distance).toBeLessThan(1e-7)
+      lift = Math.max(lift, boot.ankle.y)
+      if (boot.landed) {
+        expect(boot.grounded && boot.pivoted).toBe(true)
+        expect(boot.ankle.y).toBeCloseTo(0.103, 5)
+        expect(steps.at(-1)).not.toBe(boot.side)
+        steps.push(boot.side)
+      }
+    }
+  }
+  expect(steps[0]).toBe(direction)
+  expect(steps.length).toBeGreaterThan(4)
+  expect(travel).toBeGreaterThan(1)
+  expect(lift).toBeGreaterThan(0.16)
+  expect(walk.boots.every(b => b.grounded && !b.landed)).toBe(true)
+})
+
+it('does not mark a stationary aim adjustment, death, respawn or teleport as a step', () => {
+  const a = createActor(0, 'still', { x: 12, z: 12 }, 0)
+  const walk = new Footwork(a)
+  for (let tick = 0; tick < 120; tick++) {
+    a.yaw = 0.19 * Math.sin(tick / 16)
+    a.hp = tick >= 40 && tick < 52 ? 0 : 5
+    if (tick === 52 || tick === 80) a.z += 25
+    walk.update(a.scale, 0)
+    for (const boot of walk.boots) {
+      expect(boot.landed).toBe(false)
+      expect(boot.grounded).toBe(!!a.hp)
+    }
+  }
+})
+
+it('emits exactly one matching splash per cadence contact under steady motion', () => {
+  for (const role of ['archer', 'assassin'] as const) for (const xp of [10, 110]) {
+    for (const lateral of [false, true]) {
+      const a = Object.assign(createActor(0, 'runner', { x: 12, z: 12 }, 0, role), statsFor(xp, role))
+      const walk = new Footwork(a)
+      const speed = a.speed * (xp === 110 ? BOOST : 1)
+      if (lateral) a.vx = speed
+      else a.vz = speed
+      for (let i = 0; i < 180; i++) {
+        const phase = Math.cos(walk.phase)
+        a.x += a.vx * STEP
+        a.z += a.vz * STEP
+        walk.update(a.scale, 0)
+        const contact = phase * Math.cos(walk.phase) <= 0
+        const soles = walk.boots.filter(b => b.landed)
+        expect(soles.length).toBe(Number(contact))
+        if (contact) {
+          expect(soles[0].side).toBe(Math.sign(phase))
+          expect(soles[0].pivoted).toBe(false)
+        }
+      }
+    }
+  }
+})
+
+it('carries momentum through reversal and relaxes without altering the actor or aim', () => {
+  const a = createActor(0, 'runner', { x: 12, z: 12 }, 0)
+  const walk = new Footwork(a)
+  const balance = new Balance()
+  const step = () => {
+    a.z += a.vz * STEP
+    walk.update(a.scale, 0)
+    balance.update(a, walk)
+  }
+  a.vz = a.speed
+  for (let i = 0; i < 30; i++) step()
+  a.vz = -a.speed
+  for (let i = 0; i < 3; i++) step()
+  const state = { ...a }
+  const now = { ...balance.sample(1) }
+  const before = { ...balance.sample(0) }
+  expect(balance.sample(0.5).z).toBeCloseTo((now.z + before.z) / 2)
+  expect(now.z).toBeGreaterThan(0.75)
+  expect(now.dip).toBeGreaterThan(0.7)
+  expect(a).toEqual(state)
+  for (let i = 0; i < 60; i++) step()
+  expect(balance.sample(1).dip).toBeLessThan(0.001)
+  expect(balance.sample(1).z).toBeCloseTo(0, 3)
 })

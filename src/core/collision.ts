@@ -269,13 +269,15 @@ export function aimCandidate(from: Vec3, dir: Vec2, other: Actor) {
   return depth + other.radius + ARROW_RADIUS >= 0
 }
 
-export function aim(maze: Maze, actor: Actor, actors: Actor[], charge: number, camera?: Vec3): Aim {
+export function aim(maze: Maze, actor: Actor, actors: Actor[], charge: number, camera?: Vec3,
+  objectPlane?:(camera:Vec3,target:Vec3)=>Vec3|undefined): Aim {
   const from = muzzle(actor),
     speed = arrowSpeed(charge)
   const limit = maxPitch(speed, from.y)
   let { yaw, pitch } = actor
   let target = pointAlong(camera ?? from, yaw, pitch, AIM_RANGE)
   let blocked = false
+  let shard = false
   if (camera) {
     const dir = forward(yaw)
     const candidates = actors.filter((other) => aimCandidate(from, dir, other))
@@ -288,6 +290,15 @@ export function aim(maze: Maze, actor: Actor, actors: Actor[], charge: number, c
       const minimum = Math.max(3, (depth + ARROW_RADIUS) / Math.cos(pitch))
       target = range < minimum ? pointAlong(camera, yaw, pitch, minimum) : hit.point
     }
+    // A visible collectible can provide a nearer depth plane on the
+    // original sight line. Never move that line sideways or steal a hit.
+    if(objectPlane && !hit?.actor) {
+      const near=objectPlane(camera,target)
+      if(near && wallEntry(maze,from,near,ARROW_RADIUS)>=1) {
+        target=near
+        shard=true
+      }
+    }
     // Avoid reporting the intended impact face itself as an obstruction.
     const obstruction = wallEntry(maze, from, target, 0)
     const padded = wallEntry(maze, from, target, ARROW_RADIUS)
@@ -296,5 +307,5 @@ export function aim(maze: Maze, actor: Actor, actors: Actor[], charge: number, c
     pitch = requiredPitch(from, target, speed)
   }
   const velocity = pointAlong({ x: 0, y: 0, z: 0 }, yaw, Math.min(pitch, limit), speed)
-  return { target, velocity, blocked, outOfRange: pitch > limit }
+  return { target, velocity, blocked, outOfRange: pitch > limit, ...(shard?{shard:true}:{}) }
 }

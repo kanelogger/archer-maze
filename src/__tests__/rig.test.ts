@@ -247,6 +247,24 @@ it('submits one continuous scarf and coat per actor, including turns and mixed l
   }
 })
 
+it('keeps eight fully dressed near-detail archers within a single 16-bit leather stream', () => {
+  const { game, frame, mesh } = arena()
+  const p = center(game.maze.plazas[0])
+  for (const a of game.actors) Object.assign(a, p, { x: p.x + a.id * .56, yaw: Math.PI })
+  const leather = mesh('archer leather')
+  const upload = vi.spyOn(leather.geometry!, 'updateVerticesDataDirectly')
+  const geometry = vi.spyOn(leather, 'updateIndices')
+  frame()
+  const position = upload.mock.calls.find(([name]) => name === 'position')![1] as Float32Array
+  const indices = geometry.mock.calls[0][0]!
+  expect(position.length / 3).toBe(leather.getTotalVertices())
+  expect(leather.getTotalVertices()).toBeLessThanOrEqual(65535)
+  expect(leather.subMeshes[0].indexCount).toBe(indices.length)
+  for (let i = 0; i < indices.length; i++) {
+    if (indices[i] >= position.length / 3) throw Error('Garment index out of bounds')
+  }
+})
+
 it('hands off to the first-person bow at a wall, clears hidden slots and restores them on respawn', () => {
   const { game, player, rigs, frame, parts, mesh, slot } = arena()
   const closeBow = mesh('first person recurve')
@@ -624,6 +642,30 @@ it('preserves thigh and shin lengths through boosted diagonal sprints, reversals
   }
 })
 
+it('lowers the pelvis instead of stretching a planted shin during a sideways stop', () => {
+  const { game, player, frame, motion } = arena(true)
+  game.maze.walls.fill(0)
+  Object.assign(player, statsFor(110), { x: 30, z: 30, yaw: 0, invulnerable: 3 })
+  const legs = vi.spyOn(Limbs.prototype, 'leg')
+  for (let i = 0; i < 180; i++) {
+    motion.save()
+    game.tick++
+    const angle = Math.floor(i / 24) * Math.PI / 4
+    const speed = i % 41 > 31 ? 0 : player.speed * BOOST
+    player.yaw = Math.floor(i / 15) * 2
+    player.vx = Math.sin(angle) * speed
+    player.vz = Math.cos(angle) * speed
+    player.x += player.vx * STEP
+    player.z += player.vz * STEP
+    legs.mockClear()
+    frame((i % 4 + 1) / 4)
+    for (const [, , hip, knee, ankle] of legs.mock.calls) {
+      expect(Vector3.Distance(hip, knee)).toBeCloseTo(0.445 * player.scale, 4)
+      expect(Vector3.Distance(knee, ankle)).toBeCloseTo(0.429 * player.scale, 4)
+    }
+  }
+})
+
 it('builds anchored Bezier sleeves on ViewDaggers with smooth circumference and valid lighting uniforms', () => {
   const { scene, game, player } = arena(true)
   const light = { moon: Vector3.Up(), lamps: [] } as unknown as Lighting
@@ -943,5 +985,125 @@ it('seats each arrow beyond the leather winding through different carries and dr
       expect(Vector3.Dot(direction, up)).toBeCloseTo(0, 5)
       expect(Vector3.Dot(delta, up)).toBeCloseTo(.067, 5)
     }
+  }
+})
+
+// Use the actual submitted hood, veil and boot surfaces, not the hidden
+// lining sphere or the simulation height, to measure the neutral figure.
+it.each(['archer', 'assassin'] as const)('keeps adult proportions on the standing %s', role => {
+  const { game, parts, player, frame, mesh } = arena(true)
+  Object.assign(player, center(game.maze.plazas[0]), statsFor(10, role), {
+    role, yaw: 0, pitch: 0, invulnerable: 3,
+  })
+  const arms = vi.spyOn(Limbs.prototype, 'arm')
+  const legs = vi.spyOn(Limbs.prototype, 'leg')
+  const gear = vi.spyOn(mesh('archer leather').geometry!, 'updateVerticesDataDirectly')
+  frame()
+  let low = Infinity, high = -Infinity, floor = Infinity
+  const leather = gear.mock.calls.find(([name]) => name === 'position')![1] as Float32Array
+  for (let j = 1; j < leather.length; j += 3) floor = Math.min(floor, leather[j])
+  for (const batch of [parts.hood, parts.veil]) {
+    const frame = batch.mesh.thinInstanceGetWorldMatrices()[0]
+    const points = batch.mesh.getVerticesData('position')!
+    for (let i = 0; i < points.length; i += 3) {
+      const p = Vector3.TransformCoordinates(Vector3.FromArray(points, i), frame)
+      low = Math.min(low, p.y)
+      high = Math.max(high, p.y)
+    }
+  }
+  const eye = Vector3.TransformCoordinates(new Vector3(.035, .0066, .105),
+    parts.gaze.mesh.thinInstanceGetWorldMatrices()[0])
+  const heads = (high - floor) / (high - low)
+  expect(heads).toBeGreaterThanOrEqual(7.5)
+  expect(heads).toBeLessThanOrEqual(8)
+  expect(high).toBeLessThanOrEqual(player.height)
+  expect(high).toBeGreaterThan(player.height - .03)
+  expect(eye.y).toBeGreaterThan(1.68)
+  expect(eye.y).toBeLessThan(1.74)
+  expect(arms.mock.calls[0][2].y).toBeCloseTo(1.5, 1)
+  expect(legs.mock.calls[0][2].y).toBeCloseTo(.94, 1)
+})
+
+it('clears the scarf, face and hood throughout steep and level draws', () => {
+  const { game, parts, player, frame, motion } = arena(true)
+  Object.assign(player, center(game.maze.plazas[0]), { yaw: 0, pitch: 0, invulnerable: 3 })
+  const shafts = vi.spyOn(parts.timber, 'link')
+  const strings = vi.spyOn(parts.fletching, 'link')
+  frame()
+  const layers = [parts.veil, parts.neck, parts.hood, parts.gaze].map(({ mesh }) => {
+    const matrix = mesh.getVertexBuffer('world0')!.getData() as Float32Array
+    const vertices = mesh.getVerticesData('position')!
+    const points = Array.from({ length: vertices.length / 3 }, (_, i) => Vector3.FromArray(vertices, i * 3))
+    return { mesh, matrix, points, indices: mesh.getIndices()! }
+  })
+  for (const xp of [10, 110]) for (const deg of [-40, -6, 10, 25]) {
+    Object.assign(player, statsFor(xp), { pitch: deg * Math.PI / 180, charging: true })
+    for (let tick = 1; tick <= 42; tick++) {
+      player.charge = Math.min(MAX_CHARGE, tick * STEP)
+      motion.save()
+      game.tick++
+      shafts.mockClear()
+      strings.mockClear()
+      frame()
+      if (tick % 7) continue
+      // Ignore the tiny serving and wrapped sections around the horns.
+      const exposed = [
+        ...shafts.mock.calls.filter(([p, q]) => Math.hypot(q.x-p.x, q.y-p.y, q.z-p.z) > .8 * player.scale),
+        ...strings.mock.calls.filter(([p, q]) => Math.hypot(q.x-p.x, q.y-p.y, q.z-p.z) > .29 * player.scale),
+      ]
+      expect(exposed).toHaveLength(3)
+      for (const [p, q] of exposed) {
+        const origin = new Vector3(p.x, p.y, p.z)
+        const dir = new Vector3(q.x, q.y, q.z).subtract(origin)
+        const length = dir.length()
+        const axis = new Ray(origin, dir.normalize(), length)
+        for (const { mesh, matrix, points, indices } of layers) {
+          const local = Ray.Transform(axis, Matrix.FromArray(matrix).invert())
+          for (let i = 0; i < indices.length; i += 3) {
+            const c = local.intersectsTriangle(points[indices[i]], points[indices[i + 1]], points[indices[i + 2]])
+            if (c && c.distance >= 0 && c.distance <= local.length)
+              throw Error('Bow contact with ' + mesh.name + ' at ' + deg + ' degrees and tick ' + tick)
+          }
+        }
+      }
+    }
+  }
+})
+
+it('keeps the loose scarf out of the quiver and spare shafts through a moving draw', () => {
+  const { game, parts, player, frame, motion, slot } = arena(true)
+  Object.assign(player, center(game.maze.plazas[0]), { yaw: 0, pitch: -.09, invulnerable: 3 })
+  const shafts = vi.spyOn(parts.timber, 'link')
+  const tube = vi.spyOn(parts.quiver, 'link')
+  frame()
+  for (const pace of [0, 1]) for (let tick = 1; tick <= 80; tick++) {
+    motion.save()
+    player.charging = tick < 47
+    player.charge = player.charging ? Math.min(MAX_CHARGE, Math.max(0, tick - 5) * STEP) : 0
+    player.vz = player.speed * pace
+    game.tick++
+    shafts.mockClear()
+    tube.mockClear()
+    frame()
+    if (tick % 4) continue
+    const cloth = slot('scarf tails', 0)
+    const clearance = ([p, q]: Parameters<typeof parts.timber.link>) => {
+      const dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z
+      const inv = 1 / (dx * dx + dy * dy + dz * dz)
+      let closest = Infinity
+      for (let i = 0; i < cloth.length; i += 3) {
+        const x = cloth[i] - p.x, y = cloth[i + 1] - p.y, z = cloth[i + 2] - p.z
+        const f = Math.max(0, Math.min(1, (dx * x + dy * y + dz * z) * inv))
+        closest = Math.min(closest, (x - dx * f) ** 2 + (y - dy * f) ** 2 + (z - dz * f) ** 2)
+      }
+      return Math.sqrt(closest) / player.scale
+    }
+    expect(clearance(tube.mock.calls[0])).toBeGreaterThan(.09)
+    const bundle = shafts.mock.calls.filter(([p, q]) => {
+      const length = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) / player.scale
+      return length > .12 && length < .6
+    })
+    expect(bundle).toHaveLength(5)
+    for (const segment of bundle) expect(clearance(segment)).toBeGreaterThan(.022)
   }
 })

@@ -69,7 +69,7 @@ vec3 eyePigment(vec3 sclera){
   float pixel=max(.11,.57*length(fwidth(q)));
   float outer=irisColor.a;
   float limb=1.-smoothstep(outer-pixel,outer+pixel,r);
-  vec3 viewDir=normalize(cameraPosition-pos);
+  vec3 viewDir=normalize(shadingEye()-pos);
   vec3 normalDir=normalize(norm);
   vec3 mirrored=reflect(-viewDir,normalDir);
   float openSky=textureLod(ambientMap,(pos.xz+mirrored.xz*2.8)/85.5,5.4).r;

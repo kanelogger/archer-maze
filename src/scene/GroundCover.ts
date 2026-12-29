@@ -3,11 +3,13 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import type { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
 import type { Scene } from '@babylonjs/core/scene'
-import { CELL, SIZE, STEP, VISION } from '../config/balance'
+import { ASSASSIN_ARC, CELL, SIZE, STEP, VISION } from '../config/balance'
 import { hasLineOfSight, moveCircle } from '../core/collision'
 import { center } from '../core/maze'
+import { windAt } from '../core/Weather'
+import { contactDelay } from '../core/slashTiming'
 import { clamp, distanceSq, rng } from '../core/math'
-import type { Actor, Maze, Vec2, Vec3 } from '../core/types'
+import type { Actor, GameEvent, Maze, Vec2, Vec3 } from '../core/types'
 import { Batch } from './Batch'
 import type { Lighting } from './Lighting'
 
@@ -78,6 +80,7 @@ export class LeafBed {
   readonly leaves: Leaf[] = []
   readonly ferns: Fern[] = []
   private moving = new Set<Leaf>()
+  private cuts: Array<{ leaf: Leaf; due: number; x: number; z: number; spin: number; lift: number }> = []
   private candidates: Actor[] = []
   private canopy: {
     leaf: Leaf
@@ -91,7 +94,7 @@ export class LeafBed {
 
   constructor(
     private maze: Maze,
-    seed: number,
+    private readonly seed: number,
   ) {
     const random = rng(seed ^ 0x35cfae)
     const randomBetween = (a: number, b: number) => a + (b - a) * random()
@@ -163,8 +166,61 @@ export class LeafBed {
     }
   }
 
+  resetFilm(time: number) {
+    const layout = new LeafBed(this.maze, this.seed)
+    this.moving.clear()
+    this.cuts.length=0
+    this.leaves.length = 0
+    this.leaves.push(...layout.leaves)
+    this.canopy = layout.canopy
+    for (const item of this.canopy) {
+      if (item.next < time) item.next += item.interval * Math.ceil((time - item.next) / item.interval)
+    }
+  }
+
+  /** The travelling front arrives in the same angular order as blade
+   * contacts. Reuse loose litter rather than spawning decorative copies. */
+  cut(slash: GameEvent, reach: number, time: number, viewer: Vec2, eye: Vec2) {
+    const yaw = slash.yaw ?? 0, side = slash.side ?? 1
+    const sn = Math.sin(yaw), cs = Math.cos(yaw)
+    const sector = Math.cos(ASSASSIN_ARC / 2)
+    if (!hasLineOfSight(this.maze, viewer, slash) || !hasLineOfSight(this.maze, eye, slash)) return
+    for (const leaf of this.leaves) {
+      if (this.cuts.length >= 48) break
+      const dx = leaf.x - slash.x, dz = leaf.z - slash.z
+      const d2 = dx * dx + dz * dz
+      if (d2 > reach * reach || d2 < .16 || this.moving.has(leaf) || time - leaf.landed < .24) continue
+      const d = Math.sqrt(d2)
+      if (dx * sn + dz * cs < sector * d || !hasLineOfSight(this.maze, slash, leaf)) continue
+      if (!hasLineOfSight(this.maze, viewer, leaf) || !hasLineOfSight(this.maze, eye, leaf)) continue
+      const force = (1.16 - .59 * d / reach) * (.86 + leaf.size)
+      this.cuts.push({
+        leaf, due: time + contactDelay(slash, yaw, side, leaf) + .021,
+        x: force * (dx * 1.63 - side * dz * 2.18) / d,
+        z: force * (dz * 1.63 + side * dx * 2.18) / d,
+        spin: side * (7 + leaf.kind) * force,
+        lift: (1.72 + leaf.size) * force,
+      })
+    }
+  }
+
   step(actors: Actor[], time: number) {
     const player = actors[0]
+    let pending = 0
+    for (const gust of this.cuts) {
+      if (time < gust.due) {
+        this.cuts[pending++] = gust
+        continue
+      }
+      const { leaf } = gust
+      if (this.moving.has(leaf)) continue
+      leaf.velocity.x = gust.x
+      leaf.velocity.z = gust.z
+      leaf.velocity.y = gust.lift
+      leaf.spin = gust.spin
+      this.moving.add(leaf)
+    }
+    this.cuts.length = pending
     // Release a few leaves from the parapet. A leaf is never recycled
     // while near the viewer or still in flight. The pool stays bounded.
     for (const source of this.canopy) {
@@ -211,6 +267,7 @@ export class LeafBed {
           break
         }
       }
+    const wind = windAt(time)
     for (const leaf of this.moving) {
       const vel = leaf.velocity
       leaf.previous.x = leaf.x
@@ -219,8 +276,8 @@ export class LeafBed {
       if (leaf.y > 0.14) {
         // Alternating lift as the leaf rolls exposes its two faces to air.
         const flutter = 4.6 * Math.sin(leaf.tumble * 0.7 + leaf.yaw) * STEP
-        vel.x += flutter * Math.sin(leaf.yaw)
-        vel.z += flutter * Math.cos(leaf.yaw)
+        vel.x += flutter * Math.sin(leaf.yaw) + .87 * wind.x * STEP
+        vel.z += flutter * Math.cos(leaf.yaw) + .87 * wind.z * STEP
       }
       const delta = { x: vel.x * STEP, z: vel.z * STEP }
       const p = moveCircle(this.maze, leaf, delta, leaf.size * 0.72)

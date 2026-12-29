@@ -1,4 +1,4 @@
-import { CELL, RESPAWN, SIZE } from '../config/balance'
+import { CELL, RADIUS, RESPAWN, SIZE } from '../config/balance'
 import { sweep } from './collision'
 import { clamp, forward } from './math'
 import type { Actor, Maze, Vec3 } from './types'
@@ -14,6 +14,7 @@ const ASSASSIN_BODY_ANCHOR = 0.78
 const framingAngle = Math.atan((2 * BODY_ANCHOR - 1) * Math.tan(FOV / 2))
 const assassinFramingAngle = Math.atan((2 * ASSASSIN_BODY_ANCHOR - 1) * Math.tan(FOV / 2))
 const CAMERA_RADIUS = 0.36 // wall fittings project up to 0.23 m, plus the near plane
+const SHOULDER = 0.86
 export const FIRST_PERSON = 0.87 // no world body inside this scaled arm length
 
 export function smooth(value: number) {
@@ -37,6 +38,32 @@ function slideBoom(maze: Maze, start: Vec3, goal: Vec3, dx: number, dz: number, 
   let x = ux,
     z = uz,
     guard = CAMERA_RADIUS
+
+  // A sharp corner can rotate the separating plane by a quarter turn in
+  // one step. Tuck only the arm components aimed into exposed masonry
+  // before the pivot reaches it. Consider all four corners continuously,
+  // even when passing the midpoint of an individual wall section.
+  const gx = Math.floor(start.x / CELL), gz = Math.floor(start.z / CELL)
+  const walls = maze.walls
+  for (let i = gx; i <= gx + 1; i++) {
+    for (let j = gz; j <= gz + 1; j++) {
+      const tile = j * SIZE + i
+      const right = walls[tile] + walls[tile - SIZE]
+      const left = walls[tile - 1] + walls[tile - SIZE - 1]
+      if (left + right !== 1) continue
+      const sx = right ? 1 : -1
+      const sz = walls[tile] || walls[tile - 1] ? 1 : -1
+      const wx = start.x - i * CELL, wz = start.z - j * CELL
+      const clearance = Math.max(0, Math.hypot(wx, wz) - RADIUS * scale)
+      // A lens moving parallel to a wall can keep more of its boom. Use
+      // the transverse gap as well as radial clearance to avoid zooming
+      // in on every buttress during an otherwise unobstructed run.
+      const limitX = Math.max(1.9 * clearance + 1.25 * Math.max(0, sx * wx), 3.1 * (-sz * wz - 0.22 * scale))
+      const limitZ = Math.max(1.9 * clearance + 1.25 * Math.max(0, sz * wz), 3.1 * (-sx * wx - 0.22 * scale))
+      if (sx * x > limitX) x = limitX * sx
+      if (sz * z > limitZ) z = limitZ * sz
+    }
+  }
   for (let i = x0; i <= x1; i++) {
     for (let j = z0; j <= z1; j++) {
       const tile = j * SIZE + i
@@ -66,7 +93,11 @@ function slideBoom(maze: Maze, start: Vec3, goal: Vec3, dx: number, dz: number, 
       const limit = Math.max(0, plane - CAMERA_RADIUS * padding)
       const normal = x * nx + z * nz
       if (normal <= limit) continue
-      const slide = 1 - (normal - limit) / (1.12 * length)
+      // On a direct turn into the wall, preserve the original orbit's
+      // compression even if an adjacent corner already shortened the arm.
+      const clip = normal - limit
+      const tuck = Math.max(0, ux * nx + uz * nz - normal) * smooth(clip / (2 * scale))
+      const slide = 1 - (clip + tuck) / (1.12 * length)
       x = (x - nx * normal) * slide + nx * limit
       z = (z - nz * normal) * slide + nz * limit
     }
@@ -95,7 +126,7 @@ export function cameraPose(maze: Maze, actor: Actor, arm: number, dt: number) {
   // at the height limit instead of letting the archer rise into the reticle.
   const radius = Math.min(4.14 * scale, (CAMERA_CEILING - mid) / Math.max(0.001, Math.sin(tilt)))
   const back = Math.cos(tilt) * radius
-  const side = 0.86 * scale
+  const side = SHOULDER * scale
   const goal = {
     x: x - dx * back + dz * side,
     z: z - dz * back - dx * side,
@@ -117,19 +148,17 @@ export function cameraPose(maze: Maze, actor: Actor, arm: number, dt: number) {
   // even while the rig is still in third person. Raise only the lens, keeping
   // boom travel (and thus the first-person gate) independent of this offset.
   const sideGap = Math.abs(armX * dz - armZ * dx) / scale
-  if (actor.hp && sideGap < 0.7 && distance > 0.48 * scale) {
+  if (actor.hp && sideGap < SHOULDER && distance > 0.48 * scale) {
     const depth = -armX * dx - armZ * dz
-    const drop = -depth * Math.tan(pitch)
-    // Clear the hood and a narrow cone around the crosshair, easing out
-    // across the shoulder and as the first-person rig takes over.
-    const need = actor.height + 0.06 * scale + distance * 0.035 + drop
-    const lift = smooth((0.7 - sideGap) / 0.5) * smooth((distance / scale - 0.48) / (FIRST_PERSON - 0.48))
-    lensY += Math.max(0, need - lensY) * lift
-    // A large archer aiming down can run out of height. Move in along the
-    // already cleared horizontal segment to regain the same sightline.
-    if (lensY > CAMERA_CEILING && drop > 0) {
-      reach = clamp(1 - (lensY - CAMERA_CEILING) / drop, 0, 1)
-      lensY = CAMERA_CEILING
+    const hood = actor.height + 0.06 * scale
+    const drop = -depth * Math.tan(pitch) + distance * 0.035
+    const weight = clamp((SHOULDER - sideGap) / (SHOULDER - 0.18), 0, 1)
+    const allowed = smooth((distance / scale - 0.48) / (FIRST_PERSON - 0.48))
+    lensY = Math.min(CAMERA_CEILING, lensY + Math.max(0, hood + drop - lensY) * smooth(weight) * allowed)
+    // Solve the safe depth for the reticle cone at the ceiling, then
+    // blend depths. This stays continuous even when aiming nearly level.
+    if (hood + drop > CAMERA_CEILING) {
+      reach = 1 - weight * allowed * (1 - (CAMERA_CEILING - hood) / drop)
     }
   }
   return {

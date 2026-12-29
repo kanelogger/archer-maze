@@ -7,6 +7,42 @@ import type { GameEvent, Maze } from '../core/types'
 
 export { contactDelay } from '../core/slashTiming'
 
+/** One live strike, sampled from the actual steel after wrist IK and
+ * wall avoidance. The arc is parameterised by cut progress, never by
+ * rendered frame count, so render duplicates cannot rewind the edge. */
+export class BladePath {
+  private readonly points = new Float32Array(48 * 7)
+  private count = 0
+
+  begin() {
+    this.count = 0
+  }
+
+  record(progress: number, tip: Vector3, guard: Vector3) {
+    const p = this.points
+    let i = this.count * 7
+    if (i && p[i - 7] >= 1) return
+    if (i && (progress <= p[i - 7] || i === p.length)) i -= 7
+    else this.count++
+    p[i] = progress
+    tip.toArray(p, i + 1)
+    guard.toArray(p, i + 4)
+  }
+
+  sample(progress: number, tip: Vector3, guard: Vector3) {
+    if (!this.count) return false
+    const p = this.points
+    let i = 0
+    while (i + 7 < this.count * 7 && progress > p[i + 7]) i += 7
+    const end = Math.min(i + 7, (this.count - 1) * 7)
+    const t = clamp((progress - p[i]) / Math.max(1e-6, p[end] - p[i]), 0, 1)
+    const mix = (k: number) => p[i + k] + (p[end + k] - p[i + k]) * t
+    tip.set(mix(1), mix(2), mix(3))
+    guard.set(mix(4), mix(5), mix(6))
+    return true
+  }
+}
+
 // A miss shows the full sweep. On a hit, concentrate the bright edge on
 // the angular interval actually struck. Don't paint past a close victim
 // onto a second character standing outside the damage radius.

@@ -5,6 +5,8 @@ import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder'
 import { Mesh } from '@babylonjs/core/Meshes/mesh'
 import type { Scene } from '@babylonjs/core/scene'
 import { media } from '../media'
+import { lightning, weatherAt } from '../core/Weather'
+import { highCloud } from './Discharge'
 
 const radians = Math.PI / 180
 const elevation = 17 * radians
@@ -64,6 +66,7 @@ uniform vec3 cameraPosition;
 uniform vec3 moon;
 uniform vec3 haze;
 uniform float elapsed;
+uniform vec4 weather; // rain, direct lunar transmission, discharge, bearing
 varying vec4 panoramaUV;
 varying float rearMix;
 varying vec3 skyRay;
@@ -116,20 +119,38 @@ void main() {
     color = mix(color, scatter, veilLight*.34*smoothstep(.14,.25,ray.y));
   }
 
+  // A lower, faster drifting shelf of ragged cloud. Its edge moves
+  // independently of the high cirrus, leaving occasional shafts of light.
+  float bank = smoothstep(.091,.255,ray.y);
+  float rain = weather.x;
+  vec2 lower = field * vec2(.0028,.0049) - elapsed * vec2(.032,-.004);
+  float cell = vapor(lower + .56 * density);
+  float layer = .56 * cell + .29 * vapor(2.58 * lower + vec2(density,cell))
+             + .15 * vapor(6.71 * lower + vec2(cell,density));
+  float storm = bank * smoothstep(.61-rain*.34,.84-rain*.27,layer);
+  vec3 base = vec3(.056,.105,.184) + vec3(.19,.21,.25) * (1. - layer);
+  vec3 rim = vec3(.37,.49,.62) * silver * (1.-.72*layer);
+  color = mix(color * (.83+.17*weather.y), base+rim, storm * (.20+.68*rain));
+  if (weather.z > .0) {
+    vec2 toward = vec2(sin(weather.w),cos(weather.w));
+    float facing = max(0.,.936*dot(ray.xz,toward)+ray.y*.34);
+    float pulse = weather.z * (.16+.84*bank) * (.16+pow(facing,12.));
+    color += pulse*vec3(.48,.57,.83)*(.29+.52*layer+.55*storm);
+  }
   // Long paths close to the horizon converge on the maze's fog color.
   float air = exp2(-24.0 * max(0.0, ray.y));
   gl_FragColor = vec4(mix(color, haze, 0.82 * air), 1.0);
 }
 `
 
-export function createSky(scene: Scene, yaw = 0) {
+export function createSky(scene: Scene, yaw = 0, clock?: () => number) {
   const sky = new ShaderMaterial(
     'moonlit horizon',
     scene,
     { vertexSource, fragmentSource },
     {
       attributes: ['position', 'uv'],
-      uniforms: ['world', 'worldViewProjection', 'horizonV', 'cameraPosition', 'elapsed', 'moon', 'haze'],
+      uniforms: ['world', 'worldViewProjection', 'horizonV', 'cameraPosition', 'elapsed', 'moon', 'haze', 'weather'],
       samplers: ['panorama'],
     },
   )
@@ -155,8 +176,12 @@ export function createSky(scene: Scene, yaw = 0) {
   dome.applyFog = false
   dome.isPickable = false
   let elapsed = 0
+  if (clock) highCloud(scene,clock)
   scene.onBeforeRenderObservable.add(() => {
-    elapsed += Math.min(scene.getEngine().getDeltaTime(), 80) * 0.001
+    elapsed = clock ? clock() : elapsed + Math.min(scene.getEngine().getDeltaTime(), 80) * 0.001
+    const air = weatherAt(elapsed)
+    const bolt = lightning.find(b => b.time <= elapsed && elapsed < b.time + 1.4)
+    sky.setArray4('weather', [air.rain, air.moon, air.flash, bolt?.yaw ?? 0])
     sky.setFloat('elapsed', elapsed)
   })
   return image

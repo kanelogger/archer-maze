@@ -96,7 +96,7 @@ function frame() {
     previous = now
     const player = game.actors[0]
     const command = state === 'playing' && player.hp ? controls.read() : undefined
-    if (command && (now - sentAt >= STEP * 1000 - 1 || command.pressed || command.release || command.cancel)) {
+    if (command && (now - sentAt >= STEP * 1000 - 1 || command.pressed || command.release || command.cancel || command.evade)) {
       send({ type: 'input', life: player.deaths, command })
       sentAt = now
     }

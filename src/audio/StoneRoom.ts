@@ -166,7 +166,7 @@ export function firstReturns(maze: Maze, ear: Actor, source: Source, local: bool
 // Retain a quiet diffuse bed for the paving. Reflected arrivals also feed
 // the room tail. The image is fixed in world axes at emission. Only the
 // head-relative pan changes, never the delay or the reflection energy.
-export function stoneRoom(ctx: AudioContext, output: GainNode, room: GainNode, echoes: ConvolverNode) {
+export function stoneRoom(ctx: BaseAudioContext, output: GainNode, room: GainNode, echoes: ConvolverNode) {
   if (typeof ctx.createDelay !== 'function' || typeof ctx.createStereoPanner !== 'function') return
   const direct = ctx.createGain()
   const floor = ctx.createGain()

@@ -145,6 +145,67 @@ it('pinches the sleeve under the second guard and folds only the inside of a ben
   expect(outer).toBeLessThan(0.0005)
 })
 
+it('lets wool settle under a horizontal arm while the shoulder seam remains pinned', () => {
+  const { scene, game, light, glow } = wardrobe()
+  const limbs = new Limbs(scene, light, glow, game)
+  const mesh = scene.getMeshByName('archer cloth')!
+  const upload = vi.spyOn(mesh.geometry!, 'updateVerticesDataDirectly')
+  const a = game.actors[0]
+  a.yaw = 0
+  const sample = (level: boolean) => {
+    upload.mockClear()
+    limbs.begin()
+    const up = level ? V.Forward() : V.Up()
+    const palm = up.scale(-.342).addInPlaceFromFloats(.041, 0, .025)
+    limbs.arm(a, -1, up.scale(.328), V.Zero(), palm, V.Up(), 1)
+    limbs.flush()
+    const points = upload.mock.calls.find(([name]) => name === 'position')![1] as Float32Array
+    return points.slice()
+  }
+  const vertical = sample(false), level = sample(true)
+  const slack: number[] = []
+  for (let i = 0; i < vertical.length; i += 3) {
+    const y = vertical[i + 1]
+    const change = level[i + 1] + vertical[i + 2]
+    if (y > .25) expect(Math.abs(change)).toBeLessThan(.0001)
+    if (y > .115 && y < .14) slack.push(change)
+  }
+  expect(slack.length).toBeGreaterThan(28)
+  expect(Math.max(...slack)).toBeLessThan(-.008)
+  expect(Math.min(...slack)).toBeGreaterThan(-.014)
+})
+
+it('cuts the assassin coat and scarf shorter without moving their anchors or the actor capsule', () => {
+  const { scene, game, light, coat } = wardrobe()
+  const a = game.actors[0]
+  Object.assign(a, { x: 30, z: 30, yaw: 0, vx: 0, vz: 0 })
+  game.maze.walls.fill(0)
+  const scarf = new Scarf(scene, light, game)
+  const sample = (role: 'archer' | 'assassin') => {
+    a.role = role
+    const snapshot = { ...a }
+    coat.resetFilm()
+    scarf.resetFilm()
+    coat.begin()
+    coat.drape(a, new V(30, 1, 30), [new V(29.9, .5, 30.1), new V(30.1, .5, 30.1)], 1, 0, 0, 0)
+    scarf.update(a, new V(29.9, 1.45, 29.9), 0xa72125, 0, true)
+    coat.flush()
+    scarf.flush()
+    expect(a).toEqual(snapshot)
+    const low = (name: string) => {
+      const p = scene.getMeshByName(name)!.getVerticesData('position')!
+      let bottom = Infinity
+      for (let i = 1; i < p.length / 8; i += 3) bottom = Math.min(bottom, p[i])
+      return bottom
+    }
+    return { coat: low('riding coat'), tail: low('scarf tails') }
+  }
+  const r = sample('archer'), k = sample('assassin')
+  expect(k.coat).toBeGreaterThan(r.coat + .055)
+  expect(k.tail).toBeGreaterThan(r.tail + .06)
+  expect(sample('archer')).toEqual(r)
+})
+
 it('keeps a continuous leather cinch against the quiver through full draws and turns at a corner', () => {
   const { scene, game, coat, light, glow } = wardrobe()
   vi.spyOn(engine, 'createCanvas').mockReturnValue({

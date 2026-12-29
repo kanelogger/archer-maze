@@ -325,3 +325,17 @@ it('lets an archer lower the bow without shooting, retaining movement and the ne
   expect(controls.read()).toMatchObject({ cancel: false, held: true })
   controls.dispose()
 })
+
+it('samples one Space edge per press without releasing a held attack',()=>{
+  const {controls,canvas}=setup()
+  controls.start(createActor(0,'甲',{x:12,z:14},0))
+  fire(canvas,'mousedown',{button:0})
+  fire(window,'keydown',{code:'Space',repeat:false})
+  expect(controls.read()).toMatchObject({evade:true,draw:true})
+  fire(window,'keydown',{code:'Space',repeat:true})
+  expect(controls.read().evade).toBeFalsy()
+  fire(window,'keydown',{code:'Space',repeat:false})
+  controls.stop()
+  expect(controls.read().evade).toBeFalsy()
+  controls.dispose()
+})

@@ -2,6 +2,7 @@ import { STEP } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
 import { moveCircle } from '../core/collision'
 import { moveSpeed } from '../core/combat'
+import { displacement } from '../core/Footing'
 import { compareRank } from '../core/progression'
 import type { Actor, Command, GameEvent } from '../core/types'
 import type { Seat, Snapshot } from './protocol'
@@ -34,12 +35,17 @@ export class DuelView extends GameSimulation {
       Object.assign(this.actors[id], actor, { id })
     }
     sync(this.arrows, snapshot.arrows.map(a => ({ ...a, owner: a.owner ^ this.seat })))
-    sync(this.crystals, snapshot.crystals)
+    sync(this.crystals, snapshot.crystals.map(c=>({...c,pull:c.pull&&{...c.pull,id:c.pull.id^this.seat}})))
     sync(this.orbs, snapshot.orbs)
   }
 
   private localEvent(event: GameEvent): GameEvent {
     const source = event.source === undefined ? undefined : event.source ^ this.seat
+    if(event.flight)event={...event,flight:{...event.flight,owner:event.flight.owner^this.seat}}
+    if(event.crystal?.pull) {
+      const crystal={...event.crystal,pull:{...event.crystal.pull,id:event.crystal.pull.id^this.seat}}
+      return {...event,actor:event.actor^this.seat,source,crystal}
+    }
     return { ...event, actor: event.actor ^ this.seat, source }
   }
 
@@ -52,7 +58,10 @@ export class DuelView extends GameSimulation {
       this.tick++
       this.events.length = 0
       const batch = snapshot.events.find(batch => batch.tick === this.tick)
-      if (batch) for (const e of batch.events) this.events.push(this.localEvent(e))
+      if (batch) for (const e of batch.events) {
+        this.chimes.hear(e, this.tick)
+        this.events.push(this.localEvent(e))
+      }
       this.history.update(this.tick, this.actors, this.events)
       presentStep()
     }
@@ -63,10 +72,8 @@ export class DuelView extends GameSimulation {
   preview(self: Actor, input: Command, seconds: number) {
     if (!self.hp) return
     const player = this.actors[0]
-    const stride = Math.min(2 * STEP, seconds) * moveSpeed(player)
-    const pos = moveCircle(this.maze, player, {
-      x: input.move.x * stride, z: input.move.z * stride,
-    }, player.radius)
+    const delta = displacement(player, input.move, moveSpeed(player), Math.min(2 * STEP, seconds))
+    const pos = moveCircle(this.maze, player, delta, player.radius)
     Object.assign(self, pos, { yaw: input.yaw, pitch: input.pitch })
   }
 }

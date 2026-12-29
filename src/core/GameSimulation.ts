@@ -1,10 +1,14 @@
 import { BotController } from '../ai/BotController'
 import { cameraPose } from './cameraPose'
 import { MatchHistory } from './MatchHistory'
+import { Chimes } from './Chimes'
+import { checkCharge, deflect, displacement, openGuard, plant } from './Footing'
+import { gemPlane, recallTarget, resonate } from './Resonance'
+import { chimeFlight, type Gong } from './Courtyard'
 import {
   ARROW_CAP, ARROW_TTL, CELL, CRYSTALS, DROP_DELAY, GRAVITY, isHealing, isScheduled,
   LEVELS, MAGNET, MATCH_TIME, ORBS, POWERS, POWER_WEIGHT_TOTAL, SCHEDULED_KINDS, SCHEDULED_ORBS,
-  type ScheduledPower, SIZE, STEP, WALL_HEIGHT, WEIGHTED_KINDS,
+  type ScheduledPower, SIZE, STEP, VISION, WALL_HEIGHT, WEIGHTED_KINDS,
 } from '../config/balance'
 import { aim, hasLineOfSight, moveCircle, muzzle, sweep } from './collision'
 import {
@@ -40,6 +44,9 @@ function lane(maze: Maze, i: number) {
 
 export class GameSimulation {
   readonly maze: Maze
+  readonly chimes: Chimes
+  readonly entrance: Readonly<Vec2 & {yaw:number}>
+  private advanced = 0
   readonly actors: Actor[] = []
   readonly crystals: Crystal[] = []
   readonly orbs: Orb[] = []
@@ -76,6 +83,7 @@ export class GameSimulation {
   constructor(seed: number, readonly allBots = false, playerRole: Role = 'archer', duel?: readonly DuelPlayer[]) {
     if (duel && (allBots || duel.length !== 2)) throw Error('A duel requires two human players')
     this.maze = createMaze(rng(seed))
+    this.chimes = new Chimes(this.maze)
     if (!duel) this.bots = new BotController(rng(seed ^ 0x8e75))
     this.spawnRng = rng(seed ^ 0x4304)
     this.crystalRng = rng(seed ^ 0x52de)
@@ -105,6 +113,11 @@ export class GameSimulation {
     } else {
       this.startSolo(playerRole)
     }
+    // The first physical spawn is the survey origin. In a duel the guest
+    // remaps its own seat to 0 only after this point, so it retains the
+    // host's east, moon position, archways, lanterns and door locations.
+    const {x,z,yaw}=this.actors[0]
+    this.entrance={x,z,yaw}
     this.history = new MatchHistory(this.actors.length)
     this.history.setRole(this.actors[0].role)
     this.ledger.initial = this.actors.length * LEVELS[0]
@@ -232,7 +245,11 @@ export class GameSimulation {
         this.duelArms[actor.id] = cameraPose(this.maze, actor, this.duelArms[actor.id], STEP).distance
       }
     }
-    if (this.tick % Math.round(CRYSTALS.interval / STEP) === 0) this.refill(CRYSTALS.batch)
+    if (this.tick % Math.round(CRYSTALS.interval / STEP) === 0) {
+      const paid = Math.min(this.advanced, CRYSTALS.batch)
+      this.advanced -= paid
+      if (paid < CRYSTALS.batch) this.refill(CRYSTALS.batch - paid)
+    }
     if (this.time >= this.nextWeightedTime) {
       const weighted = this.orbs.filter(o => !isScheduled(o.kind)).length
       this.addOrbs(Math.min(ORBS.batch, ORBS.cap - weighted))
@@ -242,10 +259,19 @@ export class GameSimulation {
     this.history.update(this.tick,this.actors,this.events)
   }
 
+  sight(actor:Actor,charge:number,camera?:Vec3) {
+    const plane = camera && isFullCharge(charge) ? (eye:Vec3, target:Vec3)=>{
+      for (const plate of this.chimes.plates)
+        if (distanceSq(plate,target)<.56**2 && Math.abs(target.y-plate.y)<.49)return
+      return gemPlane(this.crystals,actor,eye,target,this.time)
+    } : undefined
+    return aim(this.maze,actor,this.actors,charge,camera,plane)
+  }
+
   private control(actor: Actor, command?: Command) {
     if (!command) {
-      actor.vx = actor.vz = 0
       if (this.duelArms) cancelDraw(actor)
+      this.move(actor,zero)
       return
     }
     actor.yaw = command.yaw
@@ -253,14 +279,12 @@ export class GameSimulation {
     const isAssassin = actor.role === 'assassin'
     const slashed = isAssassin ? updateMelee(actor, command) : false
     const charge = isAssassin ? null : updateBow(actor, command)
-    const { x, z } = command.move
-    const stride = moveSpeed(actor) * STEP / Math.max(1, Math.sqrt(x * x + z * z))
-    const pos = moveCircle(this.maze, actor, { x: x * stride, z: z * stride }, actor.radius)
-    actor.vx = (pos.x - actor.x) / STEP
-    actor.vz = (pos.z - actor.z) / STEP
-    actor.x = pos.x
-    actor.z = pos.z
+    if (plant(this.maze,actor,command)) {
+      this.events.push({type:'evade', actor:actor.id, yaw:actor.stepYaw, x:actor.x, z:actor.z})
+    }
+    this.move(actor,command.move)
     if (slashed) {
+      openGuard(actor,command)
       const side = this.nextSlashSide[actor.id] as -1 | 1
       this.nextSlashSide[actor.id] = -side
       this.pendingSlashes.push({ attackerId: actor.id, yaw: actor.yaw, side })
@@ -271,25 +295,40 @@ export class GameSimulation {
     const camera = this.duelArms
       ? cameraPose(this.maze, actor, this.duelArms[actor.id], STEP)
       : command.camera?.(actor)
-    const { velocity } = aim(this.maze, actor, this.actors, charge, camera)
+    const { velocity } = this.sight(actor,charge,camera)
     if (this.arrows.length >= ARROW_CAP) this.arrows.shift()
     const charged = isFullCharge(charge)
     this.arrows.push({
       id: this.nextId++, owner: actor.id, damage: attackDamage(actor, charge),
-      claw: actor.claw, charged, ...start, velocity, age: 0,
+      claw: actor.claw, charged, ...start, velocity, age: 0, life: actor.deaths,
     })
     this.events.push({ type: 'shot', actor: actor.id, ...start, shotSpeed: Math.hypot(velocity.x, velocity.y, velocity.z) })
   }
 
+  private move(actor:Actor, intent:Vec2) {
+    const delta=displacement(actor,intent,moveSpeed(actor))
+    const pos=moveCircle(this.maze,actor,delta,actor.radius)
+    actor.vx=(pos.x-actor.x)/STEP
+    actor.vz=(pos.z-actor.z)/STEP
+    actor.x=pos.x
+    actor.z=pos.z
+  }
+
   private resolveSlashes() {
-    for (const slash of this.pendingSlashes) {
+    if (!this.pendingSlashes.length) return
+    // Decide all committed cuts on the same post-movement, post-pickup
+    // snapshot. Death resets the claw, so capture damage before any hit.
+    const strikes = this.pendingSlashes.map(slash => {
       const attacker = this.actors[slash.attackerId]
-      if (attacker.hp <= 0) continue
-      this.events.push({
+      const cut: GameEvent = {
         type: 'slash', actor: attacker.id, x: attacker.x, z: attacker.z, yaw: slash.yaw, side: slash.side,
-      })
-      const targets = meleeTargets(this.maze, attacker, this.actors)
-      const amount = attackDamage(attacker)
+      }
+      this.events.push(cut)
+      const plate = this.chimes.slash(cut)
+      if (plate) this.ring(plate, attacker.id)
+      return { attacker, targets: meleeTargets(this.maze, attacker, this.actors), amount: attackDamage(attacker) }
+    })
+    for (const { attacker, targets, amount } of strikes) {
       for (const victim of targets) {
         // Put sparks, reflected light and the impact sound on the near
         // surface of the struck capsule, facing the source of the blow.
@@ -305,21 +344,41 @@ export class GameSimulation {
   }
 
   private separate() {
-    for (const a of this.actors) {
-      if (a.hp <= 0) continue
-      for (let i = a.id + 1; i < this.actors.length; i++) {
-        const b = this.actors[i]
-        if (b.hp <= 0) continue
-        const d2 = distanceSq(a, b), min = a.radius + b.radius
-        if (d2 >= min * min) continue
-        const d = Math.sqrt(d2)
-        const force = (min - d) * 0.4
-        const x = d ? (a.x - b.x) / d * force : force
-        const z = d ? (a.z - b.z) / d * force : 0
-        Object.assign(a, moveCircle(this.maze, a, { x, z }, a.radius))
-        Object.assign(b, moveCircle(this.maze, b, { x: -x, z: -z }, b.radius))
+    // A second pass is only necessary in a crowd. A single isolated pair
+    // separates exactly, including a runner pushing a rival against stone.
+    for (let pass = 0; pass < 3; pass++) {
+      let contacts = 0
+      for (const a of this.actors) {
+        if (a.hp <= 0) continue
+        for (let i = a.id + 1; i < this.actors.length; i++) {
+          const b = this.actors[i]
+          if (b.hp <= 0) continue
+          const d2 = distanceSq(a, b), min = a.radius + b.radius
+          if (d2 >= min * min - 1e-10) continue
+          contacts++
+          const d = Math.sqrt(d2)
+          const x = d ? (a.x - b.x) / d : 1
+          const z = d ? (a.z - b.z) / d : 0
+          const share = (min - d) * 0.5
+          const left = this.pushApart(a, x, z, share)
+          const right = this.pushApart(b, -x, -z, share)
+          if (left > 1e-6) this.pushApart(b, -x, -z, left)
+          if (right > 1e-6) this.pushApart(a, x, z, right)
+        }
       }
+      if (contacts < 2) break
     }
+  }
+
+  private pushApart(a: Actor, nx: number, nz: number, distance: number) {
+    const pos = moveCircle(this.maze, a, { x: nx * distance, z: nz * distance }, a.radius)
+    const dx = pos.x - a.x, dz = pos.z - a.z
+    // Foot plants, sound, cloth and AI lead all consume actual velocity.
+    a.vx += dx / STEP
+    a.vz += dz / STEP
+    a.x = pos.x
+    a.z = pos.z
+    return distance - dx * nx - dz * nz
   }
 
   private flyArrows() {
@@ -338,9 +397,40 @@ export class GameSimulation {
         continue
       }
       const hit = sweep(this.maze, arrow, next, this.actors, arrow.owner)
+      if (arrow.charged) resonate(this.maze,this.crystals,arrow,hit?.point??next,this.actors[arrow.owner],this.time)
       if (hit) {
-        if (hit.actor) this.applyHit(arrow.owner, arrow.damage, hit.actor, hit.point, arrow.charged, v)
-        else this.events.push({ type: 'impact', actor: arrow.owner, ...hit.point, incoming: v })
+        const eventIndex=this.events.length
+        if (hit.actor) {
+          const reflected = deflect(arrow, hit.actor, hit.point)
+          if (reflected) {
+            hit.actor.parry=0
+            this.events.push({type:'deflect',actor:hit.actor.id,source:arrow.owner,...hit.point,incoming:v})
+            this.arrows[count++]={
+              id:this.nextId++,owner:hit.actor.id,...hit.point,velocity:reflected,returned:true,
+              age:0,damage:1,
+            }
+          } else this.applyHit(arrow.owner, arrow.damage, hit.actor, hit.point, arrow.charged, v, arrow)
+        } else {
+          const plate = this.chimes.impact(hit.point)
+          if (plate && this.ring(plate, arrow.owner)) {
+            // Keep the actual point, even for an off-centre hit. Only
+            // the bell itself is public, never the shooter's position.
+            Object.assign(this.events[eventIndex],{hit:hit.point,incoming:v})
+          } else {
+            this.events.push({type:'impact',actor:arrow.owner,...hit.point,incoming:v,plaza:plate?.plaza})
+          }
+        }
+        // Store the last partial arc for the renderer. At 1/8 speed the
+        // gap between a final shot sample and its contact lasts eight
+        // output frames. Only one event owns the arrow, even on a kill.
+        if (eventIndex < this.events.length) {
+          const dx=next.x-arrow.x,dy=next.y-arrow.y,dz=next.z-arrow.z
+          const l2=dx*dx+dy*dy+dz*dz
+          const part=l2>1e-12?((hit.point.x-arrow.x)*dx+(hit.point.y-arrow.y)*dy+
+            (hit.point.z-arrow.z)*dz)/l2:0
+          this.events[eventIndex].flight={...arrow,...next,velocity:{...v}}
+          for(let j=eventIndex;j<this.events.length;j++)this.events[j].arrival=part
+        }
       } else if (arrow.age < ARROW_TTL - 1e-9) {
         Object.assign(arrow, next)
         this.arrows[count++] = arrow
@@ -349,12 +439,57 @@ export class GameSimulation {
     this.arrows.length = count
   }
 
-  private applyHit(sourceId: number, amount: number, victim: Actor, hit: Vec3, charged = false, incoming?: Vec3) {
+  // Release the next allotment of three into the open, for either side to
+  // contest. At the natural cap relocate only idle, out-of-sight crystals.
+  // Never move an item away from an approaching or watching player.
+  private ring(plate: Gong, actor: number) {
+    if (!this.chimes.available(plate.plaza, this.tick)) return false
+    const natural = this.crystals.filter(c => c.natural)
+    const reserve = natural.length > CRYSTALS.cap - CRYSTALS.batch
+      ? natural.filter(c => !c.pull && !this.sprays.has(c.id) && this.actors.every(a =>
+        !a.hp || (distanceSq(a,c) > 36 && (distanceSq(a,c) > VISION**2 || !hasLineOfSight(this.maze,a,c)))))
+      : []
+    const { x, z, yaw, plaza } = plate
+    const start = { x: x + Math.sin(yaw) * .18, z: z + Math.cos(yaw) * .18 }
+    const square = center(this.maze.plazas[plaza])
+    let value = 0
+    for (const side of [0, -1, 1]) {
+      let crystal: Crystal
+      if (natural.length + value < CRYSTALS.cap) {
+        crystal = { ...start, id: this.nextId++, natural: true, value: 1, age: 0, chime: true }
+        this.crystals.push(crystal)
+        this.ledger.natural++
+        this.advanced++
+      } else {
+        const hidden = reserve.pop()
+        if (!hidden) break
+        crystal = Object.assign(hidden, start, { age: 0, chime: true as const })
+      }
+      const d = side ? -1.26 : 1.42
+      const delta = {
+        x: square.x + Math.sin(yaw)*d + Math.cos(yaw)*side*2.12 - start.x,
+        z: square.z + Math.cos(yaw)*d - Math.sin(yaw)*side*2.12 - start.z,
+      }
+      this.sprays.set(crystal.id, { start, delta })
+      value++
+    }
+    const event: GameEvent = { type: 'chime', actor, ...plate, value }
+    this.chimes.hear(event, this.tick)
+    this.events.push(event)
+    return true
+  }
+
+  private applyHit(sourceId: number, amount: number, victim: Actor, hit: Vec3, charged = false, incoming?: Vec3, arrow?: Arrow) {
     const armor = victim.armor
     const dealt = damage(victim, amount)
     if (!dealt) return
     const { id, x, z, xp } = victim
-    const target = { actor: id, source: sourceId, value: dealt, x, z }
+    const target = { actor: id, source: sourceId, value: dealt, x, z, ...(arrow?.returned?{returned:true}:{}) }
+    if (charged && incoming && victim.hp && armor-victim.armor<dealt) {
+      checkCharge(victim,armor-victim.armor,dealt,incoming)
+      cancelDraw(victim)
+      victim.cooldown=Math.max(.19,victim.cooldown)
+    }
     this.events.push({
       type: 'hurt', ...target, hit, incoming, lethal: victim.hp <= 0,
       armorLost: armor - victim.armor, armorBroken: !!armor && !victim.armor,
@@ -447,14 +582,15 @@ export class GameSimulation {
         this.ledger.expired += c.value
         continue
       }
-      if (!c.natural && c.age < DROP_DELAY + STEP / 2) {
+      const delay = c.chime ? chimeFlight : DROP_DELAY
+      if ((!c.natural || c.chime) && c.age < delay + STEP) {
         const spray = this.sprays.get(c.id)
         if (spray) {
-          const t = Math.min(c.age / DROP_DELAY, 1)
+          const t = Math.min(c.age / delay, 1)
           const delta = { x: spray.delta.x * t, z: spray.delta.z * t }
           Object.assign(c, moveCircle(this.maze, spray.start, delta, 0.12))
         }
-        if (c.age < DROP_DELAY - 1e-9) {
+        if (c.age < delay - 1e-9) {
           this.crystals[count++] = c
           continue
         }
@@ -468,9 +604,17 @@ export class GameSimulation {
         owner = actor
         closest = d2
       }
+      if(c.pull) {
+        const archer=recallTarget(c,this.maze,this.actors,this.time)
+        if(owner && owner!==archer)c.pull=undefined
+        if(!owner && archer) {
+          owner=archer
+          closest=distanceSq(owner,c)
+        }
+      }
       if (owner) {
         const dist = Math.sqrt(closest)
-        const speed = owner.role === 'assassin' ? Math.max(CRYSTALS.speed, moveSpeed(owner) + 4) : CRYSTALS.speed
+        const speed = c.pull ? 19.5 : owner.role === 'assassin' ? Math.max(CRYSTALS.speed, moveSpeed(owner) + 4) : CRYSTALS.speed
         const step = STEP * speed
         if (dist - step < 0.5) {
           this.credit(owner, c.value, c)

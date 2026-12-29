@@ -12,66 +12,53 @@ import { Batch, material } from './Batch'
 import { bowLimb, flightPlumes } from './Bow'
 import { eyesInShadow, faceWrap, feltHat, hoodShell } from './Cowl'
 
-// Height, half-width, half-depth and shadow inside the overlapping roll.
-type Ring = [number, number, number, number]
-function neckWrap(scene: Scene, rings: Ring[]) {
+// Cut on the bias: the upper turn fits under the jaw, the loose return
+// crosses at the collarbone and hangs down the chest. A single continuous
+// surface keeps both ridges closed when the head or shoulders turn.
+function neckWrap(scene: Scene) {
   const mesh = new Mesh('neck wrap', scene)
-  const p: number[] = [],
-    indices: number[] = [],
-    uv: number[] = [],
-    colors: number[] = [],
-    normals: number[] = []
-  const segments = 72
-  const bottom = rings[0][0],
-    span = rings.at(-1)![0] - bottom
-  for (let k = 0; k < rings.length; k++) {
-    const [y, w, d, roll] = rings[k]
-    const v = (y - bottom) / span
+  const p: number[] = [], indices: number[] = [], uv: number[] = [], colors: number[] = [], normals: number[] = []
+  const segments = 72, rows = 38
+  const bell = (x: number) => Math.exp(-x * x)
+  for (let k = 0; k <= rows; k++) {
+    const v = k / rows
     for (let i = 0; i <= segments; i++) {
-      const u = i / segments,
-        angle = Math.PI * (2 * u - 1)
-      const sx = Math.sin(angle),
-        cz = Math.cos(angle)
-      const ripple =
-        Math.sin(angle * 11 + Math.cos(7 * v)) * 0.42 +
-        Math.sin(angle * 6 - 1.7 * v) * 0.55 +
-        Math.sin(angle * 15 + 2 * v) * 0.23
-      const pleat = Math.pow(Math.max(0, Math.cos(8 * angle + Math.sin(6 * v) + 0.8 * v)), 5)
-      const pull = Math.sin(2 * angle + 1.7 * v) * Math.sin(Math.PI * v)
-      // One diagonal fold bears the tension of the runner's loose tails.
-      // Its two sides overlap the lower roll at different heights.
-      const fold = v - (.46 + .23 * sx + .056 * Math.sin(3 * angle + .8))
-      const creaseLine = Math.exp(-((fold / .071) ** 2))
-      const lip = Math.exp(-(((fold + .094) / .083) ** 2))
-      const fleck = (.025 * Math.sin(7 * angle - 8 * v) + .015 * Math.cos(10 * angle + 12 * v))
-      const crease = (ripple - 1.24 * pleat) * .039 + pull * .019 + fleck +
-        (.066 * lip - .057 * creaseLine) * (.65 + .35 * cz)
-      // The free edge sags toward the chest. The two turns tighten at
-      // different angles under the knot and bunch up over the shoulders.
-      const hem =
-        0.128 * Math.sin(angle - 0.9 + 2.2 * v) +
-        0.044 * Math.cos(3 * angle + 2.1 * v) -
-        0.16 * Math.max(0, cz) ** 3 * (1 - v) +
-        .085 * Math.sin(2 * angle + 1.13) + .09 * sx * (1 - 2 * v)
-      // Carry the front fold clear of the hunter's broad leather mantle.
-      const ease = 0.013 * Math.max(0, cz) ** 2 * (1 - v ** 3)
-      p.push(sx * w * (1 + crease), y + span * hem, cz * d * (1 + crease) + ease)
-      const shadow = 0.82 + 0.13 * Math.sin(Math.PI * v) + 0.081 * Math.sin(16 * v + angle)
-      const occ = (.96 - .36 * creaseLine + .05 * lip) * roll * Math.min(1.05, Math.max(0.51, shadow + crease * 2.65))
+      const u = i / segments, angle = Math.PI * (2 * u - 1)
+      const sx = Math.sin(angle), cz = Math.cos(angle)
+      const front = Math.max(0, cz), nape = Math.max(0, -cz)
+      const point = Math.max(0, Math.cos(angle + .27)) ** 4
+      const edge = Math.min(1, 7 * v, 7 * (1 - v))
+      // Two oblique creases, pulled towards the knot at the left nape.
+      // They converge on the shoulder and open out towards the sternum.
+      const fold = v - .54 + .29 * sx - .085 * Math.sin(3 * angle + .6)
+      const under = v - .27 - .14 * sx + .052 * Math.sin(4 * angle)
+      const crease = bell(fold / .064)
+      const lip = bell((fold - .085) / .079)
+      const pleat = bell(under / .052)
+      const gather = .036 * Math.sin(6 * angle + 5.6 * v) + .024 * Math.cos(11 * angle - 3.2 * v)
+        + .018 * Math.sin(15 * angle + 7.2 * v)
+      const wrinkle = edge * (gather + .069 * lip - .073 * crease - .041 * pleat)
+      const crown = Math.sin(Math.PI * v)
+      const w = .142 + .027 * crown - .013 * v ** 3 - .018 * (1 - edge)
+      const d = .142 + .025 * crown - .015 * v ** 3 - .019 * (1 - edge)
+      const height = -.073 + .144 * v + .013 * sx + .009 * Math.sin(3 * angle + .4)
+        - (.027 * front + .076 * point) * (1 - v) ** 1.58
+        + (.007 * Math.sin(5 * angle + 1.9 * v) - .009 * nape) * (1 - v)
+      const chest = front * front * (.015 + .011 * (1 - v)) + .007 * point * edge
+      p.push(sx * w * (1 + wrinkle), height, cz * d * (1 + wrinkle) + chest)
+      const shadow = .87 + .08 * crown + 1.6 * wrinkle - .34 * crease - .14 * pleat + .058 * lip
+      const occ = Math.min(1.08, Math.max(.23, shadow)) * (.59 + .41 * edge)
       colors.push(occ, occ, occ, 1)
       // U in [4,7] selects the rolled scarf trim on the shared cloth shader.
-      uv.push(4 + 3 * u, 0.064 + 0.45 * v)
-      if (k > 0 && i > 0) {
-        const a = k * (segments + 1) + i,
-          b = a - segments - 1
+      uv.push(4 + 3 * u, .064 + .45 * v)
+      if (k && i) {
+        const a = k * (segments + 1) + i, b = a - segments - 1
         indices.push(b - 1, a - 1, a, b - 1, a, b)
       }
     }
   }
   VertexData.ComputeNormals(p, indices, normals)
-  // The UV seam sits at the nape. Keep both copies of its normals in
-  // agreement as the shoulder camera follows the player into moonlight.
-  for (let k = 0; k < rings.length; k++) {
+  for (let k = 0; k <= rows; k++) {
     for (let j = 0; j < 3; j++) {
       const a = (segments + 1) * k * 3 + j
       const b = a + 3 * segments
@@ -107,11 +94,11 @@ const mould = [
   [0.047, 0.109, 0.104, 1.16, 0.34],
   [0.052, 0.104, 0.099, 0.91, 0],
   [0.061, 0.095, 0.089, 0.99, 0],
-  [0.071, 0.077, 0.07, 1.07, 0],
-  [0.08, 0.052, 0.046, 0.93, 0],
-  [0.086, 0.031, 0.027, 0.74, 0],
-  [0.091, 0.024, 0.021, 1.02, 0.58],
-  [0.093, 0.018, 0.016, 0.81, 0.19],
+  [0.071, 0.087, 0.08, 1.04, 0],
+  [0.08, 0.07, 0.067, 0.96, 0],
+  [0.086, 0.054, 0.052, 0.82, 0],
+  [0.091, 0.037, 0.036, 1.02, 0.26],
+  [0.093, 0.021, 0.019, 0.88, 0.12],
   [0.094, 0.002, 0.002, 0.98, 0],
 ]
 const divisions = 48
@@ -120,7 +107,7 @@ function platePoint(row: number, column: number) {
   const a = (column * 2 * Math.PI) / divisions
   const sx = Math.sin(a),
     cz = Math.cos(a)
-  const square = (x: number) => Math.sign(x) * Math.abs(x) ** 0.788
+  const square = (x: number) => Math.sign(x) * Math.abs(x) ** 0.9
   const ribs = Math.max(0, Math.cos(8 * a)) ** 2
   const taper = Math.sin((Math.PI * Math.max(0, h + 0.01)) / 0.108)
   const flute = taper * (0.06 * ribs - 0.018)
@@ -128,18 +115,22 @@ function platePoint(row: number, column: number) {
   // The rolled lip rises away from the crease at the front of the sleeve.
   // Leave the upper rivet line and saddle for the quiver sling untouched.
   const flange = Math.min(1, Math.max(0, (-h - 0.01) / 0.038))
-  const scallop = flange * (0.009 * cz + 0.004 * Math.cos(3 * a) - 0.003 * Math.cos(4 * a))
+  const scallop = flange * (.029 * cz + .006 * Math.cos(3 * a) - .008 * Math.cos(4 * a))
   const radius = 1 + flute + flange * (0.019 * Math.cos(6 * a) - 0.024 * cz)
   return {
     x: square(sx) * rx * radius,
-    y: h - 0.016 * apron * sx ** 4 + 0.006 * taper * ribs + scallop,
-    z: square(cz) * rz * radius,
+    y: h - 0.024 * apron * sx ** 4 + 0.0036 * taper * ribs + scallop,
+    z: square(cz) * rz * radius * (1.03 - .055 * cz),
   }
 }
 
 // Rivet centres are taken from the actual raised plate, not an estimate
 // on a sphere. Local X points out towards the archer's right arm.
 export const rivetSeats = [2, 6, 9, 12, 15, 18, 22].map((i) => platePoint(15, i))
+
+// A chased return runs just proud of the leather skirt. Each station
+// is sampled on the same shell as the rivets.
+export const pauldronRim = Array.from({ length: 21 }, (_, i) => platePoint(11, i + 2))
 
 function shoulderShell(scene: Scene) {
   const positions: number[] = [],
@@ -153,8 +144,8 @@ function shoulderShell(scene: Scene) {
       const p = platePoint(row, col)
       const k = positions.length / 3
       const rib = col % 6 === 0 && row > 13 && row < 23
-      const light = shade * (rib ? 1.08 : 1)
-      const mix = gilt + (rib ? 0.12 : 0)
+      const light = shade * (rib ? 1.05 : 1)
+      const mix = .93 * gilt + (rib ? .14 : 0)
       // Oiled hide in the recessed channels, chased trim on the rolls.
       positions.push(p.x, p.y, p.z)
       colors.push(light * (1 + 1.26 * mix), light * (1 + 0.746 * mix), light * (1 - 0.134 * mix), 1)
@@ -341,31 +332,7 @@ export function atelier(scene: Scene, light: Lighting, glow: GlowLayer) {
     CreateCylinder(name, { height: 1, diameterTop, tessellation: 14 }, scene)
   const ball = (name: string) => CreateSphere(name, { segments: 6 }, scene)
   const hood = make(hoodShell(scene), 'cloak')
-  const neck = make(
-    neckWrap(scene, [
-      [-0.068, 0.101, 0.104, 0.63],
-      [-0.051, 0.154, 0.134, 0.72],
-      [-0.041, 0.166, 0.156, 0.95],
-      [-0.036, 0.17, 0.159, 1.06],
-      [-0.031, 0.171, 0.161, 1.0],
-      [-0.027, 0.164, 0.156, 0.75],
-      [-0.025, 0.16, 0.155, 0.46],
-      [-0.021, 0.163, 0.158, 0.72],
-      [-0.014, 0.174, 0.164, 0.93],
-      [-0.002, 0.179, 0.167, 0.97],
-      [0.009, 0.18, 0.17, 1.0],
-      [0.016, 0.177, 0.174, 1.04],
-      [0.022, 0.169, 0.164, 0.88],
-      [0.028, 0.161, 0.15, 0.54],
-      [0.031, 0.162, 0.153, 0.72],
-      [0.036, 0.169, 0.161, 0.94],
-      [0.046, 0.166, 0.166, 1.07],
-      [0.05, 0.156, 0.162, 1.0],
-      [0.054, 0.137, 0.149, 0.87],
-      [0.066, 0.126, 0.123, 0.5],
-    ]),
-    'wrap',
-  )
+  const neck = make(neckWrap(scene), 'wrap')
   const pauldron = make(shoulderShell(scene), 'leather')
 
   const magic = material(scene, 'protection', 0.85)

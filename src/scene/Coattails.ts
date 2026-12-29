@@ -15,7 +15,7 @@ const columns = 24,
   rows = 14
 const panelSize = (columns + 1) * (rows + 1)
 const stride = panelSize * 2
-const palette = [0xe8eefb, 0xbebbdf, 0xb0daff, 0xaddec5, 0xeecead, 0xebb5d9, 0xe5bda5, 0xdde4bb]
+const palette = [0xadb9ca, 0xbebbdf, 0xb0daff, 0xaddec5, 0xeecead, 0xebb5d9, 0xe5bda5, 0xdde4bb]
 
 // Tailors leave the front open for a lifted knee. At the side seam
 // each cut has its own fall, from a short hip vent to a pointed flap.
@@ -83,7 +83,10 @@ export class Coattails {
                 : 0
             this.cut[k * 3] = arc
             this.cut[k * 3 + 1] = ripple * (0.24 + v)
-            this.cut[k * 3 + 2] = -(0.295 + 0.208 * u + 0.023 * Math.sin(arc * 4)) * v * skirt +
+            // The player's panels clear the leading thigh but retain a
+            // longer weathered back corner and an off-centre open vent.
+            const split = i ? 0 : -.091 * Math.sin(Math.PI * u) ** 2 + .062 * front + .027 * sign * Math.sin(Math.PI * u)
+            this.cut[k * 3 + 2] = split * flow + -(0.295 + 0.208 * u + 0.023 * Math.sin(arc * 4)) * v * skirt +
               vent + flow * hemCut(head, u, sign)
             const phase = arc * 4 + i + .41 * panel
             this.folds[k*3] = .021 * flow * Math.cos(phase)
@@ -98,7 +101,7 @@ export class Coattails {
             const tape = row === rows - 1 || col === 1
             const tint = tape ? braid : dye
             const gain = (0.84 + 0.16 * v) * (1 - 0.18 * Math.pow(Math.cos(8 * Math.PI * u + panel), 4)) *
-              (edge ? .54 : tape ? 1.29 : 1)
+              (edge ? .43 : tape ? 1.60 : 1)
             colors.push(
               ((tint >> 16) / 255) * gain,
               (((tint >> 8) & 255) / 255) * gain,
@@ -129,6 +132,13 @@ export class Coattails {
     this.mesh.isPickable = false
     light.cast(this.mesh)
     glow.addIncludedOnlyMesh(this.mesh)
+  }
+
+  resetFilm() {
+    this.active.fill(0)
+    this.lag.fill(0)
+    this.velocity.fill(0)
+    this.breeze.fill(0)
   }
 
   begin() {
@@ -178,8 +188,9 @@ export class Coattails {
         const flow = v * v
         const frequency = 50 - 31 * flow
         const friction = 1 / (1 + 1.48 * frequency * h)
-        const count = row === 0 ? 0 : steps
-        const rx = 0.165 + (hunter ? 0.084 : scout ? 0.129 : 0.102) * v
+        const count = row < 3 ? 0 : steps
+        const knife = a.role === 'assassin'
+        const rx = 0.165 + (knife ? .069 : hunter ? 0.084 : scout ? 0.129 : 0.102) * v
         const rz = 0.124 + 0.092 * v
         const lift = 0.091 * flow * Math.abs(this.breeze[id])
         for (let col = 0; col <= columns; col++) {
@@ -193,7 +204,8 @@ export class Coattails {
           const apron = Math.max(0, 1 - col / 9) * v
           const z = Math.cos(angle) * (rz + wave) - (.045 + .235 * this.breeze[id]) * flow +
             apron * (.058 + .86 * forward + .235 * v * this.breeze[id])
-          const y = this.cut[k + 2] + lift + wave
+          const vent = knife ? (.066 + .073 * Math.max(0, Math.cos(arc * 2))) * v : 0
+          const y = this.cut[k + 2] + lift + wave + vent
           // Simulate each panel in belt-relative world axes. Pin the top,
           // allow the fabric below to follow turns with inertia, and release
           // accumulated energy on respawn or after the body leaves view.
@@ -215,6 +227,22 @@ export class Coattails {
             if (inward < 0) {
               this.velocity[k] -= inward * dx
               this.velocity[k + 2] -= inward * dz
+            }
+          }
+          // The skirt is gathered under the cinch. Keep the top inside
+          // its ellipse even while a raised knee pushes out the panel.
+          const below = (belt.y - wy) / scale
+          if (below < .092) {
+            const ux = wx - belt.x, uz = wz - belt.z
+            const across = (cs * ux - sn * uz) / (.176 * scale)
+            const depth = (sn * ux + cs * uz) / (.128 * scale)
+            const radius = Math.hypot(across, depth)
+            if (radius > 1) {
+              const pull = clamp((.092 - below) / .036, 0, 1) * (1 - 1 / radius)
+              wx -= ux * pull
+              wz -= uz * pull
+              this.cloth[k] = wx - belt.x
+              this.cloth[k + 2] = wz - belt.z
             }
           }
           // Only the free hem can leave the collision capsule. Clip its

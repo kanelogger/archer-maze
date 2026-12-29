@@ -1,40 +1,57 @@
 import type { Scene } from '@babylonjs/core/scene'
 import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { Vector3, Vector4 } from '@babylonjs/core/Maths/math.vector'
-import { Color4 } from '@babylonjs/core/Maths/math.color'
+import { Color3, Color4 } from '@babylonjs/core/Maths/math.color'
 import { RenderTargetTexture } from '@babylonjs/core/Materials/Textures/renderTargetTexture'
 import { Texture } from '@babylonjs/core/Materials/Textures/texture'
 import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture'
+import { RawTexture } from '@babylonjs/core/Materials/Textures/rawTexture'
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesVertex'
 import '@babylonjs/core/Shaders/ShadersInclude/instancesDeclaration'
 import type { GameSimulation } from '../core/GameSimulation'
-import type { GameEvent, Vec3 } from '../core/types'
+import type { GameEvent, Vec2, Vec3 } from '../core/types'
 import { SIZE, POWERS, RESPAWN, MAX_CHARGE, VISION, WALL_HEIGHT } from '../config/balance'
 import { aimCandidate, hasLineOfSight, muzzle, sweep, wallFraction } from '../core/collision'
 import { clamp, distanceSq, forward } from '../core/math'
+import { fieldSize } from '../core/StoneSurface'
+import { lightning, weatherAt, windAt } from '../core/Weather'
+import { MoonVeil, cloudSize } from './MoonVeil'
+import { lightField } from './CourtyardLight'
+import { WetTracks } from './WetTracks'
+import { PoolMirror } from './PoolMirror'
 import { moonDirection, skyFrame } from './Sky'
 import { media } from '../media'
 import { scarves } from './Scarf'
 import { lampMount } from './Air'
 import { blinkAt, Gaze } from './Cowl'
 import { crystalPose, orbPose } from './Crystal'
+import veil from './glsl/veil.glsl?raw'
 import vertexSource from './glsl/surface.vert?raw'
 import surfaceGLSL from './glsl/surface.frag?raw'
 import reflection from './glsl/reflection.glsl?raw'
 import weapon from './glsl/weapon.glsl?raw'
 import ashlar from './glsl/ashlar.glsl?raw'
+import quarry from './glsl/quarry.glsl?raw'
+import water from './glsl/water.glsl?raw'
+import pool from './glsl/pool.glsl?raw'
 import yew from './glsl/yew.glsl?raw'
 import eyes from './glsl/eyes.glsl?raw'
 import depth from './glsl/depth.frag?raw'
 
-const surface = surfaceGLSL.replace('/* REFLECTION */', reflection)
-export const weaponLight = reflection + '\n' + weapon
+const surface = surfaceGLSL
+  .replace('/* VEIL */', veil)
+  .replace('/* REFLECTION */', reflection)
+  .replace('/* QUARRY */', quarry)
+  .replace('/* WATER */', water)
+  .replace('/* POOL */', pool)
+export const weaponLight = reflection + '\n' + veil + '\n' + weapon
 const textures = {
   wall: 'granite',
+  door: 'door',
   cloak: 'cloak',
   quiver: 'quiver',
-  edge: 'masonry',
+  edge: 'granite',
   paving: 'paving',
   cloth: 'weave',
   scarf: 'wool',
@@ -50,15 +67,23 @@ const textures = {
   wood: 'leather',
 }
 type Finish = keyof typeof textures
-const reflectsSky = (key: string) => key === 'paving' || key === 'iron' || key === 'brass'
-export const surfaceImages = [...new Set(Object.values(textures))]
+const reflectsSky = (key: string) => key === 'paving' || key === 'iron' || key === 'brass' || key === 'door'
+export const surfaceImages = [...new Set(Object.values(textures)), 'door-detail', 'quarry-stone', 'quarry-shape', 'oak', 'oak-shape', 'bark']
 const shadowUniforms = ['world', 'shadowOrigin', 'rightAxis', 'upAxis', 'moon', 'seconds', 'cutHeight']
 const slots = 13
-type Flare = Vec3 & { born: number; shield: boolean; energy: number; finisher: boolean }
+type Flare = Vec3 & { born: number; shield: boolean; energy: number; finisher: boolean; bronze: boolean }
 
 function ease(x: number) {
   const v = clamp(x, 0, 1)
   return v * v * (3 - 2 * v)
+}
+
+// Fog colour in the scene is display-referred, while scattering must be
+// mixed before the filmic curve. Invert its shoulder once per scene.
+function unmap(value: number) {
+  const y = clamp(value, 0, 1) ** 2.2
+  const a = 2.51 - 2.43 * y, b = .03 - .59 * y
+  return (Math.sqrt(b * b + .56 * a * y) - b) / (2 * a)
 }
 
 function ambientOcclusion(scene: Scene, game: GameSimulation) {
@@ -93,11 +118,24 @@ export class Lighting {
   private readonly right: Vector3
   private readonly up: Vector3
   private readonly target: RenderTargetTexture
+  private readonly pool?: PoolMirror
+  get hasPool() { return this.pool?.enabled ?? false }
   private readonly origin = new Vector3()
+  /** World-space centre of the stabilised lunar shadow frustum. */
+  get shadowOrigin() { return this.origin }
   private readonly focus = new Vector3()
   private readonly maps = new Map<string, Texture>()
   private readonly materials = new Map<string, ShaderMaterial>()
+  private readonly haze: Color3
   private readonly ao: DynamicTexture
+  private readonly clouds: MoonVeil
+  private readonly moonMap: RawTexture
+  private readonly stormAxis = new Vector4(0, .34, .94, 0)
+  private readonly transfer: RawTexture
+  private readonly tracks: WetTracks
+  private bakedLights = -1
+  private readonly weather = new Vector4(.54, 0, 1, 0)
+  private readonly wind = new Vector3()
   private readonly locations = new Array<number>(slots * 4).fill(0)
   private readonly radiance = new Array<number>(slots * 3).fill(0)
   private readonly figures = new Array<number>(8 * 4).fill(0)
@@ -125,14 +163,29 @@ export class Lighting {
     private scene: Scene,
     private game: GameSimulation,
     private horizon: Texture,
+    planar = false,
   ) {
     const gl = scene.getEngine().getRenderingCanvas()?.getContext('webgl2')
     if (gl?.getContextAttributes()?.antialias && gl.getParameter(gl.SAMPLES) > 1) this.coverage = gl
-    this.spawn = { ...game.actors[0] }
+    this.spawn = { ...game.entrance }
     this.moon = moonDirection(this.spawn.yaw)
     this.right = Vector3.Cross(Vector3.Up(), this.moon).normalize()
     this.up = Vector3.Cross(this.moon, this.right).normalize()
+    const { r, g, b } = scene.fogColor
+    this.haze = new Color3(unmap(r), unmap(g), unmap(b))
     this.ao = ambientOcclusion(scene, game)
+    this.tracks = new WetTracks(game.maze)
+    this.clouds = new MoonVeil(this.moon)
+    this.moonMap = RawTexture.CreateRGBATexture(
+      null, cloudSize, cloudSize, scene, false, false, Texture.BILINEAR_SAMPLINGMODE,
+    )
+    this.moonMap.name = 'moon through moving cloud'
+    this.moonMap.wrapU = this.moonMap.wrapV = Texture.CLAMP_ADDRESSMODE
+    this.transfer = RawTexture.CreateRGBATexture(
+      null, fieldSize, fieldSize, scene, false, false, Texture.BILINEAR_SAMPLINGMODE,
+    )
+    this.transfer.name = 'courtyard light transport and water table'
+    this.transfer.wrapU = this.transfer.wrapV = Texture.CLAMP_ADDRESSMODE
     this.target = new RenderTargetTexture('moon shadows', 1536, scene, {
       generateMipMaps: false,
       generateDepthBuffer: true,
@@ -143,6 +196,7 @@ export class Lighting {
     this.target.clearColor = new Color4(1, 1, 1, 1)
     this.target.renderParticles = false
     scene.customRenderTargets.push(this.target)
+    if (planar && gl) this.pool = PoolMirror.create(scene, gl, this.ao)
   }
 
   private texture(name: string) {
@@ -202,7 +256,6 @@ export class Lighting {
                 'moonDepth',
                 'ambientMap',
                 ...(reflectsSky(key) ? ['skyImage'] : []),
-                ...(key === 'paving' || key === 'wall' ? ['masonry'] : []),
               ],
         defines,
       },
@@ -210,6 +263,14 @@ export class Lighting {
     mat.setVector3('moon', this.moon)
     mat.setVector3('rightAxis', this.right)
     mat.setVector3('upAxis', this.up)
+    if (key === 'ivy' || key === 'banner' || key === 'foliage' || key.startsWith('depth '))
+      mat.setVector3('wind', this.wind)
+    if (source !== depth) {
+      mat.setVector4('weather', this.weather)
+      mat.setVector4('stormAxis', this.stormAxis)
+      mat.setTexture('lunarMap', this.moonMap)
+      mat.setTexture('lightField', this.transfer)
+    }
     this.materials.set(key, mat)
     return mat
   }
@@ -257,6 +318,10 @@ export class Lighting {
   bindWeaponSky(mat: ShaderMaterial) {
     mat.setTexture('ambientMap', this.ao)
     mat.setTexture('skyImage', this.horizon)
+    mat.setTexture('lightField', this.transfer)
+    mat.setVector4('weather', this.weather)
+    mat.setVector4('stormAxis', this.stormAxis)
+    mat.setTexture('lunarMap', this.moonMap)
     mat.setArray4('skyFrame', [...skyFrame])
   }
 
@@ -269,22 +334,36 @@ export class Lighting {
     const defines = kind === 'banner' ? ['BANNER', 'CLOTH'] : [kind.toUpperCase()]
     const actor = ['cloth', 'cloak', 'leather', 'skin', 'quiver', 'brass', 'iron', 'wood'].includes(kind)
     if (actor && this.coverage) defines.push('SIGHT_COVERAGE')
+    if (this.pool) defines.push('PLANAR')
     const mat = this.shader(finish, surface, defines)
+    if (finish === 'paving') this.pool?.bind(mat)
     if (defines.includes('CLOTH')) mat.setFloat('freeFabric', finish === 'scarf' ? 1 : 0)
     if (actor && this.coverage) this.bindCoverage(mat, this.coverage)
     mat.setTexture('albedo', this.texture(textures[finish]))
+    if (finish === 'cloak') mat.setTexture('loom', this.texture('weave'))
+    if (finish === 'edge') {
+      mat.setTexture('chiselFace', this.texture('quarry-stone'))
+      mat.setTexture('chiselBump', this.texture('quarry-shape'))
+    }
+    if (finish === 'wood') {
+      mat.setTexture('treeBark', this.texture('bark'))
+      mat.setTexture('oakColor', this.texture('oak'))
+      mat.setTexture('oakShape', this.texture('oak-shape'))
+    }
+    if (finish === 'door') mat.setTexture('doorDetail', this.texture('door-detail'))
     mat.setTexture('moonDepth', this.target)
     mat.setTexture('ambientMap', this.ao)
     if (finish === 'wall') {
       const { width, height, rise, emitterDepth } = lampMount
       mat.setArray4('mount', [width / 2, height / 2, rise, emitterDepth])
+      mat.setTexture('surveyRelief', this.texture('quarry-shape'))
     }
-    if (finish === 'paving' || finish === 'wall') mat.setTexture('masonry', this.texture('masonry'))
+    if (finish === 'paving' || finish === 'wall') mat.setTexture('surveyColor', this.texture('quarry-stone'))
     if (reflectsSky(finish)) {
       mat.setTexture('skyImage', this.horizon)
       mat.setArray4('skyFrame', [...skyFrame])
     }
-    mat.setColor3('haze', this.scene.fogColor)
+    mat.setColor3('haze', this.haze)
     mat.backFaceCulling = !(
       finish === 'ivy' ||
       finish === 'foliage' ||
@@ -304,25 +383,54 @@ export class Lighting {
       this.materials.get(key) ?? this.shader(key, depth, special ? ['DEPTH', name.toUpperCase()] : ['DEPTH'])
     if (name === 'ivy' || name === 'foliage') pass.setTexture('albedo', this.texture(textures[name]))
     pass.backFaceCulling = false
+    this.pool?.include(mesh)
     this.target.renderList!.push(mesh)
     this.target.setMaterialForRendering(mesh, pass)
   }
 
+  resetFilm() {
+    this.tracks.clear()
+    this.sparks.length = 0
+    this.flinch.fill(-1)
+    this.cutHeight.fill(-1)
+    this.poseMask.fill(0)
+    this.sizeAtDeath.fill(1)
+  }
+
+  /** Called on the planted edge of the same ankle that drives the rig. */
+  footfall(id: number, ankle: Vec3, yaw: number, scale: number, side: number) {
+    const { time, actors } = this.game
+    this.tracks.step(time, weatherAt(time).wet, actors[0], id, ankle, yaw, scale, side)
+  }
+
+  waterStrike(point: Vec2, time: number, energy: number) {
+    this.tracks.strike(time, weatherAt(time).wet, point, energy)
+  }
+
   event(e: GameEvent) {
-    if (e.type !== 'impact' && e.type !== 'hurt' && e.type !== 'level') return
+    if (e.type === 'respawn') this.tracks.reset(e.actor)
+    if (e.type !== 'impact' && e.type !== 'hurt' && e.type !== 'level' && e.type !== 'chime') return
     const source = e.hit ?? e
     if (distanceSq(source, this.game.actors[0]) > 144) return
+    if (e.type === 'impact' && (source.y ?? 1) < .01 && hasLineOfSight(this.game.maze, this.game.actors[0], source)) {
+      this.tracks.strike(this.game.time, weatherAt(this.game.time).wet, source, .56 + Math.abs(e.incoming?.y ?? 0) * .097)
+    }
     if (e.type === 'hurt' && (e.armorLost ?? 0) < (e.value ?? 1))
       this.flinch[e.actor] = this.game.time
     if (this.sparks.length >= 12) this.sparks.shift()
+    // Let the struck boss illuminate its own bowl. A source centred on
+    // the collision plane would be behind the raised face of the metal.
+    const bronze = e.type === 'chime'
+    const offset = bronze && e.yaw !== undefined ? .31 : 0
     this.sparks.push({
-      x: source.x,
+      x: source.x + offset * Math.sin(e.yaw ?? 0),
       y: source.y ?? 1.15,
-      z: source.z,
+      z: source.z + offset * Math.cos(e.yaw ?? 0),
       born: this.game.time,
       shield: !!e.armorLost,
       finisher: e.type === 'hurt' && !!e.lethal && !e.armorLost,
-      energy: e.type === 'impact' ? 0.8 : e.armorBroken ? 3.2 : e.type === 'level' ? 2.5 : 1.48,
+      bronze,
+      energy: bronze ? 1.88 : e.type === 'impact' ? .8 : e.armorBroken ? 3.2 : e.type === 'level' ? 2.5 : 1.48,
     })
   }
 
@@ -472,6 +580,17 @@ export class Lighting {
   update(pose: GameSimulation['actors'], tip?: Vec3, firstPerson = true) {
     const p = this.game.actors[0],
       t = this.game.time
+    if (this.bakedLights !== this.lamps.length) {
+      this.transfer.update(lightField(this.game.maze, this.lamps, this.moon))
+      this.bakedLights = this.lamps.length
+    }
+    const sky = weatherAt(t), wind = windAt(t)
+    this.weather.set(sky.wet, sky.rain, sky.moon, sky.flash)
+    this.wind.set(wind.x, sky.gust, wind.z)
+    if (this.clouds.update(t)) this.moonMap.update(this.clouds.data)
+    const bolt = sky.flash > 0 ? lightning.find(b => t >= b.time && t < b.time + 1.4) : undefined
+    const angle = bolt?.yaw ?? 0
+    this.stormAxis.set(.94 * Math.sin(angle), .34, .94 * Math.cos(angle), this.clouds.mix)
     this.origin.set(p.x, 1.45, p.z)
     for (const axis of [this.right, this.up]) {
       const coord = (Vector3.Dot(axis, this.origin) * 1536) / 34
@@ -514,6 +633,7 @@ export class Lighting {
       this.poseMask[a.id] = 0
       this.quivers[a.id] = Number(a.hp > 0 && a.role === 'archer')
     }
+    if (this.pool) this.pool.actors = reflectedThisFrame
     this.reflectedLastFrame = reflectedThisFrame
     if (firstPerson) {
       this.handLight(pose[0])
@@ -562,11 +682,18 @@ export class Lighting {
         .filter((a) => distanceSq(a, p) < 196)
         .sort((a, b) => distanceSq(a, p) - distanceSq(b, p))
         .slice(0, n)
-    for (const a of closest(this.lamps, 5)) {
+    const lamps = closest(this.lamps, 6)
+    const cutoff = lamps.length > 5 ? Math.sqrt(distanceSq(lamps[5], p)) : 14
+    for (let i = 0; i < 5 && i < lamps.length; i++) {
+      const a = lamps[i]
       const f = 1 + 0.045 * Math.sin(t * 11 + a.z) + 0.025 * Math.cos(t * 17 + a.x)
-      add(a, 4.6, 10 * f, 3.32 * f, 0.66 * f)
+      // Both lamps at a budget crossing approach zero continuously.
+      // Their diffuse return and light on the fixture remain in place.
+      const energy = f * ease((cutoff - Math.sqrt(distanceSq(a, p))) / 1.45)
+      add(a, 7.8, 27 * energy, 10.6 * energy, 2.41 * energy)
     }
     this.materials.get('wall')?.setInt('lampCount', cursor)
+    this.materials.get('paving')?.setInt('lampCount', cursor)
     for (const a of closest(this.game.orbs, 2)) {
       colored(orbPose(a, t), 2.7, parseInt(POWERS[a.kind].color.slice(1), 16), 3)
     }
@@ -587,7 +714,8 @@ export class Lighting {
       // stones. Keep a single contact source, including on shield breaks.
       const tail = 1 - (t - spark.born) / 0.24
       const gain = spark.energy * tail * tail * (spark.finisher ? 1.45 : tail)
-      if (spark.shield) add(spark, 2.32, 0.03 * gain, 1.91 * gain, 1.53 * gain)
+      if (spark.bronze) add(spark, 2.67, 1.94 * gain, .95 * gain, .29 * gain)
+      else if (spark.shield) add(spark, 2.32, 0.03 * gain, 1.91 * gain, 1.53 * gain)
       else add(spark, spark.finisher ? 2.8 : 1.88, 1.94 * gain, 0.69 * gain, 0.12 * gain)
     }
     for (const [key, mat] of this.materials) {
@@ -608,11 +736,15 @@ export class Lighting {
       if (key === 'paving') {
         mat.setArray3('reflectedDyes', this.reflectedDyes)
         mat.setArray4('reflectedPose', this.reflectedPose)
+        mat.setInt('markCount', this.tracks.pack(t, eye ?? p))
+        mat.setArray4('marks', this.tracks.sites)
+        mat.setArray4('markState', this.tracks.state)
       }
       if (key === 'cloak') mat.setFloats('quivers', this.quivers)
       mat.setVector3('focusAxis', this.focus)
       mat.setArray3('radiance', this.radiance)
-      if (key === 'paving' || key === 'wall' || key === 'cloak') mat.setArray4('figures', this.figures)
+      if (key === 'paving' || key === 'wall' || key === 'cloak' || key === 'door')
+        mat.setArray4('figures', this.figures)
     }
   }
 }

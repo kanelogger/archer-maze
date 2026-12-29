@@ -1,0 +1,87 @@
+.photographing #hud { visibility:hidden }
+.focus-play #hud:not(:has(.expanded)) :is(.goal-tip,.feed,.standings,.radar,.map-key) {display:none}
+.focus-play #hud .glass {background:#04122482;border-color:transparent;box-shadow:none}
+.focus-play #hud .score {opacity:.79;transform:translateX(-50%) scale(.78);transform-origin:center top}
+#camera-room {
+  --cream:#ffdf9a;
+  --ice:#bee8ff;
+  position:absolute;
+  inset:0;
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+  padding:clamp(18px,3.8vmin,54px);
+  background:linear-gradient(#03091375,transparent 18%,transparent 72%,#020b1ce5);
+  color:#f4faff;
+  cursor:grab;
+  outline:none;
+  font-size:clamp(13px,1.6vmin,19px);
+  font-variant-numeric:tabular-nums;
+  text-shadow:0 1px 4px #000b;
+  touch-action:none;
+}
+#camera-room.dragging {cursor:grabbing}
+#camera-room.clean {background:none;cursor:none}
+#camera-room.clean :is(header,.camera-tray,.cam-toast) {visibility:hidden}
+#camera-room .camera-wait {
+  display:grid;place-items:center;position:absolute;inset:0;
+  background:#051223f5;letter-spacing:.12em;z-index:2;
+}
+#camera-room :is(header,.camera-tools,.cam-top,.camera-presets,.cam-transport,.camera-title) {
+  display:flex;
+  align-items:center;
+  gap:.55em;
+}
+#camera-room :is(header,.cam-top) {justify-content:space-between}
+#camera-room header, #camera-room .camera-tray {cursor:auto}
+#camera-room .camera-title {gap:.76em;font-size:1.13em;letter-spacing:.1em}
+#camera-room .camera-title small {
+  letter-spacing:.02em;padding-left:1em;border-left:1px solid #fff5;color:var(--ice)
+}
+#camera-room svg {height:1.34em;width:1.34em;flex:none}
+#camera-room .camera-title svg {width:1.65em;height:1.65em;color:var(--cream)}
+#camera-room button {
+  padding:0 .9em;height:2.65em;line-height:1;
+  color:inherit;border-radius:.42em;
+  transition:background .16s,color .16s;
+}
+#camera-room button:hover,#camera-room button:focus-visible{background:#c0e9ff2b;transform:none;color:var(--cream)}
+#camera-room button:disabled{opacity:.4;cursor:default}
+#camera-room .camera-tools button {background:#021021b3;border:1px solid #d8eaf441}
+#camera-room .camera-tools button[data-cam=take]{background:var(--cream);color:#221811}
+#camera-room .camera-tools button:hover {filter:brightness(1.22)}
+#camera-room .camera-tools button[data-cam=close]{padding:.6em;width:2.65em}
+#camera-room .camera-tools svg {height:1.16em;width:1.16em}
+#camera-room .camera-tray {width:min(58em,95%);align-self:center}
+#camera-room .camera-presets {gap:.15em}
+#camera-room .camera-presets button {padding:0 1.2em;height:2.25em;color:#e7f4fd}
+#camera-room .camera-presets [aria-pressed=true] {color:var(--cream);background:#442e1487;box-shadow:inset 0 -2px #eec475}
+#camera-room .cam-top{margin-bottom:.95em}
+#camera-room .cam-hints {color:#dadfe7;font-weight:500;font-size:.89em}
+#camera-room .cam-transport {gap:.3em;padding:.59em .96em;background:#051525d9;border:1px solid #d6ebfa40;border-radius:.65em}
+#camera-room .cam-transport button {padding:0 .55em}
+#camera-room [data-cam=play] {color:var(--cream)}
+#camera-room [data-cam=speed] {width:4.65em;font-size:.94em}
+#camera-room .cam-rail {flex:1;position:relative;display:flex;align-items:center;margin:0 .8em;height:2.8em}
+#camera-room .cam-rail input {
+  appearance:none;margin:0;outline-offset:6px;height:2em;cursor:pointer;width:100%;
+  background:linear-gradient(90deg,var(--cream) var(--progress),#a6c2dd61 var(--progress)) center / 100% 3px no-repeat;
+}
+#camera-room .cam-rail input::-webkit-slider-thumb {appearance:none;border-radius:50%;width:1em;height:1em;background:#ffedbd;box-shadow:0 0 0 4px #ffdb881c}
+#camera-room .cam-marks {position:absolute;inset:0 .43em auto}
+#camera-room .cam-marks button {
+  position:absolute;top:-.17em;width:.95em;height:1.08em;transform:translateX(-50%);padding:0
+}
+#camera-room .cam-marks button::before{content:'';width:.39em;height:.39em;transform:rotate(45deg);background:var(--ice)}
+#camera-room .cam-marks button:hover::before{background:var(--cream)}
+#camera-room output {width:4.65em;text-align:center;color:var(--ice);font-size:.92em}
+#camera-room .cam-toast {position:absolute;left:50%;top:12%;transform:translateX(-50%);padding:.55em 1.15em;background:#07131de6;color:var(--cream);border-radius:.4em}
+#camera-room.recording [data-cam=movie]{background:#9c3021}
+#camera-room.recording :is(.camera-presets,.cam-transport,[data-cam=take]){opacity:.45;pointer-events:none}
+@media(max-width:740px){
+  #camera-room .cam-hints,#camera-room .camera-title small {display:none}
+  #camera-room .camera-tray{width:100%}
+  #camera-room .cam-transport{gap:0;padding:.38em}
+  #camera-room .camera-tools button{padding:0 .48em}
+  #camera-room .camera-tools button svg:not([data-cam=close] svg){display:none}
+}

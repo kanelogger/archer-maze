@@ -37,6 +37,11 @@ export interface Actor extends Vec2 {
   charging: boolean
   charge: number // seconds
   cooldown: number
+  stepCooldown?: number
+  stepYaw?: number
+  stagger?: number
+  staggerYaw?: number
+  parry?: number
 }
 export interface Arrow extends Vec3 {
   id: number
@@ -44,16 +49,27 @@ export interface Arrow extends Vec3 {
   damage: number
   claw?: boolean
   charged?: boolean
+  returned?: boolean
+  life?: number
+  recalled?: number
   velocity: Vec3
   age: number
 }
-export interface Crystal extends Vec2 { id: number; value: number; natural: boolean; age: number }
+export interface Crystal extends Vec2 {
+  id: number
+  value: number
+  natural: boolean
+  age: number
+  chime?: true
+  pull?: Readonly<{ id:number; life:number; started:number }>
+}
 export interface Orb extends Vec2 { id: number; kind: Power }
 export interface Aim {
   velocity: Vec3
   target: Vec3
   blocked: boolean
   outOfRange: boolean
+  shard?:boolean
 }
 export interface Command {
   move: Vec2 // world space unit vector or zero
@@ -63,22 +79,27 @@ export interface Command {
   pressed?: boolean
   held?: boolean
   cancel?: boolean
+  evade?: boolean
   release: boolean // tap supports draw + release same frame
   camera?: (shooter: Actor) => Vec3 // resolve after this tick's turn and movement
 }
 export interface GameEvent extends Vec2 {
-  type: 'shot' | 'slash' | 'impact' | 'hurt' | 'kill' | 'respawn' | 'xp' | 'level' | 'power'
+  type: 'shot' | 'slash' | 'impact' | 'hurt' | 'kill' | 'respawn' | 'xp' | 'level' | 'power' | 'chime' | 'evade' | 'deflect'
   actor: number // victim for hurt and kill, owner for shot, slash and impact
   source?: number // attacker
   value?: number // XP gained or damage
   crystal?: Crystal // Last position of a collected gem. Absent on converted powers.
   incoming?: Vec3 // Velocity at impact, before deflection by stone.
   shotSpeed?: number // Launch speed survives even if the first sweep consumes the arrow.
+  arrival?: number // Fraction of the last fixed step up to the contact.
+  flight?: Arrow // Unobstructed end of that step, only for interpolation before arrival.
   power?: Power
+  plaza?: number
   hit?: Vec3
   armorLost?: number
   armorBroken?: boolean
   charged?: boolean
+  returned?: boolean
   lethal?: boolean // Outcome at contact, before any later hit on the same actor.
   y?: number
   yaw?: number

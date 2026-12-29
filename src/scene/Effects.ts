@@ -22,9 +22,12 @@ import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
 import type { Actor, Arrow, GameEvent, Maze, Vec3 } from '../core/types'
 import { Batch, material } from './Batch'
+import { flyingArrow, type StrikeMaterial } from './Arrowcraft'
+import type { Parts } from './Atelier'
 import { ARC_STEPS, BladeWake, MAX_STROKES } from './BladeWake'
 import { crystalPose } from './Crystal'
-import { bladeStroke, contactLight, strokeContacts } from './BladeStroke'
+import { bladeStroke, contactLight, strokeContacts, type BladePath } from './BladeStroke'
+import { strokeFraction } from '../core/slashTiming'
 
 const TAU = 2 * Math.PI
 const UP = { x: 0, y: 1, z: 0 }
@@ -77,6 +80,7 @@ interface SlashArc extends ReturnType<typeof strokeContacts> {
   side: -1 | 1
   claw: boolean
   connected: boolean
+  contacts: Array<{ actor: number; at: number; offset: Vec3; locked?: Vec3 }>
   born: number
   life: number
 }
@@ -195,7 +199,7 @@ export class Effects {
   private readonly red: Batch
   private readonly shaft: Batch
   private readonly shards: Batch
-  private readonly random = rng(0xcaf21)
+  private random = rng(0xcaf21)
   private readonly fragments: Fragment[] = []
   private readonly pulses: Pulse[] = []
   private readonly flashes: Flash[] = []
@@ -204,6 +208,7 @@ export class Effects {
   private readonly tip = new Vector3()
   private readonly bladeBase = new Vector3()
   private readonly slashes: SlashArc[] = []
+  private readonly blades: BladePath[] = []
   private readonly liveScale: number[]
   private lastTime = 0
 
@@ -211,6 +216,7 @@ export class Effects {
     private scene: Scene,
     private game: GameSimulation,
     glow: GlowLayer,
+    private readonly kit?: Parts,
   ) {
     this.wake = new BladeWake(scene)
     this.liveScale = game.actors.map(a => a.scale)
@@ -240,7 +246,18 @@ export class Effects {
     for (const b of [this.ice, this.red, this.gold]) glow.addIncludedOnlyMesh(b.mesh)
   }
 
-  event(e: GameEvent, tip?: Vec3) {
+  resetFilm() {
+    this.fragments.length = this.pulses.length = this.flashes.length = this.gains.length = this.slashes.length = 0
+    this.lastTime = this.game.time
+    this.random = rng(0xcaf21)
+    for (const actor of this.game.actors) this.liveScale[actor.id] = actor.scale
+  }
+
+  bindBlade(actor: number, path: BladePath) {
+    this.blades[actor] = path
+  }
+
+  event(e: GameEvent, tip?: Vec3, surface?: StrikeMaterial) {
     if (e.type === 'shot' && tip) {
       const a = this.game.arrows.find((a) => a.owner === e.actor && a.age <= STEP)
       if (a) this.releaseTips.set(a, tip)
@@ -249,15 +266,49 @@ export class Effects {
     const p = e.hit ?? { x: e.x, z: e.z, y: e.y ?? 1 }
     const floor = { x: e.x, z: e.z, y: 0.045 }
     switch (e.type) {
+      case 'evade': {
+        const yaw=e.yaw??0
+        this.burst(floor,{x:-Math.sin(yaw),y:.31,z:-Math.cos(yaw)},this.shards,0x6a675e,7,2.4,.037)
+        break
+      }
+      case 'deflect': {
+        const actor=this.game.actors[e.actor]
+        this.burst(p,{x:Math.sin(actor.yaw),y:.3,z:Math.cos(actor.yaw)},this.gold,0xffefca,23,6.6,.017)
+        if(this.flashes.length===12)this.flashes.shift()
+        this.flashes.push({origin:p,side:{x:Math.cos(actor.yaw),y:0,z:-Math.sin(actor.yaw)},born:this.game.time,lethal:false})
+        break
+      }
+      case 'chime': {
+        const yaw = e.yaw ?? 0
+        const facing = { x: Math.sin(yaw), y: .18, z: Math.cos(yaw) }
+        this.burst(p, facing, this.gold, GOLD, 22, 5.3, .015)
+        this.pulse(floor, this.gold, 0xffcd74, 1.42, .49)
+        break
+      }
       case 'impact': {
         const n = contactNormal(this.game.maze, p)
         const start = offset(p, n, n.y ? 0.02 : 0.025 - ARROW_RADIUS)
         const { force, drift } = stoneStrike(n, e.incoming)
+        if (surface === 'oak') {
+          this.burst(p,n,this.shards,0xbd8651,4+Math.round(force*5),2.2+force,.025+.018*force,drift)
+          break
+        }
+        if(surface==='iron'){
+          this.burst(p,n,this.gold,0xffde91,8+Math.round(force*8),3.67+force,.011+.009*force,drift)
+          this.burst(p,n,this.ice,0xc0daf7,3,2.9+force,.012)
+          break
+        }
         this.burst(start, n, this.gold, GOLD, 3 + Math.round(force * 9), 2 + 4 * force, .012 + .007 * force, drift)
         this.burst(start, n, this.shards, 0x758496, 1 + Math.round(force * 5), 1 + 3 * force, .035 + .035 * force)
         break
       }
       case 'hurt': {
+        // WorldScene supplies the interpolated contact when the arm crosses
+        // its target. Leave the cut in space as the victim recoils away.
+        if (!e.incoming && e.hit && e.source !== undefined) {
+          const hit = this.slashes.find(s => s.actor === e.source)?.contacts.find(h => h.actor === e.actor)
+          if (hit) hit.locked = e.hit
+        }
         const victim = this.game.actors[e.actor]
         const dx = p.x - e.x,
           dz = p.z - e.z
@@ -318,6 +369,15 @@ export class Effects {
         const attacker = this.game.actors[e.actor]
         const yaw = e.yaw ?? attacker.yaw
         const side = e.side ?? 1
+        const contacts: SlashArc['contacts'] = []
+        for (const hit of this.game.events) {
+          if (hit.type !== 'hurt' || hit.source !== e.actor || !hit.hit) continue
+          contacts.push({
+            actor: hit.actor,
+            at: strokeFraction(e, yaw, side, hit),
+            offset: { x: hit.hit.x - hit.x, y: hit.hit.y, z: hit.hit.z - hit.z },
+          })
+        }
         if (this.slashes.length >= MAX_STROKES) this.slashes.shift()
         this.slashes.push({
           actor: e.actor,
@@ -326,7 +386,8 @@ export class Effects {
           pitch: attacker.pitch,
           side,
           claw: attacker.claw,
-          connected: this.game.events.some(hit => hit.type === 'hurt' && hit.source === e.actor),
+          connected: contacts.length > 0,
+          contacts,
           born: this.game.time,
           life: 0.18,
           ...strokeContacts(e, yaw, this.game.events),
@@ -509,6 +570,12 @@ export class Effects {
     }
   }
 
+  following?:number
+
+  finalArc(a:Arrow,alpha:number) {
+    this.arrow(displayArrow(a,alpha,this.game.maze))
+  }
+
   private arrow(a: Arrow) {
     const eye = this.scene.activeCamera?.position
     const v = a.velocity
@@ -518,41 +585,53 @@ export class Effects {
     const isClaw = a.claw ?? (!a.charged && a.damage > 1)
     const bright = isClaw ? this.red : a.charged ? this.gold : this.ice
     const tint = isClaw ? FIRE : a.charged ? GOLD : ICE
-    const root = behind(0.13),
-      nock = behind(0.86)
-    if (arrowScale(eye, nock, root) === 1) {
-      this.shaft.link(nock, root, 0.028, 0xbc7c3c)
-    } else {
-      // Leave the distant portion visible as an arrow exits the camera.
-      let prev = nock
-      for (let i = 1; i <= 4; i++) {
-        const next = behind(0.86 - (0.73 * i) / 4)
-        const s = arrowScale(eye, prev, next)
-        if (s > 0.01) this.shaft.link(prev, next, 0.028 * s, 0xbc7c3c)
-        prev = next
-      }
-    }
-    const head = arrowScale(eye, root, a)
-    if (head > 0.01) {
-      this.shards.link(root, a, 0.104 * head, arrowTint(0xe4f7fe, head), 0.06 * head)
-      this.gold.link(behind(0.16), root, 0.04 * head, arrowTint(GOLD, head))
-    }
     const horizontal = Math.hypot(v.x, v.z) || 1
     const right = { x: v.z / horizontal, y: 0, z: -v.x / horizontal }
-    const feather = behind(0.66)
-    const fins = arrowScale(eye, nock, feather)
-    if (fins > 0.01) {
-      for (const sign of [-1, 1]) {
-        this.shards.link(offset(nock, right, 0.039 * sign * fins), feather, 0.058 * fins, arrowTint(tint, fins))
+    const near = this.kit && eye && distanceSq(a,eye)<12**2
+    const nock = behind(near ? .95 : .86)
+    if (near && this.kit) {
+      const scale = arrowScale(eye,nock,a)
+      if (scale > .018) {
+        const width = Math.min(1.23, scale*2.65)
+        Object.assign(nock,flyingArrow(this.kit,a,speed,tint,width))
+        bright.link(behind(.128),behind(.092),.029*width,arrowTint(tint,scale))
       }
-      bright.link(behind(0.83), behind(0.6), 0.032 * fins, arrowTint(tint, fins))
-    }
+    } else {
+      const root = behind(.13)
+      if (arrowScale(eye, nock, root) === 1) {
+        this.shaft.link(nock, root, 0.028, 0xbc7c3c)
+      } else {
+        // Leave the distant portion visible as an arrow exits the camera.
+        let prev = nock
+        for (let i = 1; i <= 4; i++) {
+          const next = behind(0.86 - (0.73 * i) / 4)
+          const s = arrowScale(eye, prev, next)
+          if (s > 0.01) this.shaft.link(prev, next, 0.028 * s, 0xbc7c3c)
+          prev = next
+        }
+      }
+      const head = arrowScale(eye, root, a)
+      if (head > 0.01) {
+        this.shards.link(root, a, 0.104 * head, arrowTint(0xe4f7fe, head), 0.06 * head)
+        this.gold.link(behind(0.16), root, 0.04 * head, arrowTint(GOLD, head))
+      }
+      const feather = behind(0.66)
+      const fins = arrowScale(eye, nock, feather)
+      if (fins > 0.01) {
+        for (const sign of [-1, 1]) {
+          this.shards.link(offset(nock, right, 0.039 * sign * fins), feather, 0.058 * fins, arrowTint(tint, fins))
+        }
+        bright.link(behind(0.83), behind(0.6), 0.032 * fins, arrowTint(tint, fins))
+      }
 
-    // The arrow is rigid and tangent to the arc. Its wake follows the previous
-    // flight path, with a fine luminous core and a pair of drifting flecks.
-    const nockTime = 0.86 / speed
+    }
+    // A macro lens resolves individual vanes and the winding. The trail
+    // is a distance cue in normal play and would obscure those details.
+    if(a.id===this.following)return
+    // The wake follows the actual ballistic path, always behind the vanes.
+    const nockTime = (near ? .95 : .86) / speed
     const clearance = eye ? clamp(Math.sqrt(distanceSq(eye, a)) / 4, 0.24, 1) : 1
-    const lag = Math.min(a.age - nockTime, 0.073 * clearance)
+    const lag = Math.min(a.age - nockTime, (near ? .041 : .073) * clearance)
     if (lag <= 0) return
     let last = nock
     for (let i = 1; i <= 6; i++) {
@@ -691,21 +770,43 @@ export class Effects {
     const near = s.actor === 0 ? closeMix : 0
     const tilt = 0.41 + .32 * near
     const origin = { x: ox, z: oz }
+    const path = attacker.hp ? this.blades[s.actor] : undefined
+    const traced = path && path.sample(sweepTail, this.tip, this.bladeBase)
     const pointAt = (t: number) => {
       const a = s.side * (0.5 - t) * span
       const xLocal = Math.sin(a)
       const zLocal = Math.cos(a)
-      const dx = xLocal * cs + zLocal * sn
-      const dz = zLocal * cs - xLocal * sn
-      // Every band uses the same clipped radius. A sprint around a corner
-      // must not leave half of the strike hanging on the other side.
-      const wall = wallFraction(this.game.maze, origin, dx * (radius + 0.09), dz * (radius + 0.09))
-      const reach = clamp(wall * (radius + 0.09) - 0.09, 0, radius)
+      let dx = (xLocal * cs + zLocal * sn) * radius
+      let dz = (zLocal * cs - xLocal * sn) * radius
       const sweep = (0.5 - t) * Math.sin(tilt) + Math.sin(s.pitch) * zLocal * 0.45
       const curl = (.113 + near * .125) * Math.sin(t * Math.PI)
+      let dy = (sweep - curl) * radius
+      // Each contact draws the neighbouring arc towards the same place
+      // as its material spark, even if the attacker has sprinted past it.
+      let closest = .19
+      let contact
+      for (const hit of s.contacts) {
+        const gap = Math.abs(t - hit.at)
+        if (gap < closest) { closest = gap; contact = hit }
+      }
+      if (contact) {
+        const target = this.game.actors[contact.actor]
+        const w = 1 - closest / .19
+        const pull = w * w * (3 - 2 * w)
+        const x = contact.locked?.x ?? target.x + contact.offset.x
+        const z = contact.locked?.z ?? target.z + contact.offset.z
+        dx += (x - ox - dx) * pull
+        dz += (z - oz - dz) * pull
+        dy += (contact.offset.y - s.origin.y - dy) * pull
+      }
+      // Clip after pinning, including the thickness of the outer edge.
+      const length = Math.max(.001, Math.hypot(dx, dz))
+      const pad = 1 + .09 / length
+      const wall = wallFraction(this.game.maze, origin, dx * pad, dz * pad)
+      const reach = clamp(wall * pad - .09 / length, 0, 1)
       return {
         x: ox + dx * reach,
-        y: Math.max(0.08, s.origin.y + (sweep - curl) * reach),
+        y: Math.max(0.08, s.origin.y + dy * reach),
         z: oz + dz * reach,
       }
     }
@@ -720,7 +821,8 @@ export class Effects {
     const tail = pointAt(sweepTail)
     let prev = tail
     let prevCore = tail
-    this.wake.edge(0, tail, 0, s.claw, spanY)
+    if (traced) this.wake.edge(0, tail, 0, s.claw, 0, this.tip, 'wind')
+    else this.wake.edge(0, tail, 0, s.claw, spanY)
     for (let i = 1; i <= steps; i++) {
       const frac = i / steps
       const t = sweepTail + (sweepHead - sweepTail) * frac
@@ -732,7 +834,12 @@ export class Effects {
       const focus = contactLight(t, s.first, s.last)
       const feather = Math.min(1, (1 - t) * 9, t * 12)
       const thickness = (0.003 + width * taper) * scale * (.18 + .82 * feather) * focus
-      this.wake.edge(i, sample, fade * scale * brilliance * (.07 + .93 * focus), s.claw, spanY)
+      if (traced) {
+        path.sample(t, this.tip, this.bladeBase)
+        const clear = hasLineOfSight(this.game.maze, sample, this.tip)
+        const air = fade * scale * (s.connected ? .35 + .65 * focus : .4)
+        this.wake.edge(i, sample, clear ? air : 0, s.claw, 0, clear ? this.tip : sample, 'wind')
+      } else this.wake.edge(i, sample, fade * scale * brilliance * (.07 + .93 * focus), s.claw, spanY)
       if (thickness > .0004)
         batch.link(prev, sample, thickness, arrowTint(frac < .4 ? midTint : outerTint, scale * focus * brilliance))
       const core = band(sample, 1 + 0.003 * scale)
@@ -740,6 +847,13 @@ export class Effects {
         this.gold.link(prevCore, core, thickness * .59, arrowTint(coreTint, scale * focus))
       prev = sample
       prevCore = core
+    }
+    if (traced) {
+      for (let i = 0; i <= steps; i++) {
+        const t = sweepTail + (sweepHead - sweepTail) * (i / steps)
+        path.sample(t, this.tip, this.bladeBase)
+        this.wake.edge(i, this.tip, fade * .84, s.claw, 0, this.bladeBase, 'steel')
+      }
     }
     return true
   }
@@ -771,8 +885,11 @@ export class Effects {
       if (actor.hp) this.liveScale[actor.id] = actor.scale
       else this.dissolve(actor)
     }
-    for (const a of this.game.arrows)
+    for (const a of this.game.arrows) {
+      if(a.returned && !a.age && this.game.events.some(e=>
+        e.type==='deflect'&&e.actor===a.owner&&alpha<(e.arrival??0)))continue
       this.arrow(displayArrow(a, alpha, this.game.maze, this.releaseTips.get(a)))
+    }
     if (tip) this.charged(tip)
     this.gold.flush()
     this.ice.flush()

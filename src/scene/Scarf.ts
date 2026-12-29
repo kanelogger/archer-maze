@@ -7,10 +7,11 @@ import { SPEEDS } from '../config/balance'
 import { moveCircle } from '../core/collision'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp } from '../core/math'
+import { weatherAt, windAt } from '../core/Weather'
 import type { Actor, Vec3 } from '../core/types'
 import type { Lighting } from './Lighting'
 
-export const scarves = [0xb21c20, 0x8962ad, 0x368f9c, 0x53845c, 0xc1853c, 0xb45878, 0xc85532, 0xb5a557]
+export const scarves = [0xa21b26, 0x795e90, 0x447c88, 0x5f7756, 0xab7846, 0x99596e, 0xad5b3f, 0x988d57]
 
 // Each cross section closes around the fabric. The two closely spaced outer
 // columns form a woven border, with no coplanar overlay to fight the cloth.
@@ -22,6 +23,7 @@ const waves = across.map(v => ({
   foldCos: Math.cos(v * 11), foldSin: Math.sin(v * 11),
   rippleCos: Math.cos(v), rippleSin: Math.sin(v),
   taper: 1 - .62 * v * v, notch: 1 - Math.abs(v) + .23 * v,
+  fray: .19 * Math.cos(29 * v + .33) + .15 * Math.sin(19 * v - .42),
 }))
 const ring = across.length * 2
 const segments = 24
@@ -35,7 +37,7 @@ const vertexCount = count * tails.length
 // Pair a broad outer wrap with a narrower return. Hunters tuck their
 // ends above the armour. The light travelling cloth trails and twists.
 const cuts = [
-  [1, 1, 1, 1, 0],
+  [1.075, .84, .82, 1.12, .15],
   [.69, .62, 1.12, .84, -.15],
   [.76, .91, .85, .78, .24],
   [1.07, .72, 1.10, .88, .12],
@@ -100,6 +102,7 @@ function createRibbon(
     uv: slot(texcoords, 2),
     bends,
     color: -1,
+    short: false,
     scale: 0,
     lastYaw: 0,
     flowX: 0,
@@ -111,9 +114,10 @@ function createRibbon(
 
 type Ribbon = ReturnType<typeof createRibbon>
 
-function dye(r: Ribbon, tint: number, scale: number) {
+function dye(r: Ribbon, tint: number, scale: number, short: boolean) {
   r.color = tint
   r.scale = scale
+  r.short = short
   for (const [k, { length, width }] of cuts[r.id].panels.entries()) {
     for (let i = 0; i <= segments; i++) {
       for (let j = 0; j < ring; j++) {
@@ -121,7 +125,7 @@ function dye(r: Ribbon, tint: number, scale: number) {
         const v = across[Math.min(j, ring - 1 - j)]
         const index = k * count + i * ring + j
         const gold = Math.abs(v) === 0.95
-        const rgb = gold ? 0xf6bd65 : tint
+        const rgb = gold ? 0xd5a966 : tint
         const crease = Math.cos(v * 7.2 - f * 3 + k * 0.47)
         const fold = 0.78 + 0.11 * crease - 0.059 * Math.sin(v * 11 + f * 4) - k * 0.075 - 0.065 * (1 - f)
         const value = gold ? 0.72 : fold * (Math.abs(v) > 0.88 ? 0.79 : 1)
@@ -129,8 +133,8 @@ function dye(r: Ribbon, tint: number, scale: number) {
         r.colors[4 * index + 1] = (((rgb >> 8) & 255) * value) / 255
         r.colors[4 * index + 2] = ((rgb & 255) * value) / 255
         r.colors[4 * index + 3] = actorSlot(r.id)
-        r.uv[2 * index] = f * length * 2 * scale
-        r.uv[2 * index + 1] = (v + 1) * width * scale
+        r.uv[2 * index] = f * length * 2 * scale * (short ? .79 : 1)
+        r.uv[2 * index + 1] = (v + 1) * width * scale * (short ? .82 : 1)
       }
     }
   }
@@ -169,7 +173,14 @@ export class Scarf {
     light.cast(this.mesh)
   }
 
-  update(actor: Actor, root: Vec3, color: number, dt: number, visible: boolean, scale = actor.scale): void {
+  resetFilm() {
+    for (const ribbon of this.ribbons) {
+      ribbon.visible = false
+      ribbon.positions.fill(0)
+    }
+  }
+
+  update(actor: Actor, root: Vec3, color: number, dt: number, visible: boolean, scale = actor.scale, shoulder = 0): void {
     const r = this.ribbons[actor.id]
     const { positions, normals } = r
     const reset = !r.visible
@@ -185,8 +196,9 @@ export class Scarf {
       { x: root.x - actor.x, z: root.z - actor.z },
       0.11 * scale,
     )
-    if (r.color !== color || Math.abs(r.scale - scale) > 0.01) {
-      dye(r, color, scale)
+    const short = actor.role === 'assassin'
+    if (r.color !== color || Math.abs(r.scale - scale) > 0.01 || r.short !== short) {
+      dye(r, color, scale, short)
       this.changed = true
     }
 
@@ -198,8 +210,9 @@ export class Scarf {
     // Relative wind retains its world direction through a turn. Losing tension
     // closes the folds quickly; the free ends take longer to stream out again.
     const follow = reset ? 1 : 1 - Math.exp(-10 * dt)
-    r.flowX += (actor.vx / SPEEDS[0] - r.flowX) * follow
-    r.flowZ += (actor.vz / SPEEDS[0] - r.flowZ) * follow
+    const breeze = windAt(this.game.time)
+    r.flowX += ((actor.vx - .53 * breeze.x) / SPEEDS[0] - r.flowX) * follow
+    r.flowZ += ((actor.vz - .53 * breeze.z) / SPEEDS[0] - r.flowZ) * follow
     const right = cos * r.flowX - sin * r.flowZ
     const forward = sin * r.flowX + cos * r.flowZ
     const speed = clamp(Math.hypot(right, forward), 0, 2)
@@ -210,13 +223,15 @@ export class Scarf {
     const substeps = Math.max(1, Math.ceil(Math.min(0.075, dt) * 90))
     const h = Math.min(0.075, dt) / substeps
     const time = this.game.time
+    const soaked = clamp((weatherAt(time).wet - .54) / .46, 0, 1)
     if (reset) r.flutter = time
     else r.flutter += Math.max(0, dt) * (1 + 0.55 * Math.max(0, stretch - 1))
     const cut = cuts[actor.id]
     const gust = 0.5 + 0.5 * Math.sin(time * 1.8 + actor.id * 3.1)
 
     for (let k = 0; k < tails.length; k++) {
-      const { length, width } = cut.panels[k]
+      const length = cut.panels[k].length * (short ? .79 : 1)
+      const width = cut.panels[k].width * (short ? .82 : 1)
       const link = length / segments
       let x = 0,
         z = 0,
@@ -230,21 +245,22 @@ export class Scarf {
           (0.09 + stretch * 0.28 + gust * 0.095) * pulse +
           (0.036 + stretch * 0.036) * Math.cos(1.9 * phase - t * 2.1)
         let yaw = -0.15,
-          pitch = -0.09 - 0.24 * k + Math.min(stretch, 1.35) * 0.16
+          pitch = -0.165 - 0.23 * k + Math.min(stretch, 1.35) * 0.21
         if (i) {
           // Clear the quiver on the left before allowing the airstream to turn
           // the cloth back. Distal joints respond more slowly than the knot.
-          const ramp = clamp((t * length - 0.095) * (3.65 - Math.min(stretch, 1.35) * 0.85), 0, 1)
+          const ramp = clamp((t * length - 0.076) * (4.3 - Math.min(stretch, 1.35) * 1.36), 0, 1)
           const trail = ramp * ramp * (3 - 2 * ramp)
           const restYaw = clamp(
             0.58 + k * 0.15 + cut.drape + 0.35 * forward - 0.31 * right + 0.13 * Math.cos(phase),
             0.08,
             1.14,
           )
-          const targetYaw = -0.15 + trail * (restYaw + 0.15)
-          const drape = -0.91 - 0.29 * t + k * 0.13 - .48 * cut.drape
+          const targetYaw = yaw + trail * (restYaw - yaw)
+          const drape = -1.01 - 0.24 * t + k * 0.13 - .48 * cut.drape
           const flight = 0.21 - 0.46 * t + k * 0.04
-          const angle = lift + drape + (flight - drape) * Math.min(stretch, 1.35) - (actor.hp ? 0 : 0.39)
+          const angle = lift * (1 - .24 * soaked) + drape - .092 * soaked +
+            (flight - drape) * Math.min(stretch, 1.35) - (actor.hp ? 0 : 0.39)
           const targetPitch = clamp(pitch + trail * angle, -1.45, 0.43)
           const bend = r.bends[k * segments + i - 1]
           if (reset) {
@@ -253,7 +269,7 @@ export class Scarf {
             bend.yawRate = bend.pitchRate = 0
           }
           bend.yawRate += yawImpulse * 19 * t
-          const frequency = 37 - 20 * t
+          const frequency = (37 - 20 * t) * (1 - .14 * soaked)
           const drag = Math.exp(-1.27 * frequency * h)
           for (let n = 0; n < substeps; n++) {
             bend.yawRate = (bend.yawRate + (targetYaw - bend.yaw) * frequency ** 2 * h) * drag
@@ -264,6 +280,11 @@ export class Scarf {
           yaw = bend.yaw
           pitch = bend.pitch
         }
+        // The first third travels around the leading shoulder, in front of
+        // the quiver mouth. Release the rest into the slower wind solution
+        // gradually so a draw cannot sweep the ribbon through the shafts.
+        const locked = clamp((.67 - t * length) / .326, 0, 1)
+        yaw -= (shoulder * .84 + .084) * locked * locked * (3 - 2 * locked)
         const sy = Math.sin(yaw),
           cy = Math.cos(yaw)
         const sp = Math.sin(pitch),
@@ -297,7 +318,7 @@ export class Scarf {
         const st = Math.sin(twist),
           ct = Math.cos(twist)
         const half = width * (0.37 + 0.14 * Math.sin(t * Math.PI) - 0.043 * t + 0.03 * Math.sin(phase * 2.2))
-        const notch = 0.044 * clamp((t - 0.7) / 0.3, 0, 1) ** 2
+        const notch = 0.071 * clamp((t - 0.7) / 0.3, 0, 1) ** 2
         const pinchAngle = -t * 3 + k * .47 + .68 * pulse
         const foldAngle = t * 4 + .54 * pulse
         const pinchCos = Math.cos(pinchAngle), pinchSin = Math.sin(pinchAngle)
@@ -307,11 +328,11 @@ export class Scarf {
           const w = waves[j], v = w.x
           const pinch = w.pinchCos * pinchCos - w.pinchSin * pinchSin
           const fold = w.foldSin * foldCos + w.foldCos * foldSin
-          const ridge = (.016 * pinch + .006 * fold) * w.taper
-          const split = notch * w.notch
+          const ridge = (.014 * pinch + .006 * fold) * w.taper
+          const split = notch * (w.notch + w.fray * Math.max(0, (t - .92) / .08))
           const ripple = .003 * (w.rippleSin * rippleCos + w.rippleCos * rippleSin) * t
           for (let face = 0; face < 2; face++) {
-            const depth = ridge + (face ? -0.003 : 0.003)
+            const depth = ridge + (face ? -0.0019 : 0.0019)
             const rise = v * half * ct - depth * st + ripple
             const side = v * half * st + depth * ct
             const along = rise * sp + split * cp

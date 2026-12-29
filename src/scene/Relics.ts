@@ -388,7 +388,7 @@ export class Relics {
     horizon: Texture,
     private lamps: readonly Vec3[],
   ) {
-    const moon = moonDirection(game.actors[0].yaw)
+    const moon = moonDirection(game.entrance.yaw)
     const shader = (name: string, fragmentSource: string) => {
       const mat = new ShaderMaterial(
         name,
@@ -473,6 +473,7 @@ export class Relics {
     return cached.slot
   }
 
+  following?:Vec3
   render() {
     const t = this.game.time
     const engine = this.scene.getEngine()
@@ -484,13 +485,37 @@ export class Relics {
       const p = crystalPose(c, t)
       const { phase, color } = p
       const eye = this.scene.activeCamera?.position
-      const near = eye ? clamp((Math.sqrt(distanceSq(eye, c)) - 0.35) / 1.42, 0, 1) : 1
-      const attenuation = near * near * (3 - 2 * near)
-      const scale = p.scale * attenuation
+      const near = eye ? clamp((Math.sqrt(distanceSq(eye, c)) - 0.41) / (c.natural ? 1.63 : 2.6), 0, 1) : 1
+      let attenuation = near * near * (3 - 2 * near)
+      // Do not let a hand-sized crystal fill the lens as it passes
+      // directly between the moving camera and the arrowhead.
+      if(eye && this.following) {
+        const a=this.following
+        const dx=a.x-eye.x,dy=a.y-eye.y,dz=a.z-eye.z
+        const x=p.x-eye.x,y=p.y-eye.y,z=p.z-eye.z
+        const u=clamp((x*dx+y*dy+z*dz)/Math.max(.01,dx*dx+dy*dy+dz*dz),0,1)
+        const r=Math.hypot(x-u*dx,y-u*dy,z-u*dz)
+        const f=clamp((r-.21)/.75,0,1)
+        attenuation*=.12+.88*f*f*(3-2*f)
+      }
+      const recalled = c.pull && (c.natural || c.age>=.35)
+      const scale = p.scale * attenuation * (recalled?.68:1)
       if (scale < 0.005) continue
       this.gems.slot = this.probe(c)
       this.gems.add(p, scale, scale, scale, color, Quaternion.RotationYawPitchRoll(phase * 0.48, 0, 0))
       this.dust(p, phase, 1.18 * scale, color, c.natural ? 0.9 : 0.36)
+      if(recalled && c.pull) {
+        const a=this.game.actors[c.pull.id]
+        const range=Math.max(.01,Math.hypot(p.x-a.x,p.z-a.z))
+        for(let i=0;i<8;i++){
+          const t=i*.089
+          const size=(.158-i*.014)*scale
+          this.glints.add({
+            x:p.x+(p.x-a.x)*t/range, y:p.y+.049*Math.cos(phase+i*.69),
+            z:p.z+(p.z-a.z)*t/range,
+          },size,size,.1,i%3?0x7be8ff:0xffdf8a)
+        }
+      }
     }
     for (const o of this.game.orbs) {
       const i = POWER_KINDS.indexOf(o.kind)

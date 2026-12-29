@@ -2,9 +2,10 @@ import { Scene } from '@babylonjs/core/scene'
 import type { Engine } from '@babylonjs/core/Engines/engine'
 import { SceneInstrumentation } from '@babylonjs/core/Instrumentation/sceneInstrumentation'
 import { GameSimulation } from '../core/GameSimulation'
+import type { Reel } from '../core/Reel'
 import { STEP } from '../config/balance'
-import { aim } from '../core/collision'
 import { ShoulderCamera } from './ShoulderCamera'
+import { Batch } from './Batch'
 import { WorldScene } from './WorldScene'
 import { Presentation } from './Presentation'
 import { HudOverlay } from '../ui/HudOverlay'
@@ -13,6 +14,7 @@ import type { SoundEngine } from '../audio/SoundEngine'
 import type { Actor, Role } from '../core/types'
 
 export class MatchSession {
+  reel?: Reel
   private readonly scene: Scene
   private readonly meter: SceneInstrumentation
   private readonly view: ShoulderCamera
@@ -98,12 +100,11 @@ export class MatchSession {
     while (this.nextShader < this.scene.meshes.length) {
       if (performance.now() >= deadline) return false
       const mesh = this.scene.meshes[this.nextShader++]
-      if (mesh.isEnabled()) mesh.isReady(true)
+      Batch.prepareShader(mesh)
     }
-    // Check only active variants. Inactive particle and view meshes can
-    // switch defines before their first use; compiling those here is wasted.
+    // Include the first-use attack and ward variants in the idle budget.
     this.shaderWait ??= performance.now()
-    if (performance.now() - this.shaderWait < 150 && !this.activeShadersReady()) return false
+    if (performance.now() - this.shaderWait < 150 && !this.scene.meshes.every(Batch.prepareShader)) return false
     this.prepared = true
     return true
   }
@@ -166,6 +167,10 @@ export class MatchSession {
     const { game, controls, view, world, hud, sound } = this
     if (!hud) throw Error('The session must be started before rendering')
     const player = game.actors[0]
+    if(this.reel){
+      this.reel.record(game)
+      world.remember(this.reel.get(game.tick))
+    }
     sound.update(game)
     for (const e of game.events) {
       if (!e.actor && (e.type === 'kill' || e.type === 'respawn')) {
@@ -173,12 +178,12 @@ export class MatchSession {
         // Movement, shots and the old heading never enter the next life.
         controls.reset(player, { keepView: true })
       }
-      world.event(e)
+      const surface=world.event(e)
       hud.event(e)
-      sound.play(e, player)
+      sound.play(e, player,surface)
     }
     view.update(player, STEP)
-    world.step()
+    world.step(sound)
   }
 
   render(delta: number, alpha: number, preview?: (self: Actor) => void) {
@@ -192,7 +197,7 @@ export class MatchSession {
     world.render(delta, view.distance, pose, alpha, view.weaponMix, !this.ready)
     this.scene.render()
     hud.render(
-      aim(game.maze, preview ? pose[0] : player, game.actors, player.charge, view.camera.position),
+      game.sight(preview ? pose[0] : player,player.charge,view.camera.position),
       controls.fallback,
       view.project,
       view.weaponMix ? 0 : view.distance,

@@ -7,7 +7,7 @@ import { Scene } from '@babylonjs/core/scene'
 import { CELL, CRYSTALS, DROP_DELAY, RESPAWN, SIZE } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
 import { crystalPose, orbPose } from '../scene/Crystal'
-import { Lighting } from '../scene/Lighting'
+import { Lighting, surfaceImages } from '../scene/Lighting'
 import { ViewBow } from '../scene/ViewBow'
 import { ViewDaggers } from '../scene/ViewDaggers'
 
@@ -156,6 +156,127 @@ it('widens the finishing flash once and preserves the shield colour on a lethal 
   expect(finishing.inverseArea).toBeLessThan(ordinary.inverseArea)
   const shield = sample(true, 1)
   expect(shield.green).toBeGreaterThan(shield.red)
+})
+
+it('eases both contenders down before changing the last active lamp', () => {
+  const { light, game } = setup()
+  const mid = 9.5 * CELL
+  const floor = light.surface('paving')
+  const read = vi.spyOn(floor, 'setArray3')
+  const player = game.actors[0]
+  game.maze.walls.fill(0)
+  for (const z of [-4, -2, 2, 4]) light.lamps.push({ x: mid, y: 2.5, z: mid + z })
+  for (const dx of [-7, 7]) light.lamps.push({ x: mid + dx, y: 2.5, z: mid })
+  const sample = (x: number) => {
+    Object.assign(player, { x: mid + x, z: mid })
+    light.update(game.actors)
+    const sources: number[] = floor.serialize().vectors4Arrays.emitters
+    const values = read.mock.calls.at(-1)![1]
+    return { x: sources[16], red: values[12], other: values[0] }
+  }
+  const west = sample(-.01)
+  const here = sample(0)
+  const east = sample(.01)
+  expect(west.x).toBeLessThan(mid)
+  expect(east.x).toBeGreaterThan(mid)
+  expect(here.red).toBe(0)
+  expect(west.red + east.red).toBeLessThan(.04)
+  expect(here.other).toBeGreaterThan(10)
+  expect(sample(.9).red).toBeGreaterThan(10)
+})
+
+it('warms both door maps once and binds the packed relief to its own material', () => {
+  const { light } = setup()
+  for (const key of ['door', 'door-detail']) expect(surfaceImages.filter(t => t === key)).toHaveLength(1)
+  const door = light.surface('door')
+  expect(door).toBe(light.surface('door'))
+  const maps = door.getActiveTextures().map(t => t.name)
+  expect(maps.some(name => name.endsWith('/door.webp'))).toBe(true)
+  expect(maps.some(name => name.endsWith('/door-detail.webp'))).toBe(true)
+  expect(maps).toContain('courtyard light transport and water table')
+})
+
+it('uses a single colour survey for real and reflected walls with a separate linear relief map', () => {
+  const { light } = setup()
+  const walls = light.surface('wall')
+  const floor = light.surface('paving')
+  const corner = light.surface('edge')
+  const survey = walls.getActiveTextures().find(t => t.name.endsWith('/quarry-stone.webp'))
+  const relief = walls.getActiveTextures().find(t => t.name.endsWith('/quarry-shape.webp'))
+  for (const key of ['quarry-stone', 'quarry-shape']) expect(surfaceImages.filter(t => t === key)).toHaveLength(1)
+  expect(survey).toBeDefined()
+  expect(relief).toBeDefined()
+  expect(floor.getActiveTextures()).toContain(survey)
+  expect(floor.getActiveTextures()).not.toContain(relief)
+  expect(corner.getActiveTextures()).toContain(survey)
+  expect(corner.getActiveTextures()).toContain(relief)
+})
+
+it('casts a warm, short-lived bronze strike onto the front of the gong', () => {
+  const { light, game } = setup()
+  const player = game.actors[0]
+  const plate = game.chimes.plates[0]
+  const dx = Math.sin(plate.yaw), dz = Math.cos(plate.yaw)
+  Object.assign(player, { x: plate.x + dx, z: plate.z + dz })
+  light.event({ type: 'chime', actor: 0, ...plate })
+  light.update(game.actors)
+  expect(light.handLamps[0]).toBeCloseTo(plate.x + .31 * dx)
+  expect(light.handLamps[1]).toBe(plate.y)
+  expect(light.handLamps[2]).toBeCloseTo(plate.z + .31 * dz)
+  expect(light.handColors[0]).toBeGreaterThan(light.handColors[1])
+  expect(light.handColors[1]).toBeGreaterThan(light.handColors[2])
+  expect(light.handColors[2]).toBeGreaterThan(0)
+  game.tick += 15
+  light.update(game.actors)
+  expect(light.handLamps[3]).toBe(0)
+})
+
+it('keeps bows, beams and trees on one wood material and gives the weapon the shared cloud shadow', () => {
+  const { light, scene, game } = setup()
+  const wood = light.surface('wood')
+  const weapon = new ViewBow(scene, light)
+  const mask = scene.getTextureByName('moon through moving cloud')!
+  expect(mask).toBeTruthy()
+  expect(wood.hasTexture(mask)).toBe(true)
+  expect(scene.meshes[0].material!.hasTexture(mask)).toBe(true)
+  const maps = wood.getActiveTextures().map(t => t.name)
+  for (const name of ['bark', 'oak', 'oak-shape']) {
+    expect(maps.filter(s => s.endsWith('/' + name + '.webp'))).toHaveLength(1)
+    expect(surfaceImages).toContain(name)
+  }
+  game.tick = 1120
+  light.update(game.actors)
+  const axis = wood.serialize().vectors4.stormAxis
+  expect(axis[0]).toBeLessThan(0)
+  expect(axis[2]).toBeGreaterThan(0)
+  expect(axis[3]).toBeCloseTo(2 / 3)
+  weapon.dispose()
+  expect(scene.textures).toContain(mask)
+})
+
+it('shares the advancing weather clock with world, planted foot and arrow contact', () => {
+  const { light, game } = setup()
+  const floor = light.surface('paving')
+  const player = game.actors[0]
+  game.maze.walls.fill(0)
+  Object.assign(player, { x: 56.25, z: 25.8 })
+  const boot = { x: player.x, y: .1, z: player.z }
+  game.tick = Math.round(18.67 * 60)
+  light.footfall(0, boot, 0, 1, 1)
+  light.event({ type: 'impact', actor: 0, ...boot, y: 0 })
+  light.event({ type: 'impact', actor: 0, ...boot, y: 1.6 })
+  light.update(game.actors)
+  const first = floor.serialize()
+  expect(first.ints.markCount).toBe(2)
+  expect(first.vectors4Arrays.markState[3]).toBe(0)
+  expect(first.vectors4Arrays.markState[7]).toBe(1)
+  expect(first.vectors4.weather[3]).toBeGreaterThan(.5)
+  game.tick += 3 * 60
+  light.update(game.actors)
+  const after = floor.serialize()
+  expect(after.ints.markCount).toBe(1)
+  expect(after.vectors4Arrays.markState[3]).toBe(1)
+  expect(after.vectors4.weather[3]).toBe(0)
 })
 
 it('instinctively closes the eyes on a hit to the body, keeping a shielded glance steady', () => {

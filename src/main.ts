@@ -7,6 +7,8 @@ import { FirstMatch } from './scene/FirstMatch'
 import { primeGloves } from './scene/ViewBow'
 import type { Role } from './core/types'
 import { Screens } from './ui/Screens'
+import { Reel } from './core/Reel'
+import { CameraRoom } from './ui/CameraRoom'
 
 const canvas = document.querySelector<HTMLCanvasElement>('#world')!
 const loading = document.querySelector<HTMLElement>('#loading')!
@@ -18,7 +20,8 @@ void primeGloves()
 void sound.prime()
 let engine: Engine | undefined
 let match: MatchSession | undefined
-let state: 'home' | 'playing' | 'paused' | 'results' = 'home'
+let state: 'home' | 'playing' | 'paused' | 'results' | 'camera' = 'home'
+let photographer: CameraRoom | undefined
 let previous = 0
 const graphics = () => (engine ??= new Engine(canvas, true, { stencil: true, audioEngine: false }))
 function newSession(playerRole: Role = 'archer') {
@@ -74,7 +77,7 @@ function pause() {
   loading.hidden = true
   match.stop()
   engine?.stopRenderLoop(frame)
-  screens.pause()
+  screens.pause(match.ready)
 }
 
 function resume() {
@@ -101,6 +104,8 @@ function start(role: Role) {
     } else {
       match = newSession(role)
     }
+    match.reel = new Reel()
+    match.reel.record(match.game)
     resume()
   } catch (error) {
     console.error(error)
@@ -108,6 +113,42 @@ function start(role: Role) {
     screens.fail()
   }
 }
+
+function rewind() {
+  if (!engine || !match?.ready || !match.reel || state==='home' || state==='camera') return
+  const was=state
+  if (was==='playing') {
+    engine.stopRenderLoop(frame)
+    match.stop()
+  }
+  const panel=document.querySelector<HTMLDialogElement>('#panel')!
+  if (panel.open) panel.close()
+  state='camera'
+  photographer=new CameraRoom(engine,canvas,sound,match.reel,match.seed,direct=>{
+    photographer=undefined
+    if (was==='results') {
+      state='results'
+      panel.showModal()
+    } else if (direct) {
+      resume()
+    } else {
+      state='paused'
+      screens.pause()
+    }
+  })
+}
+
+window.addEventListener('keydown',e=>{
+  if(e.repeat || e.altKey || e.metaKey || e.ctrlKey || state!=='playing')return
+  if(e.code==='KeyP'){
+    e.preventDefault()
+    rewind()
+  }
+  if(e.code==='KeyH'){
+    e.preventDefault()
+    document.body.classList.toggle('focus-play')
+  }
+})
 
 function exitMatch() {
   state = 'home'
@@ -137,6 +178,9 @@ function handle(key: string, role?: Role) {
     case 'resume':
       if (state === 'paused') resume()
       break
+    case 'camera':
+      rewind()
+      return
     case 'sound':
       settings.muted = !settings.muted
       sound.setMuted(settings.muted)
@@ -175,6 +219,7 @@ if (import.meta.env.DEV) {
     },
   })
   import.meta.hot?.dispose(() => {
+    photographer?.dispose()
     first.dispose()
     releaseArt()
     match?.dispose()

@@ -1,6 +1,6 @@
 #hud {
   --pad: clamp(14px, 2.3vmin, 28px);
-  --map: clamp(164px, min(18vw, 25vh), 258px);
+  --map: clamp(164px, min(17vw, 23.5vh), 244px);
   --mint: #56f5c7;
   pointer-events: none;
   font-size: clamp(13px, min(1.1vw, 1.83vh), 18px);
@@ -8,12 +8,10 @@
 }
 #hud .hud-paint { position: absolute; width: 0; height: 0 }
 #hud .glass {
-  background: linear-gradient(165deg, #4660783b, transparent 46%),
-    linear-gradient(125deg,#0b1d30ed,#051021d6);
-  border: 1px solid #a7c5d858;
-  border-top-color: #d4eaff87;
-  box-shadow: inset 0 1px 0 #eff9ff19, inset 0 -1px 0 #030e1fb5, 0 4px 14px #01091947;
-  border-radius: .7em;
+  background: linear-gradient(130deg,#101d29ea,#071221c9);
+  border: 1px solid #b9cbd439;
+  border-top-color: #ead4ad75;
+  border-radius: .35em;
 }
 #hud .vitals, #hud .score, #hud .intel { position: absolute; top: var(--pad) }
 
@@ -21,8 +19,15 @@
 #hud .vitals { left: var(--pad); display: grid; justify-items: start; gap: .56em }
 #hud .goal-tip { display:flex; align-items:center; max-width:29vw; gap:.5em; padding:.55em .85em; color:#e0edfd; font-size:.93em }
 #hud .goal-tip img { width:1.45em }
-#hud .hearts { display: flex; gap: .27em; padding: .6em .85em; align-items: center }
-#hud .hearts i { display: flex; font-size: 1.4em }
+#hud .hearts { display: flex; gap: .29em; padding: .55em .79em; align-items: center }
+#hud .hearts i { display: flex; font-size: 1.23em }
+#hud .step-meter {
+  display:flex;align-items:center;gap:.72em;padding:.29em .59em;
+  color:#ffe6ab;background:#07121ecc;font-size:.82em;line-height:1.5;
+}
+#hud .step-meter em {font-style:normal;min-width:2.8em;text-align:right}
+#hud .step-meter i {width:5.7em;height:.19em;background:#5b676f}
+#hud .step-meter b {display:block;width:100%;height:100%;background:#ffdb93;transform-origin:left}
 #hud .hearts b { margin-left: .22em; font-size: 1.22em; white-space: nowrap }
 #hud .hearts svg { fill: #0e1d34; stroke: #426383; stroke-width: 1.45; filter: drop-shadow(0 2px #0308158c) }
 #hud .hearts .filled svg { fill: url(#hp-red); stroke: #ffb2ad }
@@ -48,18 +53,18 @@
 
 /* Clock and level */
 #hud .score {
-  left: 50%; transform: translateX(-50%); width: 13.7em;
-  padding: .48em 1em .74em; border-radius: 1em;
+  left: 50%; transform: translateX(-50%); width: 13em;
+  padding: .41em .94em .61em;
 }
-#hud .clock { display: flex; align-items: center; justify-content: center; gap: .24em; font-size: 2em; line-height: 1.12 }
-#hud .clock svg { width: .82em; height: .82em; color: var(--cyan) }
-#hud .clock b { font-weight: 850; letter-spacing: .03em; text-shadow: 0 2px 4px #001125 }
+#hud .clock { display: flex; align-items: center; justify-content: center; gap: .24em; font-size: 1.71em; line-height: 1.12 }
+#hud .clock svg { width: .77em; height: .77em; color: #f3d397 }
+#hud .clock b { font-weight: 740; letter-spacing: .035em; text-shadow: 0 2px 4px #0008 }
 #hud .clock.urgent, #hud .clock.urgent svg { color: #ff7769 }
 #hud .clock.urgent svg { animation: hud-shield .5s alternate infinite }
 #hud .level { display: flex; justify-content: space-between; margin: .23em 0; font-size: .89em }
 #hud .level strong { color: var(--gold); font-weight: 850 }
 #hud .level span { color: var(--cyan) }
-#hud .xp-track { height: .39em; background: #2e485f; border-radius: 1em; overflow: hidden }
+#hud .xp-track { height: .2em; background: #43586c; overflow: hidden }
 #hud .xp-track i {
   display: block; height: 100%; background: linear-gradient(90deg,#158fae,#70e6ff 76%,#f6ffff);
   border-radius: 1em; transform-origin: left; transition: transform .16s;
@@ -67,8 +72,8 @@
 
 /* Map and live ranking */
 #hud .intel { right: var(--pad); width: var(--map); display: grid; gap: .62em }
-#hud .radar { position: relative; padding: .35em; border-color: #9edfff95 }
-#hud .radar canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: .5em }
+#hud .radar { position: relative; padding: .36em; border-color: #e8d2ac6b }
+#hud .radar canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: .14em }
 #hud .map-key {
   display: flex; align-items: center; justify-content: space-between;
   color: #b7cde3; padding: .38em .22em .04em; font-size: .79em; line-height: 1.35;
@@ -84,7 +89,7 @@
 #hud .intel.expanded kbd::after {content:" 松开还原"}
 #hud .standings {
   padding: .35em; font-size: .93em;
-  background: #06162be0;
+  background: #04111dc7;
   /* Reserve the normal grid row. Do not slide text through a target. */
   transform: translateY(var(--drop, 0px));
   transition: background-color .18s, border-color .18s, box-shadow .18s;
@@ -106,7 +111,7 @@
   padding-block: .35em .46em; border-bottom: 1px solid #8dc4ff38;
 }
 #hud .board-title strong { grid-column: span 2; text-align: left; padding-left: .5em; letter-spacing: .06em }
-#hud .rank { height: 1.77em; border-radius: .35em }
+#hud .rank { height: 1.69em; border-radius: .14em }
 #hud .rank b { color: #b5cee7; text-align: center; font-size: .87em }
 #hud .rank b svg, #hud .enemy svg { color: var(--gold); fill: currentColor; vertical-align: middle }
 #hud .rank span { padding-left: .48em; text-align: left }
@@ -211,7 +216,7 @@
 #hud .crosshair svg { width: 4.2em; height: 4.2em; filter: drop-shadow(0 1px 2px #00142f) drop-shadow(0 0 1px #021326) }
 #hud .point { stroke: none; fill: currentColor }
 #hud .ticks, #hud .hit, #hud .melee-arc { transform-box: fill-box; transform-origin: center }
-#hud .ticks { transform: scale(calc(1 - .54 * var(--charge))); stroke-width: 2.6 }
+#hud .ticks { transform: scale(calc(.91 - .45 * var(--charge))); stroke-width: 2.1 }
 #hud .charge { stroke-dasharray: var(--charge) 1; stroke-linecap: butt; stroke-width: 2.5; color: var(--cyan) }
 #hud .melee-arc { display: none; stroke-width: 2.1; opacity: .55; transition: opacity .1s, stroke .1s, transform .1s }
 #hud .assassin .charge, #hud .assassin .obstacle, #hud .assassin span { display: none !important }
@@ -232,6 +237,11 @@
 #hud .crosshair span {
   display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%,200%); white-space: nowrap; font-size: .88em;
   background: #0a152cb5; border-radius: .38em; padding: .13em .55em; color: #c4cbd9;
+}
+#hud .crosshair.recall .ticks, #hud .crosshair.recall .point { color:#71eeff }
+#hud .crosshair.recall::after {
+  content:'牵引'; position:absolute; top:84%; left:50%; transform:translateX(-50%); color:#9bf5ff;
+  text-shadow:0 1px 3px #021326; white-space:nowrap; font-size:.81em; font-weight:650;
 }
 #hud .short span { display: block }
 #hud .short .ticks, #hud .short .point { color: #bcc4cd }

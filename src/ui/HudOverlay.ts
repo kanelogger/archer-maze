@@ -1,8 +1,10 @@
-import { ARMOR, ASSASSIN_COOLDOWN, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWER_KINDS, POWERS, VISION } from '../config/balance'
+import { ARMOR, ASSASSIN_COOLDOWN, BUFF_TIME, LEVELS, MATCH_TIME, MAX_CHARGE, POWER_KINDS, POWERS, STEP, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { clamp, distance, forward } from '../core/math'
 import { attackDamage, isFullCharge, meleeTargets } from '../core/combat'
 import type { GameSimulation } from '../core/GameSimulation'
+import { bellCooldown } from '../core/Courtyard'
+import { stepCooldown } from '../core/Footing'
 import type { Actor, Aim, GameEvent, Role, Vec3 } from '../core/types'
 import { icon } from './icons'
 import { activePower, powerText } from './PowerGuide'
@@ -465,6 +467,7 @@ const panel = `
   <div class="nameplates"></div>
   <section class="vitals">
     <div class="hearts glass"></div>
+    <div class="step-meter" hidden><span>闪步</span><i><b></b></i><em></em></div>
     <div class="goal-tip glass"></div>
     <div class="buffs"></div>
     <div class="feed"></div>
@@ -543,6 +546,11 @@ export class HudOverlay {
   private defeatedBy = ''
   private verdict = ''
   private verdictUntil = 0
+  private bellHints = 0
+  private lastBellHint = -60
+  private bellText = ''
+  private compact = false
+  private stepReadyAt = -10
 
   constructor(private readonly game: GameSimulation) {
     this.root.innerHTML = panel
@@ -585,8 +593,31 @@ export class HudOverlay {
   event(e: GameEvent) {
     this.lastFrame = ''
     const { time, actors } = this.game
+    if(e.type==='evade' && e.actor===0)this.stepReadyAt=time+stepCooldown
+    if(e.type==='deflect' && e.actor===0){
+      this.verdict = '<div class="break">'+icon('dagger')+'弹反</div>'
+      this.verdictUntil=time+.71
+    }
+    if(e.returned && e.type==='hurt' && e.source===0 && !e.lethal) {
+      this.verdict = '<div class="break">'+icon('arrow')+'回箭命中</div>'
+      this.verdictUntil=time+.8
+    }
+    if (e.type === 'chime') {
+      const site = ['钟楼', '双塔', '星仪'][e.plaza ?? 0]
+      this.notices.push({
+        text: site + '鸣钟' + (e.value ? ' · 广场水晶 ×' + e.value : ''),
+        color: 'var(--gold)',
+        until: time + 2.3,
+      })
+    }
     if (e.type === 'hurt') {
       if (e.source === 0) this.lastShot = time
+      if(e.charged && !e.lethal && (e.armorLost??0)<(e.value??1)
+        && (e.actor===0 || e.source===0) && !e.armorBroken && time-this.lastKill>.5){
+        const msg=!e.actor?'被击退':'破势'
+        this.verdict='<div class="break">'+icon('arrow')+msg+'</div>'
+        this.verdictUntil=time+.61
+      }
       if (e.armorBroken && (e.actor === 0 || e.source === 0) && time - this.lastKill > 0.5) {
         const text = !e.actor ? '护甲破碎' : '破甲 · ' + actors[e.actor].name
         this.verdict = `<div class="break">${icon('armor')}${text}</div>`
@@ -633,6 +664,10 @@ export class HudOverlay {
         return
       }
       this.xp = (this.xpUntil > time ? this.xp : 0) + (e.value ?? 1)
+      if (e.crystal?.pull && !e.crystal.pull.id && time>this.verdictUntil) {
+        this.verdict='<div class="break">'+icon('arrow')+'引晶</div>'
+        this.verdictUntil=time+.7
+      }
       this.xpUntil = time + 0.85
     } else if (e.type === 'level') {
       this.notices.push({
@@ -643,9 +678,35 @@ export class HudOverlay {
     } else if (e.type === 'respawn') this.defeatedBy = ''
   }
 
+  private plateTip(player:Actor,aim:Aim,project:Project) {
+    const { chimes,time,tick,actors }=this.game
+    if(!player.hp || player.charging || player.cooldown || this.compact || this.hits.length) return ''
+    if(actors.some(a=>a.id && a.hp && distance(player,a)<8 && hasLineOfSight(this.game.maze,player,a)))return ''
+    for(const g of chimes.plates){
+      const d=distance(player,g)
+      if(d>13 || !hasLineOfSight(this.game.maze,player,g)) continue
+      const pos=project(g)
+      if(!pos || Math.abs(pos.x-innerWidth*.5)>.255*innerWidth || Math.abs(pos.y-innerHeight*.5)>.33*innerHeight)continue
+      if(!chimes.available(g.plaza,tick)){
+        if(distance(aim.target,g)<.55 && Math.abs(aim.target.y-g.y)<.53)
+          return '铜盘恢复中 · '+Math.ceil(bellCooldown-(tick-chimes.last[g.plaza])*STEP)+' 秒'
+        continue
+      }
+      if(time-this.lastBellHint>20 && this.bellHints<2){
+        this.lastBellHint=time
+        this.bellHints++
+        this.bellText=player.role==='archer' ? '射中旗帜下的铜盘，去广场中央抢水晶' : '靠近铜盘挥刀，去广场中央抢水晶'
+      }
+      if(time-this.lastBellHint<3.6)return this.bellText
+    }
+    return ''
+  }
+
   render(aim: Aim, fallback: boolean, project: Project, arm = 3.15, expanded = false) {
-    const frame = [this.game.tick, innerWidth, innerHeight, fallback, expanded].join()
+    const compact=document.body.classList.contains('focus-play') && !expanded
+    const frame = [this.game.tick, innerWidth, innerHeight, fallback, expanded,compact].join()
     if (frame === this.lastFrame) return
+    this.compact=compact
     this.lastFrame = frame
     const player = this.game.actors[0]
     const ranks = this.game.rankings()
@@ -661,7 +722,8 @@ export class HudOverlay {
     this.reticle(player, aim)
     this.messages(player)
     const intro = this.node('.goal-tip')
-    const tip = combatTip(player, this.game.time, this.game.history.hits > 0)
+    const tip = (this.game.time>3.5&&!expanded && this.plateTip(player,aim,project)) ||
+      combatTip(player, this.game.time, this.game.history.hits > 0)
     if (intro.hidden === !!tip) intro.hidden = !tip
     this.html('.goal-tip', tip)
     const hint = this.node('.fallback')
@@ -740,6 +802,7 @@ export class HudOverlay {
       innerWidth,
       innerHeight,
       this.node('.intel').classList.contains('expanded'),
+      this.compact,
       short,
       player.maxHp,
       this.cache.get('.goal-tip'),
@@ -749,6 +812,7 @@ export class HudOverlay {
       !!player.speedTime,
       !!player.invulnerable,
       player.hp,
+      this.node('.step-meter').hidden,
       this.feed.length,
       fallback,
       this.cache.get('.verdict'),
@@ -855,6 +919,15 @@ export class HudOverlay {
   }
 
   private vitals(p: Actor) {
+    const step=this.node('.step-meter')
+    const remaining=p.stepCooldown??0
+    const hide=!p.hp || (!remaining && (this.game.time-this.stepReadyAt>.6 || this.game.time<this.stepReadyAt-.1))
+    if(step.hidden!==hide)step.hidden=hide
+    if(!hide) {
+      const fraction=1-remaining/stepCooldown
+      this.node('.step-meter b').style.transform='scaleX('+clamp(fraction,0,1)+')'
+      this.html('.step-meter em',remaining?(Math.ceil(remaining*10)/10).toFixed(1)+' s':'就绪')
+    }
     const key = [
       innerWidth,
       p.hp,
@@ -908,6 +981,7 @@ export class HudOverlay {
     }
     sight.classList.toggle('full', !isAssassin && charge >= 1 - 1e-8)
     sight.classList.toggle('blocked', !isAssassin && aim.blocked)
+    sight.classList.toggle('recall', !isAssassin && !!aim.shard && !aim.blocked && !aim.outOfRange)
     sight.classList.toggle('short', !isAssassin && p.charging && aim.outOfRange && !aim.blocked)
     sight.classList.toggle('confirmed', time - this.lastShot < 0.2)
     sight.classList.toggle('kill', time - this.lastKill < 0.42)

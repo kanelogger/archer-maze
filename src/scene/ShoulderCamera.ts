@@ -1,9 +1,10 @@
 import { FreeCamera } from '@babylonjs/core/Cameras/freeCamera'
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import type { Scene } from '@babylonjs/core/scene'
-import { LEVELS, MAX_CHARGE, STEP } from '../config/balance'
+import { LEVELS, MAX_CHARGE, SPEEDS, STEP } from '../config/balance'
 import { cameraPose, FIRST_PERSON, FOV, smooth } from '../core/cameraPose'
 import { hasLineOfSight } from '../core/collision'
+import { cadence } from '../core/gait'
 import { clamp } from '../core/math'
 import type { Actor, Maze, Vec3 } from '../core/types'
 
@@ -18,6 +19,8 @@ export class ShoulderCamera {
   private zoom = 0
   private near = false
   private previousYaw?: number
+  private roll = 0
+  private stride = 0
   private tuck = 0
   private stowing = false
   closeMix = 0
@@ -69,11 +72,25 @@ export class ShoulderCamera {
     // or the shot ray. Turning after the bow has settled cannot tuck it again.
     const delta = actor.yaw - (this.previousYaw ?? actor.yaw)
     this.previousYaw = actor.hp ? actor.yaw : undefined
-    const speed = dt > 0 ? Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta))) / dt : 0
-    const turn = smooth((speed - 5) / 6) // radians/sec
+    const angular = dt > 0 ? Math.atan2(Math.sin(delta), Math.cos(delta)) / dt : 0
+    const turn = smooth((Math.abs(angular) - 5) / 6) // radians/sec
     if (!actor.hp || !dt) this.tuck = 0
     else if (!wasClose) this.tuck = Math.max(turn, this.tuck - dt / 0.07)
     else if (this.near) this.tuck = Math.max(0, this.tuck - (dt / 0.15) * (1 - 0.9 * turn))
+    // Residual shoulder roll after the operator stabilises the horizon.
+    // Roll about the optical axis only. Pitch, yaw and the release ray
+    // remain live, and a drawn bow settles to a steady sight.
+    if (!dt || !actor.hp) {
+      this.roll = this.stride = 0
+    } else {
+      const pace = Math.min(2, Math.hypot(actor.vx, actor.vz) / SPEEDS[0])
+      this.stride += dt * cadence(pace)
+      const lateral = (actor.vx * Math.cos(actor.yaw) - actor.vz * Math.sin(actor.yaw)) / SPEEDS[0]
+      const lean = 0.0028 * lateral + 0.0019 * clamp(angular / 5, -1, 1)
+      const sway = 0.0011 * Math.sin(this.stride - 0.53) * Math.min(1, pace)
+      const target = clamp(lean + sway, -0.005, 0.005) * (1 - smooth(actor.charge / MAX_CHARGE))
+      this.roll += (target - this.roll) * (1 - Math.exp(-dt * 11))
+    }
     if (actor.role === 'assassin') {
       this.zoom = 0
       const levelFrac = clamp((actor.level - 1) / (LEVELS.length - 1), 0, 1)
@@ -92,7 +109,7 @@ export class ShoulderCamera {
     // positions directly would cut across the inside of a sharp turn.
     const pose = cameraPose(this.maze, actor, this.distance, 0)
     this.camera.position.set(pose.x, pose.y, pose.z)
-    this.camera.rotation.set(-pose.pitch, pose.yaw, 0)
+    this.camera.rotation.set(-pose.pitch, pose.yaw, this.roll)
   }
 
   project = (p: Vec3) => {

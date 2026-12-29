@@ -1,5 +1,7 @@
 import { isHealing, MAGNET, MAX_CHARGE, STEP } from '../config/balance'
-import { arrowSpeed, ballisticPitch, maxPitch, muzzle, sweep } from '../core/collision'
+import { arrowSpeed, ballisticPitch, maxPitch, moveCircle, muzzle, sweep } from '../core/collision'
+import { stepLength } from '../core/Footing'
+import type { Gong } from '../core/Courtyard'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distance } from '../core/math'
 import { cell, center, neighbors } from '../core/maze'
@@ -24,6 +26,8 @@ interface Brain {
   drawTime: number
   yawError: number
   pitchError: number
+  plate?: Gong
+  plateRest: number
   visited: Map<number, number>
 }
 
@@ -51,6 +55,7 @@ function createBrain(bot: Actor, tick: number): Brain {
     drawTime: 0,
     yawError: 0,
     pitchError: 0,
+    plateRest: 0,
     visited: new Map(),
   }
 }
@@ -175,6 +180,46 @@ function explore(game: GameSimulation, bot: Actor, brain: Brain) {
   }
 }
 
+// A bell is a public signal, not an enemy locator. It attracts a hunter
+// for a few seconds but never supplies a target, position or aim.
+function investigate(game:GameSimulation,bot:Actor) {
+  let cost=28
+  let place:Vec2|undefined
+  for(let i=0;i<game.maze.plazas.length;i++){
+    const elapsed=(game.tick-game.chimes.last[i])*STEP
+    if(elapsed<.27 || elapsed>3.7)continue
+    const plaza=game.maze.plazas[i]
+    const target=center(plaza)
+    const d=distance(bot,target)
+    if (d<3.7 || d>=cost)continue
+    const path=findPath(game.maze,cell(bot),plaza)
+    if(path.length>7 || path.length===0)continue
+    cost=d
+    place=target
+  }
+  return place
+}
+
+// Idle scavengers may ring an exposed plate, with a clear tell during
+// the draw. Ignore targets on edge, overhead and beyond a safe approach.
+function invitation(game:GameSimulation,bot:Actor,brain:Brain){
+  if(game.time<brain.plateRest || bot.hp<3 || bot.invulnerable || game.time<12)return
+  const previous=brain.plate
+  if(previous && game.chimes.available(previous.plaza,game.tick) &&
+     distance(bot,previous)>2.3 && visible(game.maze,bot,previous)) return previous
+  let best:Gong|undefined,score=12
+  for(const plate of game.chimes.plates){
+    if(!game.chimes.available(plate.plaza,game.tick))continue
+    const x=bot.x-plate.x,z=bot.z-plate.z
+    const range=Math.hypot(x,z)
+    if(range<4 || range>=score || x*Math.sin(plate.yaw)+z*Math.cos(plate.yaw)<.77*range)continue
+    if(!visible(game.maze,bot,plate))continue
+    best=plate
+    score=range
+  }
+  return best
+}
+
 function plan(game: GameSimulation, bot: Actor, brain: Brain, random: Rng) {
   const { maze } = game
   const enemy = threat(game, bot, brain)
@@ -182,6 +227,12 @@ function plan(game: GameSimulation, bot: Actor, brain: Brain, random: Rng) {
   const range = enemy ? distance(bot, enemy) : Infinity
   const cautious = brain.role === 'scavenger'
   const aggressive = brain.role === 'hunter'
+  const bell = !enemy && aggressive && cost>1.5 && bot.hp>1 ? investigate(game,bot) : undefined
+  // One scavenger is a bell-ringer. The other keeps scouting quiet
+  // corridors, leaving players an opportunity to trigger a bell themselves.
+  const plate = !enemy && bot.id===6 && (brain.plate || cost>1) ? invitation(game,bot,brain) : undefined
+  if(brain.plate && !plate && bot.charging)brain.reactAt=Math.max(brain.reactAt,game.time+.21)
+  brain.plate=plate
   if (cautious) brain.visited.set(cell(bot), game.time)
   const retreat =
     enemy &&
@@ -199,7 +250,8 @@ function plan(game: GameSimulation, bot: Actor, brain: Brain, random: Rng) {
     } else if (distance(bot, brain.patrol) < 2) {
       brain.patrol = center(maze.open[Math.floor(random() * maze.open.length)])
     }
-    brain.destination = best ? position(best) : brain.patrol
+    const square = plate && center(maze.plazas[plate.plaza])
+    brain.destination = square && distance(bot,square)>1.7 ? square : bell ?? (best ? position(best) : brain.patrol)
   }
 
   // Keep a snapshot for travel but never track or fire at actors behind a wall.
@@ -251,9 +303,25 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
   const candidate = brain.target === undefined ? undefined : game.actors[brain.target]
   const enemy = candidate && visible(game.maze, bot, candidate) && candidate.hp > 0 ? candidate : undefined
   const move = steer(game, bot, brain, enemy)
-  const cmd = { move, yaw: bot.yaw, pitch: turn(bot.pitch, 0), draw: false, release: false, cancel: false }
+  const cmd:Command = { move, yaw: bot.yaw, pitch: turn(bot.pitch, 0), draw: false, release: false, cancel: false }
   if (!enemy) {
     brain.target = undefined
+    const g=brain.plate
+    if(g && game.chimes.available(g.plaza,game.tick) && visible(game.maze,bot,g) &&
+        !bot.cooldown && distance(bot,g)>1.6) {
+      const angle=Math.atan2(g.x-bot.x,g.z-bot.z)
+      cmd.yaw=turn(bot.yaw,angle)
+      const from=muzzle({...bot,yaw:cmd.yaw})
+      const pitch=ballisticPitch(from,g,arrowSpeed(Math.max(.37,bot.charge)))
+      cmd.pitch=turn(bot.pitch,pitch)
+      if(Math.cos(angle-cmd.yaw)>.87) cmd.draw=true
+      if(bot.charge>=.37 && Math.abs(cmd.pitch-pitch)<.006 && Math.cos(angle-cmd.yaw)>.9999){
+        cmd.release=true
+        brain.plateRest=game.time+8
+        brain.plate=undefined
+      }
+      return cmd
+    }
     cmd.cancel = bot.charging
     if (move.x || move.z) cmd.yaw = turn(bot.yaw, Math.atan2(move.x, move.z))
     return cmd
@@ -261,6 +329,24 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
   const range = distance(bot, enemy)
   const bearing = Math.atan2(enemy.x - bot.x, enemy.z - bot.z)
   cmd.yaw = turn(bot.yaw, bearing)
+  if(brain.role==='hunter' && !bot.stepCooldown && game.time>=brain.reactAt &&
+     enemy.role==='assassin' && range<4.97 && !bot.invulnerable) {
+    // A visibly approaching blade, not a peek at an input packet. Try
+    // two break angles with the same circle test as the human sidestep.
+    const away=direction(enemy,bot)
+    if(enemy.vx*away.x+enemy.vz*away.z>1.7){
+      let clearance=1.32
+      for(const side of [1,-1]){
+        const x=.8*away.x+.6*away.z*side, z=.8*away.z-.6*away.x*side
+        const end=moveCircle(game.maze,bot,{x:x*stepLength,z:z*stepLength},bot.radius)
+        const gain=distance(end,enemy)-range
+        if(gain<=clearance)continue
+        cmd.evade=true
+        cmd.move={x,z}
+        clearance=gain
+      }
+    }
+  }
   if (game.time < brain.reactAt || bot.cooldown > 0 || enemy.invulnerable > 0.4) {
     cmd.cancel = bot.charging
     return cmd

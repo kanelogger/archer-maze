@@ -8,7 +8,21 @@ attribute vec4 color;
 #include<instancesDeclaration>
 uniform mat4 viewProjection;
 uniform vec3 moon, rightAxis, upAxis, shadowOrigin;
+#if defined(IRON) || defined(BRASS)
+varying vec4 forge;
+#endif
 uniform float seconds;
+#ifdef PLANAR
+uniform float poolPass;
+uniform int poolActors;
+#endif
+#ifdef WOOD
+varying vec4 timber;
+#endif
+uniform vec3 wind; // x,z in m/s, y is gust strength
+#ifdef BRASS
+varying float struckBronze;
+#endif
 uniform float cutHeight[8];
 #ifdef WALL
 attribute vec4 fixtures;
@@ -53,9 +67,30 @@ uniform float sightScale[8];
 varying vec2 actorCut;
 varying vec3 pos, norm, tint, shadowPoint;
 varying vec2 tc;
+#ifdef EDGE
+const vec4 blocks[16]=vec4[](
+  vec4(154.,157.,106.,102.),vec4(254.,166.,86.,102.),vec4(404.,120.,91.,43.),
+  vec4(426.,207.,89.,68.),vec4(570.,203.,81.,67.),vec4(693.,155.,78.,91.),
+  vec4(930.,204.,154.,63.),vec4(134.,317.,103.,66.),vec4(314.,309.,102.,58.),
+  vec4(444.,321.,46.,60.),vec4(571.,309.,116.,75.),vec4(715.,325.,90.,68.),
+  vec4(956.,394.,118.,38.),vec4(246.,439.,97.,68.),vec4(476.,432.,119.,58.),
+  vec4(735.,432.,125.,61.)
+);
+
+#endif
 void main(){
   #include<instancesVertex>
   tc = uv;
+  #ifdef EDGE
+    // Register a patch from the interior of a surveyed stone on each
+    // individual return. A mortar seam must never cut a solid quoin.
+    vec3 seed=fract(finalWorld[3].xyz*vec3(.1031,.1030,.0973));
+    seed+=dot(seed,seed.yzx+33.33);
+    float cropId=fract((seed.x+seed.y)*seed.z);
+    vec4 tile=blocks[int(floor(cropId*16.))]/vec4(1100.,550.,1100.,550.);
+    vec2 localFace=abs(normal.y)>.6?position.xz:vec2(abs(normal.z)>.5?position.x:position.z,position.y);
+    tc=vec2(tile.x,1.-tile.y)+tile.zw*localFace*.92;
+  #endif
   float tag=1.;
   tint = vec3(1.);
   #ifdef VERTEXCOLOR
@@ -66,7 +101,51 @@ void main(){
     tint *= instanceColor.rgb;
     tag=instanceColor.a;
   #endif
+  #ifdef BRASS
+    struckBronze=float(tag==2.);
+  #endif
+  #ifdef WOOD
+    // Wood in a bow already supplies its own longitudinal UVs. Branches
+    // use a cylindrical chart and each sawn board gets an independent cut.
+    timber=vec4(0.);
+    if(tag>=1.){
+      vec3 size=vec3(length(finalWorld[0].xyz),length(finalWorld[1].xyz),length(finalWorld[2].xyz));
+      vec3 seed=fract(finalWorld[3].xyz*vec3(.1031,.103,.0973));
+      seed+=dot(seed,seed.yzx+33.33);
+      vec2 phase=fract((seed.xx+seed.yz)*seed.zy);
+      vec3 local=position*size;
+      bool horizontal=size.x>size.y && size.x>size.z;
+      vec2 face=horizontal?local.yx:vec2(abs(normal.x)>.5?local.z:local.x,local.y);
+      vec2 orientation=2.*step(vec2(.5),phase)-1.;
+      vec2 cut=face*vec2(1.76,.76+.21*phase.x)*orientation+phase;
+      cut.x+=.067*cut.y*(phase.y-.5);
+      if(tag>1.5)cut=uv*vec2(max(.24,size.x*4.81),size.y*1.67)+phase;
+      timber=vec4(cut,phase.x,tag);
+      if(tag==1. && size.y>1.69 && size.z<.07 && size.x<.19)timber.w=1.125;
+      if(tag==1. && size.x>1.7 && abs(finalWorld[3].y-1.19)<.01)timber.w=1.25;
+    }
+  #endif
+  #if defined(BRASS) || defined(IRON)
+    forge=vec4(0.);
+    if(tag==1.){
+      vec2 span=vec2(length(finalWorld[0].xyz),length(finalWorld[1].xyz));
+      #ifdef BRASS
+        if(abs(normal.y)>.98 && span.y<span.x && span.x<.15)
+          forge=vec4(position.xz,span.x,1.);
+      #else
+        if(abs(normal.z)>.98 && (span.x>.12 || (span.x>.038 && span.y>.14)))forge=vec4(position.xy,span);
+      #endif
+    }
+  #endif
   int id=int(floor((1.-tag)*16.+.5))-1;
+  #ifdef PLANAR
+    // Use the same visibility set as the rough-stone reflection. A
+    // puddle cannot reveal an opponent hiding around the corner.
+    if(poolPass>.5 && id>=0 && id<8 && (poolActors & (1<<clamp(id,0,7)))==0) {
+      gl_Position=vec4(2.,2.,2.,1.);
+      return;
+    }
+  #endif
   #ifdef SIGHT_COVERAGE
     foreground=id>=0 && id<8 ? sightFade[clamp(id,0,7)] : 0.;
   #endif
@@ -147,19 +226,38 @@ void main(){
     float sheet=tag-2.;
     tc=.5*(clamp(uv,.007,.993)+vec2(mod(sheet,2.),1.-floor(sheet*.5)));
     if(sheet>2.5) {
-      float gust=sin(seconds*1.63+pos.x*.79+pos.z*1.17)+.38*sin(4.2*seconds+pos.z*2.3);
-      pos.xz+=vec2(.022,.014)*gust*uv.y*uv.y;
+      float bend=sin(seconds*2.19-pos.x*.79-pos.z*.37)+.32*sin(4.2*seconds+pos.z*2.3);
+      vec2 sweep=wind.xz*(.011+.009*bend)*uv.y*uv.y;
+      pos.xz+=sweep;
+      pos.y-=dot(sweep,sweep)*2.7;
+    } else if(pos.y>3.7 && sheet<1.5) {
+      float gust=seconds*1.84-dot(pos.xz,vec2(.93,.37));
+      float flutter=sin(5.67*seconds+pos.z*8.3-pos.x*5.2);
+      pos.xz+=wind.xz*(.006+.004*sin(gust)+.004*flutter*uv.y);
+      pos.y+=.019*flutter*uv.y+.031*sin(gust+.4*pos.y);
     }
   #endif
   #ifdef BANNER
     float freeHem=(1.-uv.y)*(1.-uv.y);
-    float gust=seconds*2.4+uv.y*5.8+finalWorld[3].x*.28+finalWorld[3].z*.37;
-    pos+=freeHem*(finalWorld[2].xyz*(.034+.024*sin(gust+uv.x*3.))+
-        finalWorld[0].xyz*(.042*sin(gust)+.009*sin(2.*gust)));
+    float gust=seconds*2.4+uv.y*5.8-finalWorld[3].x*.28-finalWorld[3].z*.37;
+    float across=dot(wind.xz,finalWorld[0].xz);
+    float pressure=dot(wind.xz,finalWorld[2].xz);
+    // The rod is immovable. Wind into a wall presses the cloth against
+    // the stone, whereas an outward gust lifts the split, weighted hem.
+    float wave=gust+uv.x*3.-.36*across;
+    float flutter=.012+.013*wind.y;
+    float depth=.031+flutter*sin(wave)+.014*pressure;
+    float drift=.023*across+flutter*sin(gust)+.009*sin(2.*gust);
+    pos+=freeHem*(finalWorld[2].xyz*depth+finalWorld[0].xyz*drift);
+    localNormal.xy-=freeHem*flutter*cos(wave)*vec2(3.,2.9);
   #endif
   #ifdef IVY
-    float wave = sin(seconds * 1.66 + pos.z * 2. + pos.x)*.016*(1.-tc.y);
-    pos.xz += vec2(wave, wave*.7);
+    float wave=sin(seconds*1.99-pos.z*1.4-pos.x);
+    float freeEnd=(1.-tc.y)*(1.-tc.y);
+    vec2 bend=wind.xz*(.006+.005*wave)*freeEnd;
+    // Follow the wall tangent. A tendril cannot blow through the stone.
+    vec2 outward=finalWorld[2].xz;
+    pos.xz+=bend-outward*min(0.,dot(outward,bend));
   #endif
   mat3 basis = mat3(finalWorld);
   vec3 scale2 = vec3(dot(basis[0],basis[0]),dot(basis[1],basis[1]),dot(basis[2],basis[2]));
@@ -170,5 +268,10 @@ void main(){
     gl_Position=vec4(shadowPoint,1.);
   #else
     gl_Position=viewProjection*vec4(pos,1.);
+    #ifdef PLANAR
+      // Clip at the paving without discarding fragments in the ordinary
+      // opaque shader. Height / W increases along each reflected eye ray.
+      if(poolPass>.5)gl_Position.z=pos.y-gl_Position.w;
+    #endif
   #endif
 }

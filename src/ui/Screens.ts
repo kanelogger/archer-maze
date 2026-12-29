@@ -7,6 +7,9 @@ import type { Actor, Role } from '../core/types'
 import { fetchLeaderboard, type LeaderboardCandidate } from '../core/leaderboard'
 import { rng } from '../core/math'
 import { media } from '../media'
+import { bellCooldown } from '../core/Courtyard'
+import { secondsOnFilm } from '../core/Reel'
+import { stepCooldown, stepLength } from '../core/Footing'
 import { icon } from './icons'
 import type { MatchHistory } from '../core/MatchHistory'
 import { recap } from './Recap'
@@ -174,7 +177,7 @@ export class Screens {
             <strong>刺客</strong><small>新手推荐 · 双刃近战</small>
           </div>
           <div class="role-info" id="assassin-info">
-            <p class="role-control">靠近对手，按住左键边跑边砍</p>
+            <p class="role-control">按住左键连砍，迎箭点按可弹反</p>
             <dl class="role-stats">
               <div><dt>基础生命</dt><dd>${BASE_HP} ♥</dd></div>
               <div><dt>攻击方式</dt><dd>双刃顺劈 · ${ASSASSIN_RANGE} m</dd></div>
@@ -210,6 +213,9 @@ export class Screens {
         <p><strong>8 人混战 · 5 分钟</strong>　结束时经验最高者获胜（7 名 AI 均为弓箭手）。</p>
         <p>靠近水晶自动拾取，击败对手可抢走掉落的水晶。<strong>升级立即回满生命</strong>：弓箭手体型变大、移速略降；<strong>刺客体型不变，每级提速 ${speedStep} m/s</strong>。</p>
         <p><strong>弓箭手：</strong>轻点左键近射，按住 ${MAX_CHARGE} 秒，准星变金后松手，造成 ${1 + FULL_CHARGE_BONUS} 点伤害，有锐利之爪时为 ${1 + FULL_CHARGE_BONUS + CLAW_BONUS} 点。蓄力时按 Q 收弓，松开左键不会射箭。<strong>刺客：</strong>双刃可顺劈前方 ${ASSASSIN_RANGE} 米内的对手，准星变金时有目标进入范围。按住左键每隔 ${ASSASSIN_COOLDOWN.toFixed(2)} 秒出刀，出刀不减速、松手不补刀。</p>
+        <p><strong>空格闪步</strong>　沿移动方向冲出 ${stepLength.toFixed(1)} 米，原地按则后撤。冷却 ${stepCooldown} 秒。闪步期间仍会受伤，可以保持拉弓。</p>
+        <p><strong>破势与弹反</strong>　满蓄箭穿透护甲时会击退对手、打断蓄力。刺客面对来箭，在即将中箭时点按左键，可将一支箭弹回，命中造成 1 点伤害。持续连砍不会重复弹反。</p>
+        <p><strong>满弓引晶</strong>　对准蓝水晶发射满蓄箭，一箭最多牵回三颗。别急着拐弯，石墙会切断牵引，对手也能中途截走。</p>
         <p>阵亡后 ${RESPAWN} 秒重生，经验重置为 10。重生保护持续 ${PROTECTION} 秒，放箭或出刀会提前解除。</p>
         <p><strong>按住 M 放大全图</strong>　上方为北。青色箭头是你，金色皇冠标出榜首。登顶后，所有人都能看到你的位置。小地图显示全图存活对手：视线内亮红，遮挡或远处暗红半透明。</p>
         </section>
@@ -217,6 +223,8 @@ export class Screens {
         <h3>能力球</h3>
         <div class="powers">${powerSummary()}</div>
         <p>小地图显示全场能力球，按住 M 放大查看图案。走进球体即可拾取。按日轮、鹿角和弯月寻找三座广场。</p>
+        <p><strong>鸣钟夺晶</strong>　用箭射中或用刀击打旗帜下的铜盘。三枚水晶会飞向广场中央，谁都能抢。同一广场的铜盘共用 ${bellCooldown} 秒冷却。</p>
+        <p><strong>回看摄影</strong>　按 H 精简界面，P 定格最近 ${secondsOnFilm} 秒。拖动时间轴回看，空格播放，方向键逐帧，按 P 返回。</p>
         <button class="guide-more" data-action="codex">查看增益图鉴</button>
         </section>
       </div>
@@ -224,7 +232,7 @@ export class Screens {
     )
   }
 
-  pause() {
+  pause(ready=true) {
     this.modal(
       '游戏暂停',
       `
@@ -235,6 +243,7 @@ export class Screens {
       <div class="sound-line">游戏音效<button data-action="sound"></button></div>
       <button class="action" data-action="resume"><span>继续游戏</span></button>
       <div class="menu-links">
+        ${ready?'<button class="link" data-action="camera">回看摄影 <kbd>P</kbd></button>':''}
         <button class="link" data-action="codex">增益图鉴</button>
         <button class="link" data-action="exit">退出本局</button>
       </div>`,
@@ -273,6 +282,7 @@ export class Screens {
       <section id="result-leaderboard" class="lb-board result-view" role="tabpanel" hidden></section>
       <div class="lb-result-slot"></div>
       <div class="result-actions"><button class="link" data-action="exit">返回首页</button>
+      <button class="link" data-action="camera">回看摄影</button>
       <button class="action" data-action="play"><span>再来一局</span></button></div>`,
     )
     const recapEl = this.panel.querySelector<HTMLElement>('.recap')

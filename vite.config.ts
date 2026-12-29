@@ -18,5 +18,5 @@ export default defineConfig({
       },
     },
   },
-  test: { testTimeout: 60_000 },
+  test: { testTimeout: 60_000, dir: 'src' },
 })

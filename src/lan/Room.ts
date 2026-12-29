@@ -32,6 +32,7 @@ function commandFrom(data: Omit<Command, 'camera'>): Command | undefined {
     pressed: data.pressed === true,
     held: data.held === true,
     cancel: data.cancel === true,
+    evade: data.evade === true,
   }
 }
 
@@ -43,12 +44,12 @@ class InputBuffer {
   push(command: Command, tick: number) {
     // Keep quick taps and cancellations in order even if several packets arrive
     // in one tick. Never build up a queue of old movement or camera samples.
-    if (command.pressed || command.release || command.cancel) {
+    if (command.pressed || command.release || command.cancel || command.evade) {
       if (this.edges.length >= 8) return
       this.edges.push(command)
     }
     this.latest = {
-      ...command, pressed: false, release: false, cancel: false,
+      ...command, pressed: false, release: false, cancel: false, evade: false,
       draw: command.draw && !command.release && !command.cancel,
     }
     this.expires = tick + SECOND / 2

@@ -4,6 +4,7 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { clamp } from '../core/math'
+import type { Role } from '../core/types'
 import { actorSlot } from './Batch'
 import { garmentIndices, garmentNormals } from './GarmentNormals'
 import type { Lighting } from './Lighting'
@@ -98,10 +99,10 @@ const stride = (samples + 1) * sections
 // A short mantle keeps the armoured shoulders clear. The softer travelling
 // cloaks fall asymmetrically, with a longer edge over one arm.
 const cuts = [
-  { head: 'hood', dye: 0xe8e3dc, chest: 1, mantle: 0, bias: 0 },
-  { head: 'crest', dye: 0xda90da, chest: 1.135, mantle: 0.044, bias: 0.029 },
-  { head: 'helm', dye: 0x7ed2de, chest: 1.115, mantle: 0.032, bias: -0.022 },
-  { head: 'mantle', dye: 0x85d08a, chest: 1.035, mantle: -0.056, bias: -0.087 },
+  { head: 'hood', dye: 0xadbac7, chest: .992, mantle: -.031, bias: -.083 },
+  { head: 'crest', dye: 0xc697c7, chest: 1.135, mantle: 0.044, bias: 0.029 },
+  { head: 'helm', dye: 0x84c2d0, chest: 1.115, mantle: 0.032, bias: -0.022 },
+  { head: 'mantle', dye: 0x90bd8c, chest: 1.035, mantle: -0.056, bias: -0.087 },
   { head: 'brim', dye: 0xeeb46c, chest: 0.975, mantle: -0.034, bias: 0.061 },
   { head: 'plume', dye: 0xd788ae, chest: 1.012, mantle: 0.009, bias: 0.078 },
   { head: 'headwrap', dye: 0xd58863, chest: 0.907, mantle: -0.066, bias: 0.027 },
@@ -111,7 +112,7 @@ const cuts = [
 // Angular opening below the neck wrap, diagonal wrap of the lapel,
 // depth of the front point, and binding dyed to match the headgear.
 const tailoring = {
-  hood:     { opening: .91, lapel: 0,    point: .026, braid: 0xdbac67 },
+  hood:     { opening: 1.12, lapel: .19, point: .068, braid: 0xc8a76e },
   crest:    { opening: .58, lapel: .18,  point: .072, braid: 0xe8ac79 },
   helm:     { opening: 1.3, lapel: 0,    point: 0,    braid: 0xa1cde1 },
   mantle:   { opening: .43, lapel: -.18, point: .074, braid: 0x9cce86 },
@@ -126,7 +127,7 @@ const tailoring = {
 export const patterns = cuts.map((cut, id) => {
   const hunter = id === 1 || id === 2
   const scout = id >= 6
-  const shoulder = 0.198 + (cut.chest - 1) * 0.114
+  const shoulder = 0.207 + (cut.chest - 1) * 0.114
   const skirt = hunter ? 0.79 : scout ? 1.16 : 1
   return { ...cut, ...tailoring[cut.head], hunter, scout, shoulder, skirt }
 })
@@ -166,7 +167,7 @@ export class Doublet {
             const irregular = 1 + 0.14 * Math.sin(theta * 3 + id * 1.3)
             const ridge = Math.sin(theta * 13 + 4 * h + id * 0.47) * 0.34 + Math.sin(theta * 8 - 6 * h) * 0.48
             const furrow = Math.pow(Math.max(0, Math.cos(theta * 16 - 2 * Math.sin(5 * h))), 4)
-            const fold = (ridge - 0.74 * furrow) * irregular * (outer ? 0.104 : 0.043)
+            const fold = (ridge - 0.74 * furrow) * irregular * (outer ? 0.099 : 0.061)
             const tip = point * Math.max(0, 1 - 7 * Math.min(u, 1-u))
             const off = outer
               ? (mantle + bias * sn - .039 * (1 - cs) - tip) * (1 - v) ** 2 -
@@ -185,6 +186,7 @@ export class Doublet {
             // Keep cuffs, belt and shoulder sockets fixed. Leave room
             // for the player's crossed sheaths under the back panel.
             const free = clamp((h - .105) / .08, 0, 1) * clamp((.49 - h) / .11, 0, 1) *
+              clamp((h + off - .085) / .044, 0, 1) *
               (outer && !id ? clamp(.72 + cs, 0, 1) : 1)
             const diagonal = 48*h + 4.4*sn + .72*cs
             this.folds[3*index] = .059 * free * Math.sin(diagonal)
@@ -196,7 +198,7 @@ export class Doublet {
             const placket = !outer && h > .11 && h < .49 && (i === 1 || i === samples - 1)
             const m =
               clamp((outer ? 1.03 : .92) + fold * 1.75, .38, 1.19) *
-              (trim ? 1.76 : binding ? .68 : facing ? 1.49 : placket ? 1.31 : outer && id > 0 ? 1.33 : 1)
+              (trim ? 2.24 : binding ? .53 : facing ? 1.42 : placket ? 1.23 : outer && id > 0 ? 1.33 : 1)
             const c = trim || facing || placket ? braid : dye
             dyes.push(
               ((c >> 16) * m) / 255,
@@ -233,8 +235,22 @@ export class Doublet {
   begin() {
     this.xyz.fill(0)
   }
-  skin(id: number, pose: Spine, breath: number, tension: number, impact: number) {
+  fitStrap(band: Baldric, id: number, pose: Spine, knife: boolean) {
+    band.fit(id, pose, this.xyz, knife)
+  }
+
+  // The clasps are sewn on top of the moving placket. Read their sockets
+  // from the submitted panel so a draw or flinch cannot pull them off it.
+  fastening(id: number, row: number, column: -1 | 0 | 1, pose: Spine, clearance: number) {
+    const i = 3 * (id * stride + (12 + 2 * row) * (samples + 1) + (column < 0 ? samples - 1 : column))
+    const outward = pose.section(body[12 + 2 * row][0])
+    return new Vector3(this.xyz[i] + outward.sn * clearance * pose.scale, this.xyz[i + 1],
+      this.xyz[i + 2] + outward.cs * clearance * pose.scale)
+  }
+
+  skin(id: number, pose: Spine, breath: number, tension: number, impact: number, role: Role = 'archer') {
     const s = pose.scale
+    const runner = role === 'assassin'
     const twist = clamp((pose.thorax - pose.pelvis) * 1.52 + .24 * tension, -1, 1)
     const lean = clamp(-pose.roll * 4, -1, 1)
     const compression = clamp((.48 - (pose.upper.y - pose.hip.y) / s) * 6 + .62 * impact, 0, 1)
@@ -245,11 +261,13 @@ export class Doublet {
         const shoulder = clamp((height - 0.26) / 0.2, 0, 1)
         const gather = Math.sin(58 * height + 4 * tension) * 0.009 * shoulder
         const stress = (0.013 * tension + gather) * shoulder
+        const fitted = runner && panel === cape ? clamp((.49 - height) / .17, 0, 1) : 0
+        const belt = clamp((.15 - height) / .032, 0, 1)
         for (let col = 0; col <= samples; col++) {
           const wrinkle = twist * this.folds[k] + lean * this.folds[k+1] + compression * this.folds[k+2]
-          const x = this.pattern[k] * (1 + wrinkle),
-            dy = this.pattern[k + 1] + .031 * wrinkle,
-            back = this.pattern[k + 2] * (1 + wrinkle)
+          const x = this.pattern[k] * (1 + wrinkle) * (1 - .048 * belt - .081 * fitted),
+            dy = this.pattern[k + 1] + .031 * wrinkle + .072 * fitted,
+            back = this.pattern[k + 2] * (1 + wrinkle) * (1 - .115 * belt - .063 * fitted)
           const pull = clamp(x * 5, -1, 1)
           const z = back * (1 + breath * shoulder) - stress * pull - 0.022 * impact * shoulder
           this.xyz[k++] = frame.x + (frame.cs * x + frame.sn * z) * s
@@ -263,5 +281,89 @@ export class Doublet {
     garmentNormals(this.xyz, this.indices, this.normals)
     this.mesh.updateVerticesData('position', this.xyz)
     this.mesh.updateVerticesData('normal', this.normals)
+  }
+}
+
+const crossSection = [
+  [-1, .001, 0x2f201c], [-.95, .004, 0x825539], [-.84, .005, 0x523321],
+  [-.72, .005, 0xb78e64], [-.64, .005, 0x442c23], [0, .008, 0x5b3a28],
+  [.76, .005, 0x51321e], [.91, .005, 0x8c6041], [1, .001, 0x241c1a],
+]
+const strapFirst = 4, strapRows = 19
+const strapWidth = crossSection.length
+
+/** A diagonal shoulder strap made from a cut of the same leather as the
+ * quiver. Its rings sample the deformed shirt after breathing, axial twist
+ * and compression, rather than linearly interpolating between two bones. */
+export class Baldric {
+  readonly positions = new Float32Array(strapRows * strapWidth * 3)
+  readonly normals = new Float32Array(this.positions.length)
+  readonly colors: number[] = []
+  readonly uv: number[] = []
+  readonly indices: Uint16Array
+  // Source column, blend within the panel and outward-facing direction.
+  private readonly mapping = new Float32Array(strapRows * strapWidth * 4)
+
+  constructor() {
+    const triangles: number[] = []
+    for (let row = 0; row < strapRows; row++) {
+      const h = body[strapFirst + row][0]
+      const v = clamp((h - .076) / .42, 0, 1)
+      const centre = 2.04 * (v - .5) + .061 * Math.sin(v * Math.PI)
+      for (let col = 0; col < strapWidth; col++) {
+        const [offset, , tint] = crossSection[col]
+        const a = centre + offset * .219
+        const sample = (1 + a / (2 * Math.PI)) % 1 * samples
+        const index = row * strapWidth + col
+        const k = index * 4
+        this.mapping[k] = Math.floor(sample)
+        this.mapping[k + 1] = sample - Math.floor(sample)
+        this.mapping[k + 2] = Math.sin(a)
+        this.mapping[k + 3] = Math.cos(a)
+        const polish = col === 3 && row % 2 ? .52 : .86 + .09 * Math.cos(19 * v + col)
+        this.colors.push((tint >> 16) / 255 * polish, ((tint >> 8) & 255) / 255 * polish,
+          (tint & 255) / 255 * polish, 1)
+        this.uv.push(.5 + .12 * offset, 1.42 * v)
+        if (col && row) {
+          const j = index - strapWidth
+          triangles.push(j - 1, index - 1, index, j - 1, index, j)
+        }
+      }
+    }
+    this.indices = garmentIndices(this.positions.length / 3, triangles)
+  }
+
+  fit(id: number, pose: Spine, shirt: Float32Array, knife: boolean) {
+    let at = 0
+    const map = this.mapping
+    for (let row = 0; row < strapRows; row++) {
+      const section = strapFirst + row
+      const frame = pose.section(body[section][0])
+      const ring = id * stride + section * (samples + 1)
+      for (let col = 0; col < strapWidth; col++) {
+        const k = (row * strapWidth + (knife ? strapWidth - 1 - col : col)) * 4
+        const t = map[k + 1]
+        // Mirror the fastening to leave the leading knife hand free.
+        const a = 3 * (ring + (knife ? samples - map[k] : map[k]))
+        const b = a + (knife ? -3 : 3)
+        const x = map[k + 2] * (knife ? -1 : 1)
+        const z = map[k + 3]
+        const nx = frame.cs * x + frame.sn * z, nz = frame.cs * z - frame.sn * x
+        const edge = col === 0 ? -.87 : col === strapWidth - 1 ? .87 : .12 * crossSection[col][0]
+        const cant = (knife ? 1 : -1) * .66 * edge
+        const inv = 1 / Math.sqrt(1 + edge * edge + cant * cant)
+        this.normals[at] = (nx + edge * nz) * inv
+        this.normals[at + 1] = cant * inv
+        this.normals[at + 2] = (nz - edge * nx) * inv
+        const lift = pose.scale * (crossSection[col][1] + .004)
+        this.positions[at++] = (1-t) * shirt[a] + t * shirt[b] + lift * (frame.cs * x + frame.sn * z)
+        this.positions[at++] = (1-t) * shirt[a+1] + t * shirt[b+1]
+        this.positions[at++] = (1-t) * shirt[a+2] + t * shirt[b+2] + lift * (frame.cs * z - frame.sn * x)
+      }
+    }
+  }
+
+  socket(row: number, column: number) {
+    return Vector3.FromArray(this.positions, 3 * (strapWidth * row + column))
   }
 }

@@ -13,6 +13,7 @@ function cleanState(role: Role) {
     ...statsFor(LEVELS[0], role), vx: 0, vz: 0, hp: BASE_HP, maxHp: BASE_HP,
     armor: 0, armorTime: 0, speedTime: 0, growth: 0, claw: false,
     invulnerable: 0, respawn: 0, charging: false, charge: 0, cooldown: 0,
+    stepCooldown: 0, stepYaw: 0, stagger: 0, staggerYaw: 0, parry: 0,
   }
 }
 
@@ -47,6 +48,9 @@ export function advanceTimers(actor: Actor): void {
   actor.respawn = countdown(actor.respawn)
   actor.invulnerable = countdown(actor.invulnerable)
   actor.cooldown = countdown(actor.cooldown)
+  if (actor.stepCooldown) actor.stepCooldown = countdown(actor.stepCooldown)
+  if (actor.stagger) actor.stagger = countdown(actor.stagger)
+  if (actor.parry) actor.parry = countdown(actor.parry)
   actor.speedTime = countdown(actor.speedTime)
   actor.armorTime = countdown(actor.armorTime)
   if (!actor.armorTime) actor.armor = 0

@@ -31,7 +31,9 @@ export function recap(history: MatchHistory, ranks: Actor[]) {
           ? `<small>最高 ${history.bestChain} 连杀 · 达成于 ${Math.floor(history.bestChainAt / 60)}:${String(history.bestChainAt % 60).padStart(2, '0')}</small>`
           : ''}</div>
         <div>命中率<strong>${accuracy}</strong><small>${detail}</small></div>
-        <div>拾取能力球<strong>${history.powers} 个</strong></div>
+        <div>拾取能力球<strong>${history.powers} 个</strong>${history.deflections
+          ? `<small>弹反 ${history.deflections} 次 · 回箭命中 ${history.returnHits} 次</small>`
+          : ''}</div>
       </div>
       <p class="calculation">初始 ${start}　＋ 获得 ${history.earned}　− 阵亡损失 ${history.lost}　＝ <b>${player[MATCH_TIME]} XP</b></p>
       <div class="legend"><b>你的经验</b><b>${rival.name}的经验</b><span>阵亡</span></div>

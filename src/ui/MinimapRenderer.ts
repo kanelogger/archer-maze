@@ -1,5 +1,7 @@
 import { CELL, POWER_KINDS, POWERS, SIZE, VISION } from '../config/balance'
 import { FogOfWar } from '../core/fogOfWar'
+import { STEP } from '../config/balance'
+import { bellCooldown } from '../core/Courtyard'
 import type { GameSimulation } from '../core/GameSimulation'
 import type { Actor, Orb, Power, Vec2 } from '../core/types'
 import { center } from '../core/maze'
@@ -148,6 +150,7 @@ export class MinimapRenderer {
   ) {
     this.fog = new FogOfWar(game.maze)
     this.landmarks = game.maze.plazas.map((index, i) => ({
+      plaza:i,
       point: center(index),
       color: plazas[i].color,
       glyph: new Path2D(plazas[i].lines ?? plazas[i].solid),
@@ -218,7 +221,7 @@ export class MinimapRenderer {
   private markers(player: Actor, leader: Actor) {
     const ctx = this.ctx
     const expanded = this.markerScale < 1
-    for (const { point, color, glyph, compact, compactStroke, solid } of this.landmarks) {
+    for (const { point, color, glyph, compact, compactStroke, solid, plaza } of this.landmarks) {
       // Public symbols never react to nearby actors or collectibles. Paint
       // them under all other markers, including the crown and heading.
       ctx.beginPath()
@@ -229,9 +232,25 @@ export class MinimapRenderer {
       ctx.fillStyle = '#182942'
       ctx.fill()
       ctx.strokeStyle = color
+      const elapsed=(this.game.tick-this.game.chimes.last[plaza])*STEP
       if (expanded) {
         ctx.lineWidth = 0.39
         ctx.stroke()
+      }
+      if(elapsed<bellCooldown && (expanded || elapsed<4)){
+        ctx.save()
+        ctx.beginPath()
+        if(elapsed<4){
+          const phase=elapsed%1
+          ctx.globalAlpha=1-phase
+          ctx.arc(point.x,point.z,3.9+4.8*phase,0,TURN)
+          ctx.lineWidth=expanded?.46:.9
+        }else{
+          ctx.arc(point.x,point.z,3.89,Math.PI/2,Math.PI/2-TURN*(elapsed/bellCooldown),true)
+          ctx.lineWidth=.38
+        }
+        ctx.stroke()
+        ctx.restore()
       }
       ctx.save()
       ctx.transform(1, 0, 0, 1, point.x, point.z)

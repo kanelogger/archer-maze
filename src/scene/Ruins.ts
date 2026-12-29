@@ -9,9 +9,11 @@ import type { Scene } from '@babylonjs/core/scene'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { CELL, SIZE, WALL_HEIGHT as H } from '../config/balance'
 import { center } from '../core/maze'
+import { visibleFaces, standards as bannerFaces, type Face } from '../core/Courtyard'
 import { forward, rng } from '../core/math'
 import type { Maze, Rng, Vec2, Vec3 } from '../core/types'
 import { Batch } from './Batch'
+import { cullRuins } from './RuinsVisibility'
 import { lampGlass, lampMount } from './Air'
 import { buildLandmarks, type Landmark } from './Landmarks'
 import type { Lighting } from './Lighting'
@@ -41,7 +43,7 @@ function geometry(scene: Scene, name: string, positions: number[], indices: numb
 // A solid dressed stone. Both broad faces and the two returns have broken
 // arrises, so turning a block end-on also changes the silhouette. The bevel
 // varies in depth around the footprint to suggest a chipped upper corner.
-function masonry(scene: Scene) {
+export function masonry(scene: Scene, name = 'masonry') {
   // x, z, lower and upper shoulder heights, crown inset
   const outline = [
     [-0.5, -0.36, -0.32, 0.435, 0.04],
@@ -87,11 +89,11 @@ function masonry(scene: Scene) {
     face(upper[i + 1], crown[next], upper[end])
   }
   face(...crown.reverse())
-  return geometry(scene, 'masonry', positions, indices, uvs)
+  return geometry(scene, name, positions, indices, uvs)
 }
 
 // Build strips with their fronts facing local +Z, including continuous UVs.
-function drape(
+export function drape(
   scene: Scene,
   name: string,
   cols: number,
@@ -118,7 +120,7 @@ function drape(
 
 // The top edge grows back over the capstone. Lower tendrils hang closer to
 // the wall, while the broad band of foliage rolls outward over its lip.
-function vineSurface(u: number, v: number): XYZ {
+export function vineSurface(u: number, v: number): XYZ {
   const drape = 0.065 + 0.083 * Math.min(1, v * 1.86) - 0.203 * Math.max(0, 5 * v - 4)
   const ripple = 0.018 * Math.cos(24 * u + 3.8 * v) + 0.008 * Math.sin(36 * u - 8.6 * v)
   return [u - 0.5, v - 0.5, drape + ripple]
@@ -348,49 +350,6 @@ function pebble(scene: Scene, name: string) {
   return geometry(scene, name, vertices, indices, uvs)
 }
 
-interface Face {
-  cell: number
-  wall: number
-  plaza: number
-  yaw: number
-  point: (u: number, height: number, depth: number) => Vec3
-}
-
-// Draw detail only on the sides that face traversable cells. In face space
-// +u points along the wall, +depth points out of the stone into the lane.
-function visibleFaces(maze: Maze) {
-  const faces: Face[] = []
-  for (const cell of maze.open) {
-    const p = center(cell)
-    for (const [x, z] of [
-      [0, 1],
-      [0, -1],
-      [1, 0],
-      [-1, 0],
-    ]) {
-      const wall = cell - x - z * SIZE
-      if (!maze.walls[wall]) continue
-      const plaza = maze.plazas.findIndex((i) => {
-        const dx = (i % SIZE) - (wall % SIZE),
-          dz = Math.floor(i / SIZE) - Math.floor(wall / SIZE)
-        return dx * x + dz * z === 2 && Math.abs(dx * z - dz * x) <= 1
-      })
-      faces.push({
-        cell,
-        wall,
-        plaza,
-        yaw: Math.atan2(x, z),
-        point: (u, y, depth) => ({
-          x: p.x + x * (depth - CELL / 2) + z * u,
-          y,
-          z: p.z + z * (depth - CELL / 2) - x * u,
-        }),
-      })
-    }
-  }
-  return faces
-}
-
 function beacons(faces: Face[], spawn: Vec2 & { yaw: number }, random: Rng) {
   const selected = new Set<Face>()
   const occupied = new Set<number>()
@@ -434,11 +393,7 @@ function beacons(faces: Face[], spawn: Vec2 & { yaw: number }, random: Rng) {
 // piers, preferring a centred view across the square and an open approach.
 // The opening moon and the distant castle have priority over both.
 export function landmarkSites(maze: Maze, spawn: Vec2 & { yaw: number }, faces = visibleFaces(maze)) {
-  const standards = new Map<string, Face>()
-  for (const f of faces) {
-    const key = f.plaza + '/' + f.yaw
-    if (f.plaza >= 0 && !standards.has(key)) standards.set(key, f)
-  }
+  const standards = bannerFaces(faces)
   const look = forward(spawn.yaw)
   const moon = moonDirection(spawn.yaw)
   const castle = forward(castleBearing(spawn.yaw))
@@ -447,7 +402,7 @@ export function landmarkSites(maze: Maze, spawn: Vec2 & { yaw: number }, faces =
     const courtyard = center(tile)
     let chosen: Face | undefined
     let best = -Infinity
-    for (const f of standards.values()) {
+    for (const f of standards) {
       if (f.plaza !== plaza || sites.some((s) => s.wall === f.wall)) continue
       const { x, z } = center(f.wall)
       const dx = x - spawn.x + 4 * look.x - 0.86 * look.z
@@ -958,4 +913,5 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
     light.cast(batch.mesh)
   }
   for (const batch of [walls, stones, oak, cage, flags, bulbs]) glow.addIncludedOnlyMesh(batch.mesh)
+  cullRuins(scene, maze, light, [stones, gravel, green, tufts, ivy, cage, rivets, roofs, rings])
 }

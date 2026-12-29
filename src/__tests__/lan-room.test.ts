@@ -174,3 +174,26 @@ describe('authoritative two-player room', () => {
     expect(a.last).toBe(b.last)
   })
 })
+
+it('relays one evasive step per physical press, never repeats on the held movement packet', () => {
+  const {a,b,advance,play}=pair()
+  play()
+  advance(2)
+  const start=a.get('frame').snapshot
+  const first = start.actors[0]
+  a.input({move:{x:1,z:0},evade:true,draw:true})
+  advance(2)
+  const frame=a.get('frame').snapshot
+  const remote=b.get('frame').snapshot
+  expect(frame).toEqual(remote)
+  expect(frame.events.flatMap(v=>v.events).filter(e=>e.type==='evade')).toHaveLength(1)
+  expect(frame.actors[0].stepCooldown).toBeGreaterThan(3)
+  expect(frame.actors[0].charging).toBe(true)
+  for(let i=0;i<6;i++){
+    advance(2)
+    expect(a.get('frame').snapshot.events.flatMap(v=>v.events).some(e=>e.type==='evade')).toBe(false)
+  }
+  const end=a.get('frame').snapshot.actors[0]
+  expect(end.x-first.x).toBeGreaterThan(2.8)
+  expect(end.x-first.x).toBeLessThan(3.1)
+})

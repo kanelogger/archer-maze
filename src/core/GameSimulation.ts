@@ -2,7 +2,7 @@ import { BotController } from '../ai/BotController'
 import { cameraPose } from './cameraPose'
 import { MatchHistory } from './MatchHistory'
 import { Chimes } from './Chimes'
-import { checkCharge, deflect, displacement, openGuard, plant } from './Footing'
+import { airborne, checkCharge, deflect, displacement, jump, openGuard, plant } from './Footing'
 import { gemPlane, recallTarget, resonate } from './Resonance'
 import { chimeFlight, type Gong } from './Courtyard'
 import {
@@ -62,6 +62,7 @@ export class GameSimulation {
   get done() { return this.time >= MATCH_TIME }
 
   private readonly bots?: BotController
+  private readonly humans?: (DuelPlayer | null)[]
   private readonly duelArms?: number[]
   private readonly spawnRng: Rng
   private readonly crystalRng: Rng
@@ -80,10 +81,19 @@ export class GameSimulation {
   private nextWeightedTime = 0
   private nextId = 1
 
-  constructor(seed: number, readonly allBots = false, playerRole: Role = 'archer', duel?: readonly DuelPlayer[]) {
-    if (duel && (allBots || duel.length !== 2)) throw Error('A duel requires two human players')
+  constructor(seed: number, readonly allBots = false, playerRole: Role = 'archer', humans?: readonly (DuelPlayer | null)[]) {
+    const arena = humans?.length === names.length
+    const duel = humans && !arena ? humans : undefined
+    if (humans) {
+      if (allBots || (humans.length !== 2 && !arena)) throw Error('A human match requires two seats or an eight-seat arena')
+      if (!arena && humans.some(player => !player)) throw Error('A duel requires two human players')
+      if (arena && humans.every(player => !player)) throw Error('A match requires at least one human player')
+    }
     this.maze = createMaze(rng(seed))
     this.chimes = new Chimes(this.maze)
+    this.humans = humans ? [...humans] : undefined
+    // No bots in the legacy two-seat duel; the arena keeps one so a
+    // disconnected human can be taken over mid-match.
     if (!duel) this.bots = new BotController(rng(seed ^ 0x8e75))
     this.spawnRng = rng(seed ^ 0x4304)
     this.crystalRng = rng(seed ^ 0x52de)
@@ -100,7 +110,8 @@ export class GameSimulation {
     if (duel) {
       // Opposite edges of a 3x3 plaza share a clear lane to the central power-up.
       const plaza = plazas[Math.floor(this.spawnRng() * plazas.length)]
-      for (const [id, player] of duel.entries()) {
+      for (const [id, seat] of duel.entries()) {
+        const player = seat!
         const i = plaza + (id ? SIZE : -SIZE)
         // Compensate for the offset shoulder view with the wall behind the archer.
         const yaw = id * Math.PI - (player.role === 'archer' ? 0.055 : 0)
@@ -109,10 +120,21 @@ export class GameSimulation {
         this.actors.push(actor)
         this.lastSpawns.set(i, 0)
       }
-      this.duelArms = this.actors.map(a => cameraPose(this.maze, a, Infinity, 0).distance)
+    } else if (arena && humans) {
+      const start = this.startLane()
+      const first = humans[0]
+      this.actors.push(createActor(0, first?.name ?? names[0], center(start.i), start.yaw, first?.role ?? 'archer'))
+      this.lastSpawns.set(start.i, 0)
+      for (let id = 1; id < names.length; id++) {
+        const pos = this.spawn()
+        const player = humans[id]
+        this.actors.push(createActor(id, player?.name ?? names[id], pos, lane(this.maze, cell(pos)).yaw, player?.role ?? 'archer'))
+      }
+      for (const actor of this.actors) if (this.isHuman(actor.id)) actor.pitch = playerPitch
     } else {
       this.startSolo(playerRole)
     }
+    if (duel || arena) this.duelArms = this.actors.map(a => cameraPose(this.maze, a, Infinity, 0).distance)
     // The first physical spawn is the survey origin. In a duel the guest
     // remaps its own seat to 0 only after this point, so it retains the
     // host's east, moon position, archways, lanterns and door locations.
@@ -191,6 +213,15 @@ export class GameSimulation {
     return [...this.actors].sort(compareRank)
   }
 
+  isHuman(id: number): boolean {
+    return this.humans ? this.humans[id] != null : !this.allBots && id === 0
+  }
+
+  /** Hand a human seat to the bot controller after its connection drops. */
+  abandon(id: number): void {
+    if (this.humans?.[id]) this.humans[id] = null
+  }
+
   botAlert(id: number) {
     return this.bots?.isAlert(id) ?? false
   }
@@ -227,6 +258,7 @@ export class GameSimulation {
     for (const actor of this.actors) {
       if (actor.hp) this.control(actor, commands?.get(actor.id) ?? inputs[actor.id])
     }
+    for (const actor of this.actors) if (actor.hp) airborne(actor)
     this.separate()
     this.collectOrbs()
     this.resolveSlashes()
@@ -235,7 +267,7 @@ export class GameSimulation {
     // Keep the respawn frame free of stale commands and pickups at the spawn point.
     for (const actor of this.actors) {
       if (actor.hp || actor.respawn) continue
-      const pos = this.spawn(this.duelArms ? this.actors[1 - actor.id] : undefined)
+      const pos = this.spawn(this.duelArms ? this.actors.find(a => a.id !== actor.id) : undefined)
       respawn(actor, pos, lane(this.maze, cell(pos)).yaw)
       if (this.duelArms || (!this.allBots && !actor.id)) actor.pitch = playerPitch
       this.events.push({ type: 'respawn', actor: actor.id, ...pos })
@@ -282,6 +314,7 @@ export class GameSimulation {
     if (plant(this.maze,actor,command)) {
       this.events.push({type:'evade', actor:actor.id, yaw:actor.stepYaw, x:actor.x, z:actor.z})
     }
+    jump(actor,command)
     this.move(actor,command.move)
     if (slashed) {
       openGuard(actor,command)
@@ -336,7 +369,7 @@ export class GameSimulation {
         const dz = attacker.z - victim.z
         const reach = victim.radius / Math.max(victim.radius, Math.hypot(dx, dz))
         this.applyHit(attacker.id, amount, victim, {
-          x: victim.x + dx * reach, y: victim.height * 0.55, z: victim.z + dz * reach,
+          x: victim.x + dx * reach, y: victim.y + victim.height * 0.55, z: victim.z + dz * reach,
         })
       }
     }
@@ -352,7 +385,7 @@ export class GameSimulation {
         if (a.hp <= 0) continue
         for (let i = a.id + 1; i < this.actors.length; i++) {
           const b = this.actors[i]
-          if (b.hp <= 0) continue
+          if (b.hp <= 0 || a.y >= b.y + b.height || b.y >= a.y + a.height) continue
           const d2 = distanceSq(a, b), min = a.radius + b.radius
           if (d2 >= min * min - 1e-10) continue
           contacts++

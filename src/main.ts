@@ -6,15 +6,56 @@ import { MatchSession } from './scene/MatchSession'
 import { FirstMatch } from './scene/FirstMatch'
 import { primeGloves } from './scene/ViewBow'
 import type { Role } from './core/types'
-import { Screens } from './ui/Screens'
+import { Screens, type Settings } from './ui/Screens'
 import { Reel } from './core/Reel'
 import { CameraRoom } from './ui/CameraRoom'
+import {
+  QUALITY_PROFILES,
+  detectTier,
+  lowerTier,
+  type QualityMode,
+  type QualityProfile,
+  type QualityTier,
+} from './scene/Quality'
+
+const SETTINGS_KEY = 'archer-maze.settings'
+
+function loadSettings(): Settings {
+  const fallback: Settings = { muted: false, sensitivity: 1, volume: 0.8, quality: 'auto' }
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY)
+    if (!raw) return fallback
+    const data = JSON.parse(raw) as Partial<Record<keyof Settings, unknown>> | null
+    if (!data) return fallback
+    const quality = data.quality
+    return {
+      muted: typeof data.muted === 'boolean' ? data.muted : fallback.muted,
+      sensitivity:
+        typeof data.sensitivity === 'number' && Number.isFinite(data.sensitivity)
+          ? Math.min(2.5, Math.max(0.25, data.sensitivity))
+          : fallback.sensitivity,
+      volume:
+        typeof data.volume === 'number' && Number.isFinite(data.volume)
+          ? Math.min(1, Math.max(0, data.volume))
+          : fallback.volume,
+      quality:
+        quality === 'auto' || quality === 'high' || quality === 'balanced' || quality === 'performance'
+          ? (quality as QualityMode)
+          : fallback.quality,
+    }
+  } catch {
+    return fallback
+  }
+}
 
 const canvas = document.querySelector<HTMLCanvasElement>('#world')!
 const loading = document.querySelector<HTMLElement>('#loading')!
 const sound = new SoundEngine()
 const controls = new Controls(canvas, pause)
-const settings = { muted: false, sensitivity: 1, volume: 0.8 }
+const settings = loadSettings()
+sound.setMuted(settings.muted)
+sound.setVolume(settings.volume)
+controls.sensitivity = settings.sensitivity
 const screens = new Screens(settings, handle)
 void primeGloves()
 void sound.prime()
@@ -23,7 +64,31 @@ let match: MatchSession | undefined
 let state: 'home' | 'playing' | 'paused' | 'results' | 'camera' = 'home'
 let photographer: CameraRoom | undefined
 let previous = 0
+let activeProfile: QualityProfile = QUALITY_PROFILES.high
+let autoTier: QualityTier | undefined
+let qualityCheck = 0
+let slowSeconds = 0
 const graphics = () => (engine ??= new Engine(canvas, true, { stencil: true, audioEngine: false }))
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+  } catch {
+    // Private mode or a blocked storage origin: keep the in-memory settings.
+  }
+}
+
+function resolveProfile(): QualityProfile {
+  if (settings.quality !== 'auto') return QUALITY_PROFILES[settings.quality]
+  return QUALITY_PROFILES[autoTier ?? detectTier(engine?.getGlInfo().renderer ?? '')]
+}
+
+function applyQuality(profile: QualityProfile = resolveProfile()) {
+  activeProfile = profile
+  engine?.setHardwareScalingLevel(1 / profile.renderScale)
+  match?.setQuality(profile)
+}
+
 function newSession(playerRole: Role = 'archer') {
   // The optional repeatable seed exists only in the development bundle.
   const fixed = import.meta.env.DEV && new URLSearchParams(location.search).get('seed')
@@ -31,7 +96,11 @@ function newSession(playerRole: Role = 'archer') {
     fixed && /^\d{1,10}$/.test(fixed) && Number(fixed) <= 0xffffffff
       ? Number(fixed)
       : crypto.getRandomValues(new Uint32Array(1))[0]
-  return new MatchSession(seed, graphics(), controls, sound, true, playerRole)
+  const graphicsEngine = graphics()
+  const profile = resolveProfile()
+  activeProfile = profile
+  graphicsEngine.setHardwareScalingLevel(1 / profile.renderScale)
+  return new MatchSession(seed, graphicsEngine, controls, sound, true, playerRole, undefined, profile)
 }
 const first = new FirstMatch(newSession)
 const art = warmArt(graphics, () => first.begin())
@@ -61,6 +130,23 @@ function frame() {
   }
   match.frame(Math.min(0.1, (now - previous) / 1000))
   previous = now
+  if (settings.quality === 'auto' && match.ready && now - qualityCheck >= 1000) {
+    qualityCheck = now
+    const fps = match.stats().fps
+    if (fps > 0 && fps < 45) {
+      slowSeconds++
+      if (slowSeconds >= 3) {
+        const next = lowerTier(activeProfile.tier)
+        if (next) {
+          autoTier = next
+          applyQuality(QUALITY_PROFILES[next])
+        }
+        slowSeconds = 0
+      }
+    } else {
+      slowSeconds = 0
+    }
+  }
   if (match.game.done) {
     state = 'results'
     match.stop()
@@ -100,10 +186,12 @@ function start(role: Role) {
     const draft = first.take()
     if (draft) {
       draft.setPlayerRole(role)
+      draft.setQuality(activeProfile)
       match = draft
     } else {
       match = newSession(role)
     }
+    applyQuality()
     match.reel = new Reel()
     match.reel.record(match.game)
     resume()
@@ -135,7 +223,7 @@ function rewind() {
       state='paused'
       screens.pause()
     }
-  })
+  }, activeProfile)
 }
 
 window.addEventListener('keydown',e=>{
@@ -184,13 +272,23 @@ function handle(key: string, role?: Role) {
     case 'sound':
       settings.muted = !settings.muted
       sound.setMuted(settings.muted)
+      saveSettings()
       screens.refresh()
+      break
+    case 'quality':
+      autoTier = undefined
+      slowSeconds = 0
+      qualityCheck = 0
+      applyQuality()
+      saveSettings()
       break
     case 'sensitivity':
       controls.sensitivity = settings.sensitivity
+      saveSettings()
       return
     case 'volume':
       sound.setVolume(settings.volume)
+      saveSettings()
       return
     case 'exit':
       exitMatch()
@@ -211,6 +309,9 @@ if (import.meta.env.DEV) {
         preflight: first.status,
         warmedImages: art.count(),
         warmedAudio: match ? [] : sound.stats().preparedRates,
+        qualityMode: settings.quality,
+        quality: activeProfile.tier,
+        renderScale: activeProfile.renderScale,
         ...match?.stats(),
       }),
       get game() {

@@ -1,5 +1,5 @@
 import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
-import { COOLDOWN, MAX_CHARGE, RESPAWN, SPEEDS, STEP } from '../config/balance'
+import { COOLDOWN, JUMP_HEIGHT, MAX_CHARGE, RESPAWN, SPEEDS, STEP } from '../config/balance'
 import { clamp } from '../core/math'
 import type { Actor, GameEvent, Maze } from '../core/types'
 import { moveCircle, sweep } from '../core/collision'
@@ -7,6 +7,7 @@ import { pauldronRim, rivetSeats, type Parts } from './Atelier'
 import { scarves, type Scarf } from './Scarf'
 import { bowContact, drawBow, feathers } from './Bow'
 import { drawCowl } from './Cowl'
+import { jumpSpeed } from '../core/Footing'
 import { Footwork, STILL_HANDS, clearKnees, hinge, reachable } from './Footwork'
 import { Balance } from './Balance'
 import type { Limbs } from './Limbs'
@@ -95,6 +96,10 @@ export class StickmanRig {
   private previousWatch = 0
   private scale = 1
   private tuck = 0
+  private airMix = 0
+  private airVy = 0
+  private landAge = -1
+  private wasAirborne = false
   constructor(
     private a: Actor,
     private maze?: Maze,
@@ -197,6 +202,26 @@ export class StickmanRig {
     lighting?: Pick<Lighting, 'reflectStep' | 'reflectNeck'>,
     visible = true,
   ) {
+    const airborne = a.y > 0.001 && a.hp > 0
+    if (this.wasAirborne && !airborne && a.hp) this.landAge = 0
+    this.wasAirborne = airborne
+    if (!a.hp) {
+      this.airMix = 0
+      this.airVy = 0
+      this.landAge = -1
+      this.wasAirborne = false
+    } else {
+      const rate = airborne ? 30 : 16
+      this.airMix += ((airborne ? 1 : 0) - this.airMix) * (1 - Math.exp(-dt * rate))
+      if (airborne) this.airVy += (clamp(a.vy / jumpSpeed, -1, 1) - this.airVy) * (1 - Math.exp(-dt * 18))
+      else this.airVy *= Math.exp(-dt * 12)
+      if (this.landAge >= 0) {
+        this.landAge += dt
+        if (this.landAge >= .26) this.landAge = -1
+      }
+    }
+    const jumpPose = this.airMix
+    const landing = this.landAge < 0 ? 0 : ease(this.landAge / .045) * (1 - ease((this.landAge - .06) / .15))
     const death = a.hp ? 0 : Math.max(0, RESPAWN - a.respawn - STEP * (1 - alpha))
     const cs = Math.cos(a.yaw),
       sn = Math.sin(a.yaw)
@@ -214,7 +239,7 @@ export class StickmanRig {
     this.arrowTip = undefined
     if (!visible || death > 0.82 || (!a.id && closeMix > 0 && a.hp)) {
       if (!visible) this.tuck = 0
-      scarf.update(a, { x: a.x, y: 0, z: a.z }, scarves[a.id], dt, false)
+      scarf.update(a, { x: a.x, y: a.y, z: a.z }, scarves[a.id], dt, false)
       return
     }
     // The knees give first. The upper body follows, catches its weight
@@ -236,7 +261,7 @@ export class StickmanRig {
     }
     const offset = (x: number, y: number, z: number) => new Vector3(x * cs + z * sn, y, z * cs - x * sn)
     const p = (x: number, y: number, z: number) =>
-      offset(x, y, z).scaleInPlace(s).addInPlaceFromFloats(a.x, 0, a.z)
+      offset(x, y, z).scaleInPlace(s).addInPlaceFromFloats(a.x, a.y, a.z)
     const rot = (yaw = 0, pitch = 0, roll = 0) => Quaternion.RotationYawPitchRoll(a.yaw + yaw, pitch, roll)
     const fwd = this.vx * sn + this.vz * cs,
       side = this.vx * cs - this.vz * sn
@@ -287,6 +312,7 @@ export class StickmanRig {
     // Keep the hip and eye landmarks inside the 1.84 m capsule.
     // During a sprint the hips settle back over a bent supporting knee.
     let hips = .94 + lift - .106 * moving - .609 * drop - .032 * catchWeight - kneeDip - crouch
+      - .16 * jumpPose - .24 * landing
     let center = .094 * slump + shift + side * 0.033 + 0.024 * weight + 0.086 * lateral - 0.052 * stroke.arc * this.slashSide
       + 0.078 * drift + 0.068 * support - .024 * forwardGuard
     const impulse =
@@ -300,6 +326,13 @@ export class StickmanRig {
       (assassin ? 0.09 * moving + 0.14 * stroke.brace + 0.082 * stroke.lift - 0.061 * stroke.recoil : 0)
     let lean = clamp(impulse, -0.3, 0.336)
     if (assassin && this.maze) ({ center, lean } = fitHarness(a, this.maze, center, lean))
+    lean = clamp(
+      lean +
+        jumpPose * (.12 + .18 * Math.max(0, this.airVy) + .08 * Math.max(0, -this.airVy)) +
+        .24 * landing,
+      -0.32,
+      0.4,
+    )
     // Let the planted heel pull the pelvis down on a wide cut or stop.
     // A clamped knee alone would leave the shin stretching to the ankle.
     if (!death) {
@@ -341,13 +374,45 @@ export class StickmanRig {
     }
     const close = !a.id && distance < 0.45 * s
 
+    const shadow = 1 - .38 * jumpPose
     if (settle < 0.99)
-      b.shadows.add(p(0, 0.008, 0), 1.13 * s * (1 - settle), 1, 0.84 * s * (1 - settle), 0xffffff)
+      b.shadows.add(
+        new Vector3(a.x, 0.008, a.z),
+        1.13 * s * (1 - settle) * shadow,
+        1,
+        0.84 * s * (1 - settle) * shadow,
+        0xffffff,
+      )
     const { thighs, knees, ankles } = this
     for (let i = 0; i < 2; i++) {
       const foot = this.walk.boots[i]
       const j = foot.side
-      let ankle = foot.position(alpha)
+      const ground = foot.position(alpha)
+      let ankle = ground
+      if (a.y > 0) {
+        const localX = (ground.x - a.x) / s
+        const localZ = (ground.z - a.z) / s
+        const localY = ground.y / s
+        const restX = j * (0.154 + 0.029 * this.raised)
+        const restZ = j * (0.082 - 0.235 * this.raised)
+        const airFrac = clamp(a.y / JUMP_HEIGHT, 0, 1)
+        const tuck = this.airMix * (0.5 + 0.5 * ease(airFrac))
+        const stance = offset(
+          restX - j * 0.03 * tuck + 0.014 * this.airVy * tuck,
+          0,
+          restZ + (0.07 - 0.1 * this.airVy) * tuck,
+        )
+        const stanceX = stance.x
+        const stanceZ = stance.z
+        const liftY =
+          0.103 + 0.14 * this.airMix + 0.17 * tuck + (j > 0 ? 0.04 : -0.018) * tuck * this.airVy
+        const blend = this.airMix
+        ankle = new Vector3(
+          a.x + (localX + (stanceX - localX) * blend) * s,
+          a.y + (localY + (liftY - localY) * blend) * s,
+          a.z + (localZ + (stanceZ - localZ) * blend) * s,
+        )
+      } else if (a.y) ankle = ankle.add(new Vector3(0, a.y, 0))
       const trail = j !== this.collapseSide
       if (drop > 0) {
         const rest = p(0.142 * j, trail ? 0.193 : 0.103, trail ? -0.275 : 0.245)
@@ -355,7 +420,7 @@ export class StickmanRig {
       }
       const thigh = spine.at(j * 0.108, j * 0.014 * swing, 0)
       const knee = hinge(thigh, ankle,
-        offset(side * 0.47 + j * 0.34 + Math.sin(hipTurn), 0.05, Math.cos(hipTurn)), 0.445 * s, 0.429 * s)
+        offset(side * 0.47 + j * 0.34 + Math.sin(hipTurn), 0.05, Math.cos(hipTurn) + 0.45 * jumpPose), 0.445 * s, 0.429 * s)
       if (drop > 0) knee.y = Math.max(0.119 * s, knee.y)
       thighs[i] = thigh
       knees[i] = knee
@@ -466,7 +531,8 @@ export class StickmanRig {
     const head = p(center + .047 * slump, high + .139 - .043 * nod, lean + .013 + .164 * nod)
     const look = rot(
       -.16 * slump + .38 * turn - 0.07 * shoulder + 0.105 * lateral + (a.id ? search : 0),
-      -a.pitch * 0.68 + 0.092 + 0.77 * nod + .094 * buckle + .155 * depth - 0.056 * carriage * rest,
+      -a.pitch * 0.68 + 0.092 + 0.77 * nod + .094 * buckle + .155 * depth - 0.056 * carriage * rest
+        - .05 * jumpPose * this.airVy + .08 * landing,
       0.057 * side - 0.11 * lateral - shift - .19 * slump,
     )
     if (!close) {
@@ -734,6 +800,12 @@ export class StickmanRig {
           hz -= 0.09 * brace + 0.048 * chamber
           dirX += j * 0.124 * chamber
         }
+        hx += j * 0.11 * jumpPose
+        hy += 0.12 * jumpPose - 0.07 * landing
+        hz += 0.02 * jumpPose + 0.04 * landing
+        dirX += j * 0.12 * jumpPose
+        dirY += 0.15 * jumpPose
+        dirZ += 0.05 * jumpPose
         const intended = p(hx, hy, hz)
         if (this.maze) {
           const safe = moveCircle(this.maze, a, { x: intended.x - a.x, z: intended.z - a.z }, 0.12 * s)
@@ -821,6 +893,9 @@ export class StickmanRig {
         shoulder * (.438 - (.29 + .346 * sight) * (1 - Math.cos(slope))) -
         this.tuck * (0.119 + 0.25 * shoulder),
     )
+    intendedGrip.addInPlace(
+      offset(0.02 * jumpPose, (0.16 * jumpPose - 0.05 * landing) * s, -0.04 * jumpPose * s),
+    )
     if (this.maze) {
       const safe = moveCircle(this.maze, a, { x: intendedGrip.x - a.x, z: intendedGrip.z - a.z }, 0.165 * s)
       intendedGrip.x = safe.x
@@ -844,6 +919,9 @@ export class StickmanRig {
       .addInPlace(shelf.scale(.033 * s))
     const drawTarget = nock.subtract(dir.scale(0.495 * recoil * s))
     if (follow) drawTarget.addInPlace(offset(0.052, -0.043, 0).scale(follow * s))
+    drawTarget.addInPlace(
+      offset(0.02 * jumpPose, (0.14 * jumpPose - 0.04 * landing) * s, -0.03 * jumpPose * s),
+    )
     const releaseHand = reachable(arm(1), drawTarget, 0.665 * s)
     for (const j of [-1, 1]) {
       const upper = arm(j)

@@ -76,7 +76,7 @@ export class Gaze {
           best = cost
           const lead = 0.065 * (rival.vx * cs - rival.vz * sn)
           horizontal = Math.atan2(across + lead, depth)
-          vertical = Math.atan2(0.81 * rival.height - 0.88 * actor.height, Math.sqrt(dist2)) - pitch
+          vertical = Math.atan2(0.81 * (rival.y + rival.height - actor.y) - 0.88 * actor.height, Math.sqrt(dist2)) - pitch
         }
       // Match the offset of the pitched hood and the small inward turn of
       // the head when the drawing hand comes up to the cheek.

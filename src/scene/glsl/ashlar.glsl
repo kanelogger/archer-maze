@@ -37,7 +37,13 @@ uniform sampler2D surveyRelief;
 // coincident with the projectile collision plane.
 vec2 stoneIntersection(vec2 tc0,vec2 slope,vec2 gx,vec2 gy,float detail){
   if(detail<.001)return tc0;
-  const int samples=9;
+  #if QUALITY >= 2
+    const int samples=9;
+  #elif QUALITY >= 1
+    const int samples=5;
+  #else
+    const int samples=3;
+  #endif
   const float stepDepth=.88/float(samples);
   // The 2 m source has a 44.8 mm fitted full height range. Both
   // the relief and the surface tile are scaled by the same factor.

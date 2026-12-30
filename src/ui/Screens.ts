@@ -14,6 +14,7 @@ import { icon } from './icons'
 import type { MatchHistory } from '../core/MatchHistory'
 import { recap } from './Recap'
 import { bindResultsLeaderboard, leaderboardDialogMarkup } from './Leaderboard'
+import { QUALITY_MODES, type QualityMode } from '../scene/Quality'
 
 const speedStep = (ASSASSIN_SPEEDS[1] - ASSASSIN_SPEEDS[0]).toFixed(2)
 const bowEmblem = `<svg aria-hidden="true" viewBox="0 0 36 36"><path d="M9 6Q27 18 9 30"/><path d="M9 6V30" opacity=".45"/><path d="M6 18H29"/><path d="M24 13L30 18L24 23"/></svg>`
@@ -23,6 +24,7 @@ export interface Settings {
   volume: number
   muted: boolean
   sensitivity: number
+  quality: QualityMode
 }
 
 export class Screens {
@@ -71,6 +73,14 @@ export class Screens {
         e.preventDefault()
         if (this.panel.querySelector('#sensitivity')) action('resume')
       }
+    }
+    this.panel.onchange = (e) => {
+      const target = e.target as HTMLSelectElement
+      if (target.id !== 'quality') return
+      const choice = QUALITY_MODES.find((mode) => mode.value === target.value)
+      if (!choice) return
+      settings.quality = choice.value
+      action('quality')
     }
     this.panel.oninput = (e) => {
       const target = e.target as HTMLInputElement
@@ -213,7 +223,8 @@ export class Screens {
         <p><strong>8 人混战 · 5 分钟</strong>　结束时经验最高者获胜（7 名 AI 均为弓箭手）。</p>
         <p>靠近水晶自动拾取，击败对手可抢走掉落的水晶。<strong>升级立即回满生命</strong>：弓箭手体型变大、移速略降；<strong>刺客体型不变，每级提速 ${speedStep} m/s</strong>。</p>
         <p><strong>弓箭手：</strong>轻点左键近射，按住 ${MAX_CHARGE} 秒，准星变金后松手，造成 ${1 + FULL_CHARGE_BONUS} 点伤害，有锐利之爪时为 ${1 + FULL_CHARGE_BONUS + CLAW_BONUS} 点。蓄力时按 Q 收弓，松开左键不会射箭。<strong>刺客：</strong>双刃可顺劈前方 ${ASSASSIN_RANGE} 米内的对手，准星变金时有目标进入范围。按住左键每隔 ${ASSASSIN_COOLDOWN.toFixed(2)} 秒出刀，出刀不减速、松手不补刀。</p>
-        <p><strong>空格闪步</strong>　沿移动方向冲出 ${stepLength.toFixed(1)} 米，原地按则后撤。冷却 ${stepCooldown} 秒。闪步期间仍会受伤，可以保持拉弓。</p>
+        <p><strong>Shift 闪步</strong>　沿移动方向冲出 ${stepLength.toFixed(1)} 米，原地按则后撤。冷却 ${stepCooldown} 秒。闪步期间仍会受伤，可以保持拉弓。</p>
+        <p><strong>空格跳跃</strong>　跃起约 2.2 米，上半身超过石墙，但脚底低于墙顶、身体始终受墙体阻挡，不能翻墙。</p>
         <p><strong>破势与弹反</strong>　满蓄箭穿透护甲时会击退对手、打断蓄力。刺客面对来箭，在即将中箭时点按左键，可将一支箭弹回，命中造成 1 点伤害。持续连砍不会重复弹反。</p>
         <p><strong>满弓引晶</strong>　对准蓝水晶发射满蓄箭，一箭最多牵回三颗。别急着拐弯，石墙会切断牵引，对手也能中途截走。</p>
         <p>阵亡后 ${RESPAWN} 秒重生，经验重置为 10。重生保护持续 ${PROTECTION} 秒，放箭或出刀会提前解除。</p>
@@ -240,6 +251,10 @@ export class Screens {
       <input id="sensitivity" type="range" min="0.25" max="2.5" step="0.05" value="${this.settings.sensitivity}">
       <label for="volume">音量 <output id="loudness">${Math.round(this.settings.volume * 100)}%</output></label>
       <input id="volume" type="range" min="0" max="1" step="0.01" value="${this.settings.volume}">
+      <label for="quality">画质</label>
+      <select id="quality">
+        ${QUALITY_MODES.map((mode) => `<option value="${mode.value}"${mode.value === this.settings.quality ? ' selected' : ''}>${mode.label}</option>`).join('')}
+      </select>
       <div class="sound-line">游戏音效<button data-action="sound"></button></div>
       <button class="action" data-action="resume"><span>继续游戏</span></button>
       <div class="menu-links">

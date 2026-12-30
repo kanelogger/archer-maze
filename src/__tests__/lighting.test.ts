@@ -8,6 +8,9 @@ import { CELL, CRYSTALS, DROP_DELAY, RESPAWN, SIZE } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
 import { crystalPose, orbPose } from '../scene/Crystal'
 import { Lighting, surfaceImages } from '../scene/Lighting'
+import { QUALITY_PROFILES } from '../scene/Quality'
+import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import type { RenderTargetTexture } from '@babylonjs/core/Materials/Textures/renderTargetTexture'
 import { ViewBow } from '../scene/ViewBow'
 import { ViewDaggers } from '../scene/ViewDaggers'
 
@@ -386,4 +389,23 @@ it('follows a visible collapse and never acquires a fallen rival through a corne
   expect(sample(.7, .61).neck).toBe(0)
   expect(sample(1.44).neck).toBe(1.44)
   expect(sample(.65, .83).neck).toBe(0)
+})
+
+it('resizes lunar shadows and switches shader defines without losing shadow casters', () => {
+  const { light, scene } = setup()
+  const paving = light.surface('paving')
+  const target = () => scene.customRenderTargets[0] as RenderTargetTexture
+  expect(target().getRenderSize()).toBe(1536)
+  expect(paving.options.defines).toContain('QUALITY 2')
+
+  const mesh = new Mesh('probe', scene)
+  mesh.material = paving
+  light.cast(mesh)
+
+  light.setQuality(QUALITY_PROFILES.performance)
+  expect(scene.customRenderTargets).toHaveLength(1)
+  expect(target().getRenderSize()).toBe(1024)
+  expect(target().renderList).toContain(mesh)
+  expect(paving.options.defines).toContain('QUALITY 0')
+  expect(paving.serialize().floats.shadowMapSize).toBe(1024)
 })

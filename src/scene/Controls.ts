@@ -16,6 +16,7 @@ export class Controls {
   private bow = false
   private cancel = false
   private evade = false
+  private jump = false
   private held = false
   private pressed = false
   private released = false
@@ -98,7 +99,8 @@ export class Controls {
     const length = Math.max(1, Math.hypot(f, r))
     const cancel = this.cancel
     const evade = this.evade
-    this.cancel = this.evade = false
+    const jump = this.jump
+    this.cancel = this.evade = this.jump = false
     // A fresh click after lowering the bow can land inside the same
     // fixed tick. Consume the cancel first and leave that tap queued.
     const release = !cancel && this.released
@@ -117,6 +119,7 @@ export class Controls {
       held,
       cancel,
       ...(evade ? {evade:true} : {}),
+      ...(jump ? {jump:true} : {}),
       release,
       camera,
     }
@@ -125,7 +128,7 @@ export class Controls {
   private clear(keepDrag = false) {
     this.keys.clear()
     this.cancel = false
-    this.evade = false
+    this.evade = this.jump = false
     this.held = this.pressed = this.released = false
     if (!keepDrag) this.drag = undefined
   }
@@ -145,6 +148,8 @@ export class Controls {
       this.interrupt()
     } else if (event.code === 'Space') {
       event.preventDefault()
+      if (!event.repeat) this.jump = true
+    } else if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
       if (!event.repeat) this.evade = true
     } else if (event.code === 'KeyQ' && !event.repeat && this.bow && this.held) {
       event.preventDefault()

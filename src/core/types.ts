@@ -12,8 +12,10 @@ export interface Actor extends Vec2 {
   id: number
   name: string
   role: Role
+  y: number
   vx: number
   vz: number
+  vy: number
   yaw: number
   pitch: number // positive = up
   hp: number
@@ -80,6 +82,7 @@ export interface Command {
   held?: boolean
   cancel?: boolean
   evade?: boolean
+  jump?: boolean
   release: boolean // tap supports draw + release same frame
   camera?: (shooter: Actor) => Vec3 // resolve after this tick's turn and movement
 }

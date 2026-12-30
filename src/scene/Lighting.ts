@@ -38,6 +38,7 @@ import pool from './glsl/pool.glsl?raw'
 import yew from './glsl/yew.glsl?raw'
 import eyes from './glsl/eyes.glsl?raw'
 import depth from './glsl/depth.frag?raw'
+import { QUALITY_PROFILES, type QualityProfile } from './Quality'
 
 const surface = surfaceGLSL
   .replace('/* VEIL */', veil)
@@ -117,7 +118,7 @@ export class Lighting {
   readonly moon: Vector3
   private readonly right: Vector3
   private readonly up: Vector3
-  private readonly target: RenderTargetTexture
+  private target: RenderTargetTexture
   private readonly pool?: PoolMirror
   get hasPool() { return this.pool?.enabled ?? false }
   private readonly origin = new Vector3()
@@ -164,6 +165,7 @@ export class Lighting {
     private game: GameSimulation,
     private horizon: Texture,
     planar = false,
+    private profile: QualityProfile = QUALITY_PROFILES.high,
   ) {
     const gl = scene.getEngine().getRenderingCanvas()?.getContext('webgl2')
     if (gl?.getContextAttributes()?.antialias && gl.getParameter(gl.SAMPLES) > 1) this.coverage = gl
@@ -186,17 +188,22 @@ export class Lighting {
     )
     this.transfer.name = 'courtyard light transport and water table'
     this.transfer.wrapU = this.transfer.wrapV = Texture.CLAMP_ADDRESSMODE
-    this.target = new RenderTargetTexture('moon shadows', 1536, scene, {
+    this.target = this.createTarget(profile.shadowSize)
+    if (planar && gl) this.pool = PoolMirror.create(scene, gl, this.ao)
+  }
+
+  private createTarget(size: number) {
+    const target = new RenderTargetTexture('moon shadows', size, this.scene, {
       generateMipMaps: false,
       generateDepthBuffer: true,
       samplingMode: Texture.NEAREST_SAMPLINGMODE,
       doNotChangeAspectRatio: true,
     })
-    this.target.renderList = []
-    this.target.clearColor = new Color4(1, 1, 1, 1)
-    this.target.renderParticles = false
-    scene.customRenderTargets.push(this.target)
-    if (planar && gl) this.pool = PoolMirror.create(scene, gl, this.ao)
+    target.renderList = []
+    target.clearColor = new Color4(1, 1, 1, 1)
+    target.renderParticles = false
+    this.scene.customRenderTargets.push(target)
+    return target
   }
 
   private texture(name: string) {
@@ -231,6 +238,7 @@ export class Lighting {
             ? [...shadowUniforms]
             : [
                 ...shadowUniforms,
+                'shadowMapSize',
                 'viewProjection',
                 'cameraPosition',
                 'emitters',
@@ -257,7 +265,7 @@ export class Lighting {
                 'ambientMap',
                 ...(reflectsSky(key) ? ['skyImage'] : []),
               ],
-        defines,
+        defines: source === depth ? defines : [...defines, `QUALITY ${this.profile.shaderQuality}`],
       },
     )
     mat.setVector3('moon', this.moon)
@@ -266,6 +274,7 @@ export class Lighting {
     if (key === 'ivy' || key === 'banner' || key === 'foliage' || key.startsWith('depth '))
       mat.setVector3('wind', this.wind)
     if (source !== depth) {
+      mat.setFloat('shadowMapSize', this.profile.shadowSize)
       mat.setVector4('weather', this.weather)
       mat.setVector4('stormAxis', this.stormAxis)
       mat.setTexture('lunarMap', this.moonMap)
@@ -373,6 +382,43 @@ export class Lighting {
       finish === 'banner'
     )
     return mat
+  }
+
+  /** Rebuild the lunar depth target and shader variants for a new profile. */
+  setQuality(quality: QualityProfile) {
+    if (
+      quality.tier === this.profile.tier &&
+      quality.shaderQuality === this.profile.shaderQuality &&
+      quality.shadowSize === this.profile.shadowSize
+    ) return
+    const previousSize = this.profile.shadowSize
+    this.profile = quality
+    for (const [key, mat] of this.materials) {
+      if (key.startsWith('depth')) continue
+      mat.setDefine('QUALITY', String(quality.shaderQuality))
+      mat.setFloat('shadowMapSize', quality.shadowSize)
+    }
+    if (quality.shadowSize !== previousSize) this.resizeTarget(quality.shadowSize)
+  }
+
+  private resizeTarget(size: number) {
+    const old = this.target
+    const list = old.renderList?.slice() ?? []
+    const index = this.scene.customRenderTargets.indexOf(old)
+    if (index >= 0) this.scene.customRenderTargets.splice(index, 1)
+    old.dispose()
+    const target = this.createTarget(size)
+    target.renderList = list
+    this.target = target
+    for (const mesh of list) {
+      const name = mesh.material?.name
+      const special = name === 'ivy' || name === 'banner' || name === 'foliage'
+      const pass = this.materials.get(special ? 'depth ' + name : 'depth')
+      if (pass) target.setMaterialForRendering(mesh, pass)
+    }
+    for (const [key, mat] of this.materials) {
+      if (!key.startsWith('depth')) mat.setTexture('moonDepth', this.target)
+    }
   }
 
   cast(mesh: Mesh) {
@@ -593,8 +639,8 @@ export class Lighting {
     this.stormAxis.set(.94 * Math.sin(angle), .34, .94 * Math.cos(angle), this.clouds.mix)
     this.origin.set(p.x, 1.45, p.z)
     for (const axis of [this.right, this.up]) {
-      const coord = (Vector3.Dot(axis, this.origin) * 1536) / 34
-      this.origin.addInPlace(axis.scale(((Math.round(coord) - coord) * 34) / 1536))
+      const coord = (Vector3.Dot(axis, this.origin) * this.profile.shadowSize) / 34
+      this.origin.addInPlace(axis.scale(((Math.round(coord) - coord) * 34) / this.profile.shadowSize))
     }
     this.locations.fill(0)
     this.radiance.fill(0)

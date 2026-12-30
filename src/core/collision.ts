@@ -17,17 +17,18 @@ import { clamp, distance, forward } from './math'
 import type { Actor, Aim, Maze, Vec2, Vec3 } from './types'
 
 // First entry on a finite segment. A vertical capsule is a cylinder plus its two end balls.
-function capsuleEntry(a: Vec3, b: Vec3, center: Vec2, radius: number, height: number, padding: number) {
+function capsuleEntry(a: Vec3, b: Vec3, center: Vec3, radius: number, height: number, padding: number) {
   const dx = b.x - a.x,
     dy = b.y - a.y,
     dz = b.z - a.z
   const x = a.x - center.x,
     z = a.z - center.z
+  const ay = a.y - center.y
   const y0 = radius,
     y1 = height - radius
   const r = radius + padding
   const radial = x * x + z * z - r * r
-  const offset = a.y - clamp(a.y, y0, y1)
+  const offset = ay - clamp(ay, y0, y1)
   if (radial + offset * offset <= 0) return 0
 
   const horizontal = dx * dx + dz * dz
@@ -36,14 +37,14 @@ function capsuleEntry(a: Vec3, b: Vec3, center: Vec2, radius: number, height: nu
   if (discriminant < 0) return Infinity
   if (horizontal > 0) {
     const t = (-along - Math.sqrt(discriminant)) / horizontal
-    const y = a.y + t * dy
+    const y = ay + t * dy
     if (t >= 0 && t <= 1 && y >= y0 && y <= y1) return t
   }
 
   const lengthSq = horizontal + dy * dy
   let first = Infinity
   for (let cap = 0; cap < 2; cap++) {
-    const y = a.y - (cap === 0 ? y0 : y1)
+    const y = ay - (cap === 0 ? y0 : y1)
     const dot = along + y * dy
     const d = dot * dot - lengthSq * (radial + y * y)
     if (d < 0) continue
@@ -222,7 +223,7 @@ export function muzzle(actor: Actor): Vec3 {
   const offset = MUZZLE_OFFSET * actor.scale
   return {
     x: actor.x + Math.sin(actor.yaw) * offset,
-    y: MUZZLE_HEIGHT * actor.scale,
+    y: actor.y + MUZZLE_HEIGHT * actor.scale,
     z: actor.z + Math.cos(actor.yaw) * offset,
   }
 }

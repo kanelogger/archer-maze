@@ -7,6 +7,7 @@ import { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq } from '../core/math'
 import { keyInterval, type Reel, type Still, type TrackedFlight } from '../core/Reel'
 import { WorldScene } from './WorldScene'
+import { QUALITY_PROFILES, type QualityProfile } from './Quality'
 import { Presentation } from './Presentation'
 import type { GameEvent } from '../core/types'
 import type { SoundEngine } from '../audio/SoundEngine'
@@ -68,7 +69,7 @@ export class ReplayStage {
   private target=new Vector3()
   private sound?: SoundEngine
 
-  constructor(engine: Engine, public reel:Reel, seed:number) {
+  constructor(engine: Engine, public reel:Reel, seed:number, quality: QualityProfile = QUALITY_PROFILES.high) {
     this.scene=new Scene(engine)
     this.scene.detachControl()
     try {
@@ -80,7 +81,7 @@ export class ReplayStage {
       const p = reel.get(reel.last).actors[0]
       this.model=new Negative(seed,false,p.role)
       this.pose=new Presentation(this.model.actors)
-      this.world=new WorldScene(this.scene,this.model,seed,false,true)
+      this.world=new WorldScene(this.scene,this.model,seed,false,true,quality)
       this.lens=portrait(this.model.maze,p)
       this.flight=reel.lastFlight()
     } catch (error) {

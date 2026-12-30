@@ -667,7 +667,7 @@ export class Effects {
       const spin = phase + u * 3.7
       return {
         x: start.x + (a.x - start.x) * u + Math.sin(spin) * r,
-        y: start.y + (a.height * .58 - start.y) * u + lift * (.38 + .13 * Math.cos(phase)),
+        y: start.y + (a.y + a.height * .58 - start.y) * u + lift * (.38 + .13 * Math.cos(phase)),
         z: start.z + (a.z - start.z) * u + Math.cos(spin) * r,
       }
     }

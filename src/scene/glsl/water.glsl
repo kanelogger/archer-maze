@@ -50,10 +50,19 @@ vec4 disturbances(float pool,float range,float grit) {
   if(pool>.13 && weather.y>.008 && detail>0.){
     vec2 p=pos.xz*2.13;
     vec2 rings=rainRings(p,range*.014,weather.y);
-    if(weather.y>.31)rings+=rainRings(p.yx*1.41+7.,range*.025,weather.y-.31).yx;
+    #if QUALITY >= 1
+      if(weather.y>.31)rings+=rainRings(p.yx*1.41+7.,range*.025,weather.y-.31).yx;
+    #endif
     contact.xy+=.169*detail*rings;
   }
-  for(int i=0;i<16;++i){
+  #if QUALITY >= 2
+    const int markLimit=16;
+  #elif QUALITY >= 1
+    const int markLimit=8;
+  #else
+    const int markLimit=4;
+  #endif
+  for(int i=0;i<markLimit;++i){
     if(i>=markCount)break;
     vec2 delta=pos.xz-marks[i].xy;
     float d2=dot(delta,delta);

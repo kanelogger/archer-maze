@@ -1,4 +1,4 @@
-import { GRAVITY, STEP, WALL_HEIGHT } from '../config/balance'
+import { GRAVITY, JUMP_GRAVITY, JUMP_HEIGHT, STEP, WALL_HEIGHT } from '../config/balance'
 import { maxPitch, moveCircle } from './collision'
 import { clamp, forward } from './math'
 import type { Actor, Arrow, Command, Maze, Vec2, Vec3 } from './types'
@@ -8,6 +8,26 @@ export const stepTicks = 13
 export const pushTicks = 10
 const parryTicks = 7
 export const stepLength = 2.83
+export const jumpSpeed = Math.sqrt(2 * JUMP_GRAVITY * JUMP_HEIGHT)
+
+// Space launches the actor vertically only. Horizontal collision still runs
+// against the full-height wall grid, so the archer's head can rise above
+// wall height without ever crossing a wall.
+export function jump(p: Actor, cmd: Command) {
+  if (!cmd.jump || !p.hp || p.y > 0 || p.vy !== 0 || (p.stagger ?? 0) > STEP * 6) return false
+  p.vy = jumpSpeed
+  return true
+}
+
+export function airborne(p: Actor) {
+  if (!p.y && !p.vy) return
+  p.vy -= JUMP_GRAVITY * STEP
+  p.y += p.vy * STEP
+  if (p.y <= 0) {
+    p.y = 0
+    p.vy = 0
+  }
+}
 
 // Integrate a smooth burst over fixed ticks, including the first tick.
 // Position, gameplay velocity, cloth and the LAN prediction share the same
@@ -68,7 +88,7 @@ export function deflect(a:Arrow,p:Actor,contact:Vec3) {
   if(p.role!=='assassin'||!p.parry||a.returned||!p.hp||p.invulnerable)return
   const v=a.velocity
   const speed=Math.hypot(v.x,v.y,v.z)
-  if(speed<=.01 || contact.y<.28 || contact.y>p.height+.04)return
+  if(speed<=.01 || contact.y-p.y<.28 || contact.y-p.y>p.height+.04)return
   const dir=forward(p.yaw)
   const across=(contact.x-p.x)*dir.z-(contact.z-p.z)*dir.x
   const front=(contact.x-p.x)*dir.x+(contact.z-p.z)*dir.z

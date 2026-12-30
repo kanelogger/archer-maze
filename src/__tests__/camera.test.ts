@@ -5,7 +5,7 @@ import { Scene } from '@babylonjs/core/scene'
 import { cameraPose, ShoulderCamera } from '../scene/ShoulderCamera'
 import { GameSimulation } from '../core/GameSimulation'
 import { createActor } from '../core/combat'
-import { CELL, GRAVITY, MAX_CHARGE, SIZE, STEP } from '../config/balance'
+import { CELL, GRAVITY, JUMP_HEIGHT, MAX_CHARGE, SIZE, STEP } from '../config/balance'
 import { aim, hasLineOfSight, muzzle, sweep } from '../core/collision'
 import { center, createMaze } from '../core/maze'
 import { forward, rng } from '../core/math'
@@ -30,6 +30,19 @@ it('frames the archer at 65 percent of the neutral view across sizes and downwar
       expect(view.y).toBeLessThanOrEqual(3.3)
     }
   }
+})
+
+it('lifts the camera with a jumping actor instead of pinning it to ground height', () => {
+  const g = new GameSimulation(3172742380)
+  const a = g.actors[0]
+  Object.assign(a, center(g.maze.plazas[0]), { yaw: 0, y: JUMP_HEIGHT })
+  const view = cameraPose(g.maze, a, Infinity, STEP)
+  expect(view.y).toBeGreaterThan(JUMP_HEIGHT + 2.0)
+  expect(view.y).toBeLessThanOrEqual(JUMP_HEIGHT + 3.3000001)
+  const midHeight = a.y + a.height / 2
+  const angle = Math.atan2(view.y - midHeight, a.z - view.z) + view.pitch
+  const projected = 0.5 + Math.tan(angle) / (2 * Math.tan((34 * Math.PI) / 180))
+  expect(projected).toBeCloseTo(0.65, 5)
 })
 
 it('frames the assassin higher at 78 percent of the neutral view while staying below the ceiling', () => {

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { BASE_HP, MAX_CHARGE, STEP } from '../config/balance'
+import { BASE_HP, HEIGHT, JUMP_HEIGHT, MAX_CHARGE, STEP, WALL_HEIGHT } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
 import { displacement, plant, stepCooldown, strideAt, stepLength, stepTicks } from '../core/Footing'
 import { createActor } from '../core/combat'
@@ -48,6 +48,28 @@ it('integrates a measured step and keeps the draw, direction, speed budget and v
   expect(g.events.map(e=>e.type)).toEqual(['evade','shot'])
   expect(g.arrows[0].charged).toBe(true)
   expect(a.z).toBeLessThan(p.z)
+})
+
+it('jumps above wall height without crossing masonry',()=>{
+  const {g,a}=square()
+  const site=visibleFaces(g.maze)[0]
+  const nx=Math.sin(site.yaw), nz=Math.cos(site.yaw)
+  Object.assign(a,site.point(0,0,a.radius+.02),{yaw:site.yaw+Math.PI})
+  g.stepDuel([{...idle,jump:true}])
+  expect(a.y).toBeGreaterThan(0)
+  let apex=0
+  for(let i=0;i<150;i++){
+    g.stepDuel([{...idle,move:{x:-nx,z:-nz}}])
+    apex=Math.max(apex,a.y)
+    expect(g.maze.walls[cell(a)]).toBe(0)
+    const q=site.point(0,0,0)
+    expect((a.x-q.x)*nx+(a.z-q.z)*nz).toBeGreaterThanOrEqual(a.radius-1e-5)
+  }
+  expect(apex).toBeLessThan(WALL_HEIGHT)
+  expect(apex + HEIGHT).toBeGreaterThan(WALL_HEIGHT)
+  expect(apex).toBeGreaterThan(JUMP_HEIGHT - .15)
+  expect(apex).toBeLessThanOrEqual(JUMP_HEIGHT+.01)
+  expect(a.y).toBe(0)
 })
 
 it('stays on the open side of masonry including diagonals and does not spend a blocked step',()=>{

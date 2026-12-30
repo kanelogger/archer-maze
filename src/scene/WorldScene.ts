@@ -19,6 +19,7 @@ import { buildCloister } from './Cloister'
 import { createSky } from './Sky'
 import { createTreeline } from './Treeline'
 import { Lighting } from './Lighting'
+import { QUALITY_PROFILES, type QualityProfile } from './Quality'
 import { contactDelay, strokeContacts } from './BladeStroke'
 import { Effects, contactNormal } from './Effects'
 import { ImpactTraces } from './ImpactTraces'
@@ -93,6 +94,7 @@ function* assemble(
   seed: number,
   getRole: () => Role,
   planar: boolean,
+  getQuality: () => QualityProfile,
 ): Generator<void, Assets> {
   scene.clearColor = new Color4(0.034, 0.079, 0.137, 1)
   scene.fogMode = 2
@@ -105,9 +107,10 @@ function* assemble(
   skylight.intensity = 0.8
   const horizon = createSky(scene, game.entrance.yaw, () => game.time)
   createTreeline(scene)
-  const glow = new GlowLayer('aura', scene, { mainTextureRatio: 0.5, blurKernelSize: 52 })
+  const quality = getQuality()
+  const glow = new GlowLayer('aura', scene, { mainTextureRatio: quality.glowRatio, blurKernelSize: 52 })
   glow.intensity = 0.55
-  const light = new Lighting(scene, game, horizon, planar)
+  const light = new Lighting(scene, game, horizon, planar, quality)
   yield
   buildRuins(scene, game.maze, glow, seed, light)
   orderCourtyard(scene)
@@ -155,6 +158,7 @@ export class WorldScene {
   private loaded?: Assets
   private playerRole: Role
   private contacts:Contact[]=[]
+  private quality: QualityProfile
 
   constructor(
     scene: Scene,
@@ -162,10 +166,17 @@ export class WorldScene {
     seed: number,
     staged = false,
     planar = false,
+    quality: QualityProfile = QUALITY_PROFILES.high,
   ) {
+    this.quality = quality
     this.playerRole = game.actors[0].role
-    this.stages = assemble(scene, game, seed, () => this.playerRole, planar)
+    this.stages = assemble(scene, game, seed, () => this.playerRole, planar, () => this.quality)
     if (!staged) this.prepare(Infinity)
+  }
+
+  setQuality(quality: QualityProfile) {
+    this.quality = quality
+    this.loaded?.light.setQuality(quality)
   }
 
   /** Safe both before assemble() completes (stores desired role only) and after. */
@@ -341,7 +352,7 @@ export class WorldScene {
       const rig = rigs[i], actor = actors[i]
       rig.step(this.game.botAlert(i))
       for (const boot of rig.boots) {
-        if (!boot.landed || !actor.hp) continue
+        if (!boot.landed || !actor.hp || actor.y > 0) continue
         const { ankle, yaw, side } = boot
         light.footfall(i, ankle, yaw, actor.scale, side)
         this.assets.remains.kick(actor,ankle,time)

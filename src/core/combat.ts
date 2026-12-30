@@ -10,7 +10,7 @@ import type { Actor, Command, Maze, Power, Role, Vec2 } from './types'
 
 function cleanState(role: Role) {
   return {
-    ...statsFor(LEVELS[0], role), vx: 0, vz: 0, hp: BASE_HP, maxHp: BASE_HP,
+    ...statsFor(LEVELS[0], role), y: 0, vx: 0, vy: 0, vz: 0, hp: BASE_HP, maxHp: BASE_HP,
     armor: 0, armorTime: 0, speedTime: 0, growth: 0, claw: false,
     invulnerable: 0, respawn: 0, charging: false, charge: 0, cooldown: 0,
     stepCooldown: 0, stepYaw: 0, stagger: 0, staggerYaw: 0, parry: 0,
@@ -127,6 +127,7 @@ export function meleeTargets(maze: Maze, attacker: Actor, actors: Actor[]): Acto
   const hits: Actor[] = []
   for (const victim of actors) {
     if (victim.id === attacker.id || victim.hp <= 0 || victim.invulnerable > 0) continue
+    if (victim.y >= attacker.y + attacker.height || attacker.y >= victim.y + victim.height) continue
     const dx = victim.x - attacker.x
     const dz = victim.z - attacker.z
     const d = Math.hypot(dx, dz)

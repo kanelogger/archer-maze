@@ -1,4 +1,7 @@
 precision highp float;
+#ifndef QUALITY
+#define QUALITY 2
+#endif
 varying vec3 pos, norm, tint, shadowPoint;
 varying vec2 tc;
 varying vec2 actorCut;
@@ -54,6 +57,7 @@ uniform sampler2D doorDetail;
 varying vec4 forge;
 #endif
 uniform float seconds;
+uniform float shadowMapSize;
 /* VEIL */
 const float PI=3.14159265;
 float sq(float v){return v*v;}
@@ -116,7 +120,14 @@ float throughMaze(vec3 ray) {
   vec2 steps=abs(floor((pos.xz+ray.xz*.001)/4.5)-floor((pos.xz+ray.xz)/4.5));
   if(steps.x+steps.y<1.5)return 1.;
   float transmission=1.;
-  for(int k=1;k<6;k++){
+  #if QUALITY >= 2
+    const int mazeTaps=6;
+  #elif QUALITY >= 1
+    const int mazeTaps=4;
+  #else
+    const int mazeTaps=3;
+  #endif
+  for(int k=1;k<mazeTaps;k++){
     vec2 uv=(pos.xz+ray.xz*(float(k)/6.))/85.5;
     float clearance=textureLod(ambientMap,uv,0.).r;
     transmission=min(transmission,smoothstep(.085,.24,clearance));
@@ -216,7 +227,14 @@ vec3 reflection(vec3 dir, float blur){
   vec2 inv=1./max(abs(dir.xz),vec2(.00001));
   vec2 side=abs((cell+step(vec2(0.),dir.xz))*4.5-pos.xz)*inv;
   vec3 air=vec3(.034,.066,.109);
-  for(int j=0;j<6;j++){
+  #if QUALITY >= 2
+    const int reflectionSteps=6;
+  #elif QUALITY >= 1
+    const int reflectionSteps=4;
+  #else
+    const int reflectionSteps=2;
+  #endif
+  for(int j=0;j<reflectionSteps;j++){
     bool alongX=side.x<side.y;
     float dist=min(side.x,side.y);
     float height=dist*dir.y;
@@ -257,6 +275,15 @@ vec3 reflection(vec3 dir, float blur){
 /* ASHLAR */
 /* YEW */
 
+vec2 shadowTap(vec2 origin,vec2 cell,vec2 grad,mat2 kernel,float width,float bias,float pz,vec2 d){
+  vec2 tap=origin+floor(kernel*d*width*.68+.5);
+  vec2 stored=texture2D(moonDepth,tap/shadowMapSize).rg;
+  vec2 delta=tap-cell;
+  float dist=104.*(pz-stored.r-stored.g/255.)+dot(grad,delta);
+  float weight=exp2(-1.51*dot(delta,delta)/(width*width));
+  return vec2(weight*(1.-smoothstep(bias*.53,bias*1.37,dist)),weight);
+}
+
 float shadow(vec3 n) {
   #ifdef WALL
     // Test the solid plane before perturbing its normal. A bevel on the
@@ -267,7 +294,7 @@ float shadow(vec3 n) {
   float edge=max(abs(shadowPoint.x),abs(shadowPoint.y));
   if(edge>=1.)return .58;
   float cosTheta=dot(moon,n);
-  vec2 cell=p.xy*1536.;
+  vec2 cell=p.xy*shadowMapSize;
   vec2 origin=floor(cell)+.5;
   vec2 grad=vec2(0.);
   float width=1.31;
@@ -277,21 +304,29 @@ float shadow(vec3 n) {
     // Depth slope at a single shadow texel. Offset each tap along the
     // receiver plane so a wide penumbra won't detach feet from the floor.
     if(abs(cosTheta)>.09)
-      grad=vec2(dot(n,rightAxis),dot(n,upAxis))*(34./1536.)/cosTheta;
+      grad=vec2(dot(n,rightAxis),dot(n,upAxis))*(34./shadowMapSize)/cosTheta;
     // Search a wider disk on tall facades. With a near-only blocker search
     // the filter collapsed exactly at a distant wall's silhouette, making
     // one side of the shadow noticeably harder than the other.
     float separation=0., blockers=0.;
     #ifdef WALL
-      const int probes=8;
+      #if QUALITY >= 2
+        const int probes=8;
+      #else
+        const int probes=4;
+      #endif
     #else
-      const int probes=4;
+      #if QUALITY >= 1
+        const int probes=4;
+      #else
+        const int probes=2;
+      #endif
     #endif
     for(int i=0;i<probes;i++){
       vec2 offset=vec2(i<2?-4.:4.,(i==0||i==2)?-4.:4.);
       if(i>=4)offset=vec2(i==4?-13.:(i==5?13.:0.),i==6?-13.:(i==7?13.:0.));
       vec2 tap=origin+offset;
-      vec2 sampleDepth=texture2D(moonDepth,tap/1536.).rg;
+      vec2 sampleDepth=texture2D(moonDepth,tap/shadowMapSize).rg;
       float blocker=104.*(p.z-sampleDepth.r-sampleDepth.g/255.)+dot(grad,tap-cell);
       separation+=clamp(blocker-.018,0.,9.);
       blockers+=smoothstep(.018,.14,blocker);
@@ -308,18 +343,29 @@ float shadow(vec3 n) {
     bias=.015;
   #endif
   float lit=0., weights=0.;
-  for(int i=-2;i<=2;++i){
-    for(int j=-2;j<=2;++j){
-      vec2 d=vec2(float(i),float(j));
-      vec2 tap=origin+floor(kernel*d*width*.68+.5);
-      vec2 stored=texture2D(moonDepth,tap/1536.).rg;
-      vec2 delta=tap-cell;
-      float dist=104.*(p.z-stored.r-stored.g/255.)+dot(grad,delta);
-      float weight=exp2(-1.51*dot(delta,delta)/(width*width));
-      lit+=weight*(1.-smoothstep(bias*.53,bias*1.37,dist));
-      weights+=weight;
+  vec2 s;
+  #if QUALITY >= 2
+    for(int i=-2;i<=2;++i){
+      for(int j=-2;j<=2;++j){
+        s=shadowTap(origin,cell,grad,kernel,width,bias,p.z,vec2(float(i),float(j)));
+        lit+=s.x; weights+=s.y;
+      }
     }
-  }
+  #elif QUALITY >= 1
+    for(int i=-1;i<=1;++i){
+      for(int j=-1;j<=1;++j){
+        s=shadowTap(origin,cell,grad,kernel,width,bias,p.z,vec2(float(i),float(j)));
+        lit+=s.x; weights+=s.y;
+      }
+    }
+  #else
+    for(int i=-1;i<=1;i+=2){
+      for(int j=-1;j<=1;j+=2){
+        s=shadowTap(origin,cell,grad,kernel,width,bias,p.z,vec2(float(i),float(j)));
+        lit+=s.x; weights+=s.y;
+      }
+    }
+  #endif
   return mix(lit/weights,.58,smoothstep(.82,1.,edge));
 }
 
@@ -329,11 +375,18 @@ float shadow(vec3 n) {
 float moonThroughAir(vec3 viewDir,float range,float jitter){
   vec3 along=vec3(dot(viewDir,rightAxis),dot(viewDir,upAxis),-dot(viewDir,moon))/vec3(34.,34.,104.);
   vec3 eye=.5*(shadowPoint+1.)+along*range;
-  float stride=min(17.,range)*.2;
+  #if QUALITY >= 2
+    const int airTaps=5;
+  #elif QUALITY >= 1
+    const int airTaps=3;
+  #else
+    const int airTaps=2;
+  #endif
+  float stride=min(17.,range)/float(airTaps);
   vec3 stepRay=along*stride;
   vec3 p=eye-stepRay*(.5+.39*jitter);
   float light=0.;
-  for(int i=0;i<5;i++){
+  for(int i=0;i<airTaps;i++){
     vec2 sampleDepth=textureLod(moonDepth,clamp(p.xy,.001,.999),0.).rg;
     float distanceToLight=104.*(sampleDepth.r+sampleDepth.g/255.-p.z);
     float edge=max(abs(p.x-.5),abs(p.y-.5));
@@ -341,7 +394,7 @@ float moonThroughAir(vec3 viewDir,float range,float jitter){
     light+=mix(visible,.58,smoothstep(.4,.49,edge));
     p-=stepRay;
   }
-  return light*.2;
+  return light/float(airTaps);
 }
 
 vec3 relief(vec3 n, vec2 uv, float strength) {
@@ -353,8 +406,14 @@ vec3 relief(vec3 n, vec2 uv, float strength) {
   vec2 du=dFdx(uv),dv=dFdy(uv);
   vec2 stepX=vec2(.00155,0.);
   vec2 stepY=stepX.yx;
-  vec2 grad=vec2(texture2D(albedo,uv+stepX).g-texture2D(albedo,uv-stepX).g,
-                 texture2D(albedo,uv+stepY).g-texture2D(albedo,uv-stepY).g)/.0031;
+  #if QUALITY >= 1
+    vec2 grad=vec2(texture2D(albedo,uv+stepX).g-texture2D(albedo,uv-stepX).g,
+                   texture2D(albedo,uv+stepY).g-texture2D(albedo,uv-stepY).g)/.0031;
+  #else
+    float center=texture2D(albedo,uv).g;
+    vec2 grad=vec2(texture2D(albedo,uv+stepX).g-center,
+                   texture2D(albedo,uv+stepY).g-center)/.00155;
+  #endif
   vec3 slope=dot(grad,du)*c+dot(grad,dv)*d;
   return normalize(max(abs(det),.00000001)*n-sign(det)*slope*strength);
 }

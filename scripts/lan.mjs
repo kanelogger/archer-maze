@@ -75,7 +75,7 @@ setInterval(() => {
   }
 }, 8)
 
-console.log('\n迷宫弓箭手 · 局域网双人对战\n')
+console.log('\n迷宫弓箭手 · 局域网对战（1–8 人）\n')
 console.log('本机打开  ' + local)
 for (const url of urls) console.log('邀请好友  ' + url)
 if (!urls.length) console.log('没有找到局域网地址。请连接同一 Wi-Fi 或有线网络后重启。')

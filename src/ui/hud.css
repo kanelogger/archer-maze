@@ -22,12 +22,26 @@
 #hud .hearts { display: flex; gap: .29em; padding: .55em .79em; align-items: center }
 #hud .hearts i { display: flex; font-size: 1.23em }
 #hud .step-meter {
-  display:flex;align-items:center;gap:.72em;padding:.29em .59em;
-  color:#ffe6ab;background:#07121ecc;font-size:.82em;line-height:1.5;
+  position:absolute; right:var(--pad); bottom:var(--pad);
+  width:5em; height:5em; display:grid; place-items:center; border-radius:50%;
+  color:#ffe6ab; background:radial-gradient(circle at 35% 30%,#132536e6,#07121ecc 72%);
+  box-shadow:0 2px 10px #0008;
 }
-#hud .step-meter em {font-style:normal;min-width:2.8em;text-align:right}
-#hud .step-meter i {width:5.7em;height:.19em;background:#5b676f}
-#hud .step-meter b {display:block;width:100%;height:100%;background:#ffdb93;transform-origin:left}
+#hud .step-meter[hidden] { display:none }
+#hud .step-meter svg {
+  position:absolute; inset:.28em; width:calc(100% - .56em); height:calc(100% - .56em);
+  transform:rotate(-90deg); overflow:visible;
+}
+#hud .step-meter circle { fill:none; stroke-width:3.4 }
+#hud .step-meter .step-track { stroke:#33475a }
+#hud .step-meter .step-fill {
+  stroke:#ffdb93; stroke-linecap:round;
+  stroke-dasharray:1; stroke-dashoffset:calc(1 - var(--step, 0));
+  transition:stroke-dashoffset .08s linear;
+}
+#hud .step-meter.ready .step-fill { stroke:#9fffe6; filter:drop-shadow(0 0 3px #56f5c799) }
+#hud .step-meter em { font-style:normal; font-weight:800; font-size:.95em; line-height:1; transform:translateY(-.38em) }
+#hud .step-meter span { position:absolute; bottom:.68em; font-size:.6em; letter-spacing:.08em; color:#c8d7e6 }
 #hud .hearts b { margin-left: .22em; font-size: 1.22em; white-space: nowrap }
 #hud .hearts svg { fill: #0e1d34; stroke: #426383; stroke-width: 1.45; filter: drop-shadow(0 2px #0308158c) }
 #hud .hearts .filled svg { fill: url(#hp-red); stroke: #ffb2ad }

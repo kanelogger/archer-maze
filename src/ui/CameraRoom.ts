@@ -4,6 +4,7 @@ import { STEP } from '../config/balance'
 import { clamp } from '../core/math'
 import type { Reel } from '../core/Reel'
 import { ReplayStage, type Shot } from '../scene/ReplayStage'
+import { QUALITY_PROFILES, type QualityProfile } from '../scene/Quality'
 import './camera-room.css'
 
 const glyph = (path: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -60,7 +61,8 @@ export class CameraRoom {
   private priorFocus = document.activeElement
 
   constructor(private engine: Engine,private canvas: HTMLCanvasElement,private sound:SoundEngine,
-    private reel:Reel,private seed:number,private exit:(resume:boolean)=>void) {
+    private reel:Reel,private seed:number,private exit:(resume:boolean)=>void,
+    private quality: QualityProfile = QUALITY_PROFILES.high) {
     this.recent=reel
     this.t=this.end=reel.last
     const root=this.root
@@ -126,7 +128,7 @@ export class CameraRoom {
     this.rail.addEventListener('input',()=>this.seek(this.rail.valueAsNumber),options)
     this.mount=requestAnimationFrame(()=>{
       try {
-        this.stage=new ReplayStage(this.engine,this.reel,seed)
+        this.stage=new ReplayStage(this.engine,this.reel,seed,this.quality)
         this.engine.resize()
         this.entry=performance.now()
         this.engine.runRenderLoop(this.frame)
@@ -279,6 +281,8 @@ export class CameraRoom {
   private async take() {
     const stage=this.stage!
     this.halt()
+    const scaling=this.engine.getHardwareScalingLevel()
+    this.engine.setHardwareScalingLevel(1)
     const w=this.engine.getRenderWidth(),h=this.engine.getRenderHeight()
     const scale=Math.min(3840,this.engine.getCaps().maxTextureSize,this.engine.getCaps().maxRenderTextureSize)/Math.max(w,h)
     const name=this.name('png')
@@ -291,7 +295,8 @@ export class CameraRoom {
         this.canvas.toBlob(resolve,'image/png')
       }catch(e){reject(e)}
       finally{
-        this.engine.setSize(w,h)
+        this.engine.setHardwareScalingLevel(scaling)
+        this.engine.resize()
         stage.render(this.t)
         this.dirty=true
       }
@@ -318,6 +323,9 @@ export class CameraRoom {
     if (!this.canPrint) return this.liveClip()
     const job=this.encoding=new AbortController()
     const stage=this.stage!, label=this.clip.querySelector('span')!
+    const scaling=this.engine.getHardwareScalingLevel()
+    this.engine.setHardwareScalingLevel(1)
+    this.engine.resize()
     const w=this.engine.getRenderWidth(),h=this.engine.getRenderHeight()
     const factor=1920/Math.max(w,h)
     const width=2*Math.round(w*factor/2),height=2*Math.round(h*factor/2)
@@ -352,6 +360,7 @@ export class CameraRoom {
       label.textContent='导出片段'
       if(!this.events.signal.aborted){
         this.t=position
+        this.engine.setHardwareScalingLevel(scaling)
         this.engine.resize()
         this.dirty=true
         if(fallback) this.liveClip()
@@ -411,6 +420,10 @@ export class CameraRoom {
     if(this.recording)this.halt()
     this.engine.resize()
     this.dirty=true
+  }
+
+  setQuality(quality: QualityProfile) {
+    this.quality = quality
   }
 
   private close(resume:boolean) {

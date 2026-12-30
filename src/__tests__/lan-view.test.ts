@@ -48,6 +48,44 @@ it('keeps consistent standings and maps a second-seat shot, damage and kill into
   b.receive(snapshot, () => { throw Error('duplicate tick') })
 })
 
+it('maps any of eight seats to local id 0 with identical standings and event sources', () => {
+  const players = Array.from({ length: 8 }, (_, i) => ({
+    name: `选手${i + 1}`, role: i % 2 ? 'assassin' as const : 'archer' as const,
+  }))
+  const host = new GameSimulation(21, false, 'archer', players)
+  const initial: Snapshot = structuredClone({
+    tick: 0, actors: host.actors, arrows: [], crystals: [], orbs: [], events: [],
+  })
+  const views = players.map((_, seat) => new DuelView(21, seat, initial))
+  for (const [seat, view] of views.entries()) {
+    expect(view.actors).toHaveLength(8)
+    expect(view.actors[0].id).toBe(0)
+    expect(view.actors[0].name).toBe(players[seat].name)
+    expect(view.rankings().map(a => a.name)).toEqual(host.rankings().map(a => a.name))
+  }
+  const snapshot = structuredClone(initial)
+  snapshot.tick = 2
+  snapshot.actors[3].hp = 0
+  snapshot.arrows.push({
+    id: 301, owner: 5, x: 4, y: 1, z: 5, age: .02, damage: 1, velocity: { x: 1, y: 0, z: 0 },
+  })
+  snapshot.events = [
+    { tick: 1, events: [{ type: 'shot', actor: 5, x: 4, z: 4 }] },
+    { tick: 2, events: [{ type: 'hurt', actor: 3, source: 5, x: 4, z: 4 }] },
+  ]
+  const viewer = views[3]
+  viewer.receive(snapshot, () => {})
+  expect(viewer.actors[0].hp).toBe(0)
+  expect(viewer.actors[3].name).toBe(players[0].name)
+  expect(viewer.arrows[0].owner).toBe(5)
+  expect(viewer.events[0]).toMatchObject({ type: 'hurt', actor: 0, source: 5 })
+  const other = views[5]
+  other.receive(snapshot, () => {})
+  expect(other.actors[0].name).toBe(players[5].name)
+  expect(other.arrows[0].owner).toBe(0)
+  expect(other.events[0]).toMatchObject({ type: 'hurt', actor: 3, source: 0 })
+})
+
 it('keeps projectile owners local and prediction out of authoritative state', () => {
   const { b, initial } = pair()
   const snapshot = structuredClone(initial)

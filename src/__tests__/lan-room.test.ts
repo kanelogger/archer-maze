@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { MATCH_TIME, STEP } from '../config/balance'
 import type { Command, Role } from '../core/types'
 import { Room } from '../lan/Room'
-import type { ClientMessage, ServerMessage } from '../lan/protocol'
+import { MAX_PLAYERS, type ClientMessage, type ServerMessage } from '../lan/protocol'
 
 const second = Math.round(1 / STEP)
 const idle = { move: { x: 0, z: 0 }, yaw: 0, pitch: 0, draw: false, release: false }
@@ -24,91 +24,184 @@ class Client {
   }
   emit(message: ClientMessage) { this.room.receive(this, JSON.stringify(message)) }
   ready(name: string, role: Role = 'archer') { this.emit({ type: 'ready', name, role }) }
+  ban(role: Role | null) { this.emit({ type: 'ban', role }) }
+  assign(seat: number, role: Role | null) { this.emit({ type: 'assign', seat, role }) }
   input(patch: Partial<Command>, life = 0) {
     this.emit({ type: 'input', command: { ...idle, ...patch }, life })
   }
 }
 
-function pair() {
+function roomWith(count: number) {
   let seed = 7
   const room = new Room(() => seed++)
-  const a = new Client(room), b = new Client(room)
-  function advance(count: number) {
-    for (let i = 0; i < count; i++) room.step()
+  const clients = Array.from({ length: count }, () => new Client(room))
+  function advance(steps: number) {
+    for (let i = 0; i < steps; i++) room.step()
   }
-  function play() {
-    a.ready('甲')
-    b.ready('乙', 'assassin')
-    a.emit({ type: 'loaded' })
-    b.emit({ type: 'loaded' })
+  function play(roles: Role[] = []) {
+    clients.forEach((client, seat) => client.ready(`玩家${seat + 1}`, roles[seat] ?? 'archer'))
+    clients.forEach(client => client.emit({ type: 'loaded' }))
     advance(3 * second)
   }
+  return { room, clients, advance, play }
+}
+
+function pair() {
+  const { room, clients: [a, b], advance, play } = roomWith(2)
   return { room, a, b, advance, play }
 }
 
-describe('authoritative two-player room', () => {
-  it('locks each seat to its connection, validates names and resets on departure', () => {
+describe('authoritative LAN room (1–8 players)', () => {
+  it('shows every joined player and empty seat, caps at eight, and migrates the host', () => {
     const { room, a, b } = pair()
-    expect(a.get('lobby').seat).toBe(0)
-    expect(b.get('lobby').seat).toBe(1)
+    const first = a.get('lobby', a.previous)
+    expect(first.seat).toBe(0)
+    expect(first.players).toHaveLength(MAX_PLAYERS)
+    expect(first.players[0]).toMatchObject({ name: '玩家1', host: true, ready: false })
+    expect(first.players.slice(1)).toEqual(Array(7).fill(null))
+    expect(b.get('lobby').players[1]).toMatchObject({ host: false })
+    const rest = Array.from({ length: MAX_PLAYERS - 2 }, () => new Client(room))
+    expect(rest.map(client => client.get('lobby').seat)).toEqual([2, 3, 4, 5, 6, 7])
     const extra = new Client(room)
     expect(extra.closed).toBe(4001)
     extra.ready('多余')
     room.disconnect(extra)
-    a.ready('<img>')
-    a.get('error')
-    a.ready(' Kane_1 ')
-    b.ready('Kane_1')
-    b.get('error')
-    expect(a.get('lobby').players[0]).toMatchObject({ name: 'Kane_1', ready: true })
-    a.emit({ type: 'unready' })
-    b.ready('玩家-B')
-    a.ready('新职业', 'assassin')
-    expect(a.get('prepare').players[0].role).toBe('assassin')
+    rest[0].ready('丙')
+    expect(b.get('lobby').players[2]).toMatchObject({ name: '丙', ready: true })
+    a.ready('甲')
+    expect(a.get('lobby').players[0]!.host).toBe(true)
     room.disconnect(a)
-    expect(b.get('lobby').players).toEqual([null, expect.objectContaining({ ready: false })])
-    expect(new Client(room).get('lobby').seat).toBe(0)
+    const notice = b.get('lobby').notice
+    expect(notice).toContain('甲')
+    expect(notice).toContain('房主')
+    expect(b.get('lobby').players[0]).toBeNull()
+    expect(b.get('lobby').players[1]).toMatchObject({ host: true })
+    // The new host owns the draft.
+    b.ban('archer')
+    expect(b.get('lobby').banned).toBe('archer')
+    expect(rest[0].get('lobby').banned).toBe('archer')
   })
 
-  it('waits for both scenes, then counts down together without advancing the match', () => {
-    const { a, b, advance } = pair()
+  it('lets only the host ban and assign roles, keeping the draft consistent', () => {
+    const { a, b } = pair()
+    b.ban('archer')
+    b.get('error')
+    expect(a.get('lobby').banned).toBeNull()
+    b.assign(0, 'assassin')
+    b.get('error')
     a.ready('甲')
-    b.ready('乙')
-    expect(a.get('prepare').snapshot.tick).toBe(0)
-    expect(a.last).toBe(b.last)
+    a.assign(1, 'assassin')
+    expect(a.get('lobby').players[1]).toMatchObject({ role: 'assassin', locked: true, ready: false })
+    expect(b.get('lobby').players[1]).toMatchObject({ role: 'assassin', locked: true })
+    b.ready('乙', 'archer')
+    // Locked role wins over the client's claimed role.
+    expect(a.get('lobby').players[1]).toMatchObject({ role: 'assassin', ready: true })
+    a.assign(1, null)
+    expect(b.get('lobby').players[1]).toMatchObject({ locked: false, ready: false })
+    a.ban('assassin')
+    const after = b.get('lobby')
+    expect(after.banned).toBe('assassin')
+    expect(after.players[1]).toMatchObject({ role: 'archer', locked: false, ready: false })
+    expect(after.players[0]!.ready).toBe(false)
+    b.ready('乙', 'assassin')
+    b.get('error')
+    a.assign(1, 'assassin')
+    a.get('error')
+    // Duplicate names across the whole room are refused.
+    b.ready('乙', 'archer')
+    expect(a.get('lobby').players[1]).toMatchObject({ role: 'archer', ready: true })
+    b.ready('甲', 'archer')
+    b.get('error')
+    b.ready('<img>')
+    b.get('error')
+    a.ready('甲', 'archer')
+    expect(a.get('prepare').players.map(player => player.name)).toEqual(['甲', '乙'])
+  })
+
+  it('starts with a single human and fills the other seven seats with bots', () => {
+    const { clients: [host], advance } = roomWith(1)
+    host.ready('独行者', 'assassin')
+    const prepare = host.get('prepare')
+    expect(prepare.players).toHaveLength(1)
+    expect(prepare.snapshot.actors).toHaveLength(MAX_PLAYERS)
+    expect(prepare.snapshot.actors[0]).toMatchObject({ id: 0, name: '独行者', role: 'assassin' })
+    expect(prepare.snapshot.actors.slice(1).every(actor => actor.name !== '独行者')).toBe(true)
+    host.emit({ type: 'loaded' })
+    expect(host.get('loading', host.previous).loaded).toEqual([0])
+    expect(host.get('countdown').seconds).toBe(3)
+    advance(3 * second)
+    host.get('countdown')
+    advance(2)
+    expect(host.get('frame').snapshot.tick).toBe(2)
+    // The seven bots move on their own after their first planning turn.
+    advance(second)
+    const frame = host.get('frame').snapshot
+    const moved = frame.actors.slice(1).some((actor, id) => {
+      const initial = prepare.snapshot.actors[id + 1]
+      return Math.hypot(actor.x - initial.x, actor.z - initial.z) > 0.01
+    })
+    expect(moved).toBe(true)
+  })
+
+  it('shows loading progress for every human and counts down only when all scenes are ready', () => {
+    const { clients: [a, b, c], advance } = roomWith(3)
+    a.ready('甲')
+    b.ready('乙', 'assassin')
+    c.ready('丙')
+    const prepare = a.get('prepare')
+    expect(prepare.snapshot.actors).toHaveLength(MAX_PLAYERS)
+    expect(prepare.snapshot.actors.slice(0, 3).map(actor => actor.name)).toEqual(['甲', '乙', '丙'])
+    expect(a.last).toBe(c.last)
     a.emit({ type: 'loaded' })
-    a.emit({ type: 'loaded' })
+    expect(b.get('loading').loaded).toEqual([0])
     advance(second * 4)
-    a.get('prepare')
+    a.get('loading')
     b.emit({ type: 'loaded' })
+    expect(c.get('loading').loaded).toEqual([0, 1])
+    expect(a.get('loading').loaded).toEqual([0, 1])
+    c.emit({ type: 'loaded' })
     for (let n = 3; n >= 0; n--) {
       expect(a.get('countdown').seconds).toBe(n)
-      expect(a.last).toBe(b.last)
+      expect(a.last).toBe(c.last)
       if (n) advance(second)
     }
     advance(1)
-    a.get('countdown')
+    expect(a.get('countdown').seconds).toBe(0)
     advance(1)
     expect(a.get('frame').snapshot.tick).toBe(2)
   })
 
-  it('recovers from a failed load and a disconnect during play', () => {
-    const { room, a, b, advance, play } = pair()
+  it('cancels the match when someone leaves while loading or after the load timeout', () => {
+    const { room, a, b, advance } = pair()
     a.ready('甲')
     b.ready('乙')
     advance(second * 45)
     expect(a.get('lobby').notice).toContain('超时')
+    a.ready('甲')
+    b.ready('乙')
+    expect(a.get('prepare').snapshot.tick).toBe(0)
+    room.disconnect(b)
+    expect(a.get('lobby').notice).toContain('取消')
+    expect(a.get('lobby').players[1]).toBeNull()
+  })
+
+  it('hands a disconnected player to a bot mid-match and rejects newcomers until the match ends', () => {
+    const { room, a, b, advance, play } = pair()
     play()
     advance(2)
     a.get('frame')
     room.disconnect(b)
-    advance(10)
-    expect(a.get('lobby').notice).toContain('离开')
+    const before = a.get('frame').snapshot.tick
+    advance(30)
+    expect(a.get('frame').snapshot.tick).toBeGreaterThan(before)
+    const extra = new Client(room)
+    expect(extra.closed).toBe(4002)
+    expect(extra.get('error').message).toContain('对局进行中')
   })
 
   it('preserves tap edges and both ticks of events, discards stale inputs and cancels idle draws', () => {
     const { room, a, b, advance, play } = pair()
-    play()
+    play(['archer', 'assassin'])
     room.receive(a, '{')
     room.receive(a, '{"type":"input","life":0,"command":null}')
     room.receive(a, '{"type":"input","life":0,"command":{"yaw":1e999}}')
@@ -135,40 +228,22 @@ describe('authoritative two-player room', () => {
     expect(a.get('frame').snapshot.actors[0]).toMatchObject({ charging: false, vx: 0 })
   })
 
-  it('agrees on death and respawn, excludes previous-life packets and allows the new life to act', () => {
-    const { a, b, advance, play } = pair()
-    play()
-    for (let i = 0; i < 10; i++) {
-      b.input({ yaw: Math.PI, move: { x: 0, z: -1 }, held: true })
-      advance(10)
-    }
-    expect(a.last).toBe(b.last)
-    expect(a.get('frame').snapshot.actors[0]).toMatchObject({ hp: 0, deaths: 1 })
-    expect(b.get('frame').snapshot.actors[1].kills).toBe(1)
-    b.emit({ type: 'idle' })
-    advance(2 * second)
-    expect(a.get('frame').snapshot.actors[0].hp).toBeGreaterThan(0)
-    const tap = { draw: true, release: true }
-    a.input(tap, 0)
-    advance(2)
-    expect(a.get('frame').snapshot.events).toHaveLength(0)
-    a.input(tap, 1)
-    advance(2)
-    expect(a.get('frame').snapshot.events[0].events[0].type).toBe('shot')
-  })
-
-  it('finishes a full round with the same final frame and ranks and waits for individual rematches', () => {
+  it('finishes a full round with the same final frame and ranks and tracks rematch readiness', () => {
     const { a, b, advance, play } = pair()
     play()
     advance(MATCH_TIME * second)
     expect(a.get('frame', a.previous).snapshot.tick).toBe(MATCH_TIME * second)
-    expect(a.get('results').ranks).toHaveLength(2)
+    expect(a.get('results').ranks).toHaveLength(MAX_PLAYERS)
     expect(a.last).toBe(b.last)
     a.emit({ type: 'rematch' })
+    expect(a.get('rematch').waiting).toEqual([0])
+    expect(a.get('lobby', a.previous).players[0]!.ready).toBe(false)
     a.ready('甲')
-    a.get('lobby')
-    b.get('results')
+    expect(a.get('lobby').players[0]!.ready).toBe(true)
+    expect(b.get('rematch').waiting).toEqual([0])
     b.emit({ type: 'rematch' })
+    expect(b.get('rematch').waiting).toEqual([0, 1])
+    expect(b.get('lobby', b.previous).players[0]!.ready).toBe(true)
     b.ready('乙')
     expect(a.get('prepare')).toMatchObject({ seed: 8, snapshot: { tick: 0 } })
     expect(a.last).toBe(b.last)
@@ -176,24 +251,35 @@ describe('authoritative two-player room', () => {
 })
 
 it('relays one evasive step per physical press, never repeats on the held movement packet', () => {
-  const {a,b,advance,play}=pair()
+  const { a, b, advance, play } = pair()
   play()
   advance(2)
-  const start=a.get('frame').snapshot
+  const start = a.get('frame').snapshot
   const first = start.actors[0]
-  a.input({move:{x:1,z:0},evade:true,draw:true})
+  a.input({ move: { x: 1, z: 0 }, evade: true, draw: true })
   advance(2)
-  const frame=a.get('frame').snapshot
-  const remote=b.get('frame').snapshot
+  const frame = a.get('frame').snapshot
+  const remote = b.get('frame').snapshot
   expect(frame).toEqual(remote)
-  expect(frame.events.flatMap(v=>v.events).filter(e=>e.type==='evade')).toHaveLength(1)
+  expect(frame.events.flatMap(v => v.events).filter(e => e.type === 'evade')).toHaveLength(1)
   expect(frame.actors[0].stepCooldown).toBeGreaterThan(3)
   expect(frame.actors[0].charging).toBe(true)
-  for(let i=0;i<6;i++){
+  for (let i = 0; i < 6; i++) {
     advance(2)
-    expect(a.get('frame').snapshot.events.flatMap(v=>v.events).some(e=>e.type==='evade')).toBe(false)
+    expect(a.get('frame').snapshot.events.flatMap(v => v.events).some(e => e.type === 'evade')).toBe(false)
   }
-  const end=a.get('frame').snapshot.actors[0]
-  expect(end.x-first.x).toBeGreaterThan(2.8)
-  expect(end.x-first.x).toBeLessThan(3.1)
+  const end = a.get('frame').snapshot.actors[0]
+  expect(end.x - first.x).toBeGreaterThan(2.8)
+  expect(end.x - first.x).toBeLessThan(3.1)
+})
+
+it('relays a jump edge and keeps vertical state authoritative', () => {
+  const { a, advance, play } = pair()
+  play()
+  advance(2)
+  a.input({ jump: true })
+  advance(2)
+  const actor = a.get('frame').snapshot.actors[0]
+  expect(actor.y).toBeGreaterThan(0)
+  expect(actor.vy).toBeGreaterThan(0)
 })

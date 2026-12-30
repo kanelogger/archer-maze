@@ -132,7 +132,7 @@ export class StandingsDock {
 // A low aim can move the name anchor above the screen even though
 // the eyes are still visible between the timer and the minimap.
 export function nearHead(actor: Actor, project: Project, height: number): Rect | undefined {
-  const at = (fraction: number) => project({ x: actor.x, y: actor.height * fraction, z: actor.z })
+  const at = (fraction: number) => project({ x: actor.x, y: actor.y + actor.height * fraction, z: actor.z })
   const eyes = at(.89)
   if (!eyes || eyes.y > height * .57) return
   const neck = at(.75)
@@ -141,7 +141,7 @@ export function nearHead(actor: Actor, project: Project, height: number): Rect |
 }
 
 export function clippedOpponent(actor: Actor, project: Project, width: number, height: number): Rect | undefined {
-  const at = (y: number) => project({ x: actor.x, y: actor.height * y, z: actor.z })
+  const at = (y: number) => project({ x: actor.x, y: actor.y + actor.height * y, z: actor.z })
   const chest = at(.7), waist = at(.39)
   const visible = chest ?? waist
   if (!visible || visible.x < width * .62) return
@@ -157,7 +157,7 @@ export function clippedOpponent(actor: Actor, project: Project, width: number, h
 // beside the hood. The rig omits this silhouette when its arm fully retracts.
 export function playerSilhouette(player: Actor, project: Project, arm: number, height: number): Rect[] {
   if (!player.hp || arm < 0.45 * player.scale) return []
-  const at = (h: number) => project({ x: player.x, y: h * player.scale, z: player.z })
+  const at = (h: number) => project({ x: player.x, y: player.y + h * player.scale, z: player.z })
   const hood = at(1.9),
     chest = at(1.34),
     neck = at(1.55) ?? chest ?? hood
@@ -229,7 +229,7 @@ export function crossingTarget(
   const target = visible.find(({ id, range }) => {
     const a = game.actors[id]
     if (!a.hp || range >= VISION) return false
-    const y = clamp(hit.y, a.radius, a.height - a.radius)
+    const y = a.y + clamp(hit.y - a.y, a.radius, a.height - a.radius)
     return (hit.x - a.x) ** 2 + (hit.z - a.z) ** 2 + (hit.y - y) ** 2 <= a.radius ** 2 + 1e-6
   })
   if (!target) return
@@ -244,7 +244,7 @@ export function crossingTarget(
     const side = Math.abs((a.x - hit.x) * dir.z - (a.z - hit.z) * dir.x)
     if (side > a.radius * (tracking ? 0.88 : 0.68)) continue
     const y = hit.y - (ahead + behind) * Math.tan(player.pitch)
-    if (y < 0 || y > a.height || !hasLineOfSight(game.maze, player, a)) continue
+    if (y < a.y || y > a.y + a.height || !hasLineOfSight(game.maze, player, a)) continue
     const axis = project({ x: a.x, y, z: a.z })
     const edge = project({ x: a.x, y: y - a.radius * 0.5, z: a.z })
     if (axis && edge && Math.abs(edge.y - axis.y) > height * (tracking ? 0.058 : 0.073)) return target.id
@@ -467,7 +467,6 @@ const panel = `
   <div class="nameplates"></div>
   <section class="vitals">
     <div class="hearts glass"></div>
-    <div class="step-meter" hidden><span>闪步</span><i><b></b></i><em></em></div>
     <div class="goal-tip glass"></div>
     <div class="buffs"></div>
     <div class="feed"></div>
@@ -489,6 +488,13 @@ const panel = `
       <div class="ranks"></div>
     </div>
   </aside>
+  <div class="step-meter glass" hidden role="status" aria-label="闪步冷却">
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <circle class="step-track" cx="24" cy="24" r="20" pathLength="1"/>
+      <circle class="step-fill" cx="24" cy="24" r="20" pathLength="1"/>
+    </svg>
+    <em></em><span>闪步</span>
+  </div>
   ${'<div class="damage-arc" hidden><svg viewBox="-50 -50 100 100"><path d="M-19 -39 Q0 -50 19 -39 Q0 -44 -19 -39"/></svg></div>'.repeat(arcLimit)}
   <div class="crosshair">
     <svg viewBox="-30 -30 60 60">
@@ -755,7 +761,7 @@ export class HudOverlay {
     const heads: Rect[] = []
     for (const actor of ranks) {
       if (!actor.id || !actor.hp || !hasLineOfSight(this.game.maze, player, actor)) continue
-      const p = project({ x: actor.x, y: actor.height + 0.13 * actor.scale, z: actor.z })
+      const p = project({ x: actor.x, y: actor.y + actor.height + 0.13 * actor.scale, z: actor.z })
       const range = distance(player, actor)
       if (range < 5 * actor.scale && player.hp) {
         const head = nearHead(actor, project, innerHeight)
@@ -772,7 +778,7 @@ export class HudOverlay {
       }
       points.push({ ...p, range, id: actor.id })
       if (short || p.x > innerWidth * 0.62) {
-        const waist = project({ x: actor.x, y: actor.height * 0.39, z: actor.z })
+        const waist = project({ x: actor.x, y: actor.y + actor.height * 0.39, z: actor.z })
         const span = waist ? Math.abs(waist.y - p.y) : innerHeight * 0.35
         const w = Math.max(9, span * 0.38)
         const body = { left: p.x - w, right: p.x + w, top: p.y, bottom: p.y + span }
@@ -780,7 +786,7 @@ export class HudOverlay {
         if (p.x + w > innerWidth * 0.65) {
           // A clear waist is insufficient for docking. Include the legs,
           // allowing for lateral perspective between the head and boots.
-          const boot = project({ x: actor.x, y: 0, z: actor.z })
+          const boot = project({ x: actor.x, y: actor.y, z: actor.z })
           if (range < 4 * actor.scale) body.bottom = boot?.y ?? innerHeight
           lowerBodies.push({
             left: Math.min(p.x, boot?.x ?? p.x) - w,
@@ -825,7 +831,7 @@ export class HudOverlay {
       this.tipBounds = this.node('.goal-tip').getBoundingClientRect()
       this.timerBounds = this.node('.score').getBoundingClientRect()
       this.radarBounds = this.node('.radar').getBoundingClientRect()
-      this.panels = ['.vitals', '.notices', '.life-status', '.fallback']
+      this.panels = ['.vitals', '.notices', '.life-status', '.fallback', '.step-meter']
         .map((s) => this.node(s).getBoundingClientRect())
         .filter((r) => r.width && r.height)
       if (short) this.hintSize = warning.getBoundingClientRect()
@@ -924,8 +930,8 @@ export class HudOverlay {
     const hide=!p.hp || (!remaining && (this.game.time-this.stepReadyAt>.6 || this.game.time<this.stepReadyAt-.1))
     if(step.hidden!==hide)step.hidden=hide
     if(!hide) {
-      const fraction=1-remaining/stepCooldown
-      this.node('.step-meter b').style.transform='scaleX('+clamp(fraction,0,1)+')'
+      step.style.setProperty('--step',String(clamp(1-remaining/stepCooldown,0,1)))
+      step.classList.toggle('ready',remaining<=0)
       this.html('.step-meter em',remaining?(Math.ceil(remaining*10)/10).toFixed(1)+' s':'就绪')
     }
     const key = [

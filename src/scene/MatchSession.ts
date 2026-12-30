@@ -7,6 +7,7 @@ import { STEP } from '../config/balance'
 import { ShoulderCamera } from './ShoulderCamera'
 import { Batch } from './Batch'
 import { WorldScene } from './WorldScene'
+import { QUALITY_PROFILES, type QualityProfile } from './Quality'
 import { Presentation } from './Presentation'
 import { HudOverlay } from '../ui/HudOverlay'
 import type { Controls } from './Controls'
@@ -38,6 +39,7 @@ export class MatchSession {
     staged = false,
     playerRole: Role = 'archer',
     readonly game = new GameSimulation(seed, false, playerRole),
+    private quality: QualityProfile = QUALITY_PROFILES.high,
   ) {
     this.constructed = !staged
     this.prepared = !staged
@@ -50,12 +52,17 @@ export class MatchSession {
     try {
       this.view = new ShoulderCamera(this.scene, this.game.maze)
       this.view.update(this.game.actors[0], 0)
-      this.world = new WorldScene(this.scene, this.game, seed, staged)
+      this.world = new WorldScene(this.scene, this.game, seed, staged, false, quality)
     } catch (error) {
       this.meter.dispose()
       this.scene.dispose()
       throw error
     }
+  }
+
+  setQuality(quality: QualityProfile): void {
+    this.quality = quality
+    this.world.setQuality(quality)
   }
 
   setPlayerRole(role: Role): void {

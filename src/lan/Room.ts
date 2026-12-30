@@ -2,8 +2,11 @@ import { STEP } from '../config/balance'
 import { cancelDraw } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
 import { clamp } from '../core/math'
-import type { Actor, Command } from '../core/types'
-import { NAME_PATTERN, type ClientMessage, type Player, type ServerMessage, type Snapshot } from './protocol'
+import type { Actor, Command, Role } from '../core/types'
+import {
+  MAX_PLAYERS, NAME_PATTERN,
+  type ClientMessage, type Player, type Seat, type ServerMessage, type Snapshot,
+} from './protocol'
 
 export interface Peer {
   send(text: string): unknown
@@ -11,7 +14,8 @@ export interface Peer {
 }
 
 const SECOND = Math.round(1 / STEP)
-const SEATS = [0, 1] as const
+const SEATS: Seat[] = Array.from({ length: MAX_PLAYERS }, (_, seat) => seat)
+const ROLE_OTHER: Record<Role, Role> = { archer: 'assassin', assassin: 'archer' }
 
 function send(peer: Peer, message: ServerMessage) {
   peer.send(JSON.stringify(message))
@@ -33,6 +37,7 @@ function commandFrom(data: Omit<Command, 'camera'>): Command | undefined {
     held: data.held === true,
     cancel: data.cancel === true,
     evade: data.evade === true,
+    jump: data.jump === true,
   }
 }
 
@@ -44,12 +49,12 @@ class InputBuffer {
   push(command: Command, tick: number) {
     // Keep quick taps and cancellations in order even if several packets arrive
     // in one tick. Never build up a queue of old movement or camera samples.
-    if (command.pressed || command.release || command.cancel || command.evade) {
+    if (command.pressed || command.release || command.cancel || command.evade || command.jump) {
       if (this.edges.length >= 8) return
       this.edges.push(command)
     }
     this.latest = {
-      ...command, pressed: false, release: false, cancel: false, evade: false,
+      ...command, pressed: false, release: false, cancel: false, evade: false, jump: false,
       draw: command.draw && !command.release && !command.cancel,
     }
     this.expires = tick + SECOND / 2
@@ -68,7 +73,7 @@ class InputBuffer {
 }
 
 interface Client {
-  player: Player
+  player: { name: string; role: Role; ready: boolean; locked: boolean }
   peer: Peer
   loaded: boolean
   inResults: boolean
@@ -80,6 +85,7 @@ interface Match {
   loading: number
   countdown: number
   events: Snapshot['events']
+  loaded: Set<Seat>
 }
 
 // Snapshots are encoded synchronously before the next simulation tick.
@@ -88,22 +94,52 @@ function snapshot({ game, events }: Match): Snapshot {
   return { tick, actors, arrows, crystals, orbs, events }
 }
 
-/** One room, two peers. Only step() advances the match clock, at 60 Hz. */
+/** One room, one to eight peers. Only step() advances the match clock, at 60 Hz. */
 export class Room {
-  private clients: (Client | undefined)[] = [undefined, undefined]
+  private clients: (Client | undefined)[] = Array.from({ length: MAX_PLAYERS }, () => undefined)
   private match?: Match
+  private hostSeat = 0
+  private banned: Role | null = null
 
   constructor(private nextSeed: () => number) {}
 
+  /** Host is whoever occupies the earliest still-connected seat. */
+  private seats(): Seat[] {
+    return SEATS.filter(seat => this.clients[seat])
+  }
+
+  private roster(): (Player | null)[] {
+    return this.clients.map((client, seat) => client ? {
+      name: client.player.name,
+      role: client.player.role,
+      ready: client.player.ready,
+      host: seat === this.hostSeat,
+      locked: client.player.locked,
+    } : null)
+  }
+
+  private connected(): Client[] {
+    return this.seats().map(seat => this.clients[seat]!)
+  }
+
   connect(peer: Peer) {
+    if (this.match) {
+      send(peer, { type: 'error', message: '对局进行中，请等待本局结束' })
+      peer.close(4002, '对局进行中')
+      return
+    }
     const seat = this.clients.findIndex(client => !client)
     if (seat < 0) {
-      send(peer, { type: 'error', message: '房间已满' })
+      send(peer, { type: 'error', message: '房间已满（最多 8 人）' })
       peer.close(4001, '房间已满')
       return
     }
+    if (!this.seats().length) {
+      this.hostSeat = seat
+      this.banned = null
+    }
     this.clients[seat] = {
-      peer, player: { name: '玩家' + (seat + 1), role: 'archer', ready: false },
+      peer, player: { name: '玩家' + (seat + 1), role: 'archer', ready: false, locked: false },
       loaded: false, inResults: false, input: new InputBuffer(),
     }
     this.lobby()
@@ -112,9 +148,37 @@ export class Room {
   disconnect(peer: Peer) {
     const seat = this.clients.findIndex(client => client?.peer === peer)
     if (seat < 0) return
+    const leaving = this.clients[seat]!
     this.clients[seat] = undefined
-    this.reset()
-    this.lobby('对手已离开，等待新玩家加入')
+    const left = leaving.player.name
+    const wasHost = this.hostSeat === seat
+    if (wasHost) this.hostSeat = this.seats()[0] ?? 0
+    if (!this.seats().length) {
+      this.match = undefined
+      this.hostSeat = 0
+      this.banned = null
+      return
+    }
+    const match = this.match
+    if (match) {
+      if (match.loading || match.countdown) {
+        this.reset()
+        this.lobby(`${left} 已离开，本局取消`)
+        return
+      }
+      // The match is already running: let a bot finish the abandoned seat.
+      match.game.abandon(seat)
+      match.loaded.delete(seat)
+      leaving.input.clear()
+      return
+    }
+    if (leaving.inResults) {
+      this.announceRematch()
+      if (!this.connected().some(client => client.inResults)) this.lobby(`${left} 已离开`)
+      return
+    }
+    const hostChanged = wasHost ? `，${this.clients[this.hostSeat]!.player.name} 成为新一任房主` : ''
+    this.lobby(`${left} 已离开${hostChanged}`)
   }
 
   private reset(inResults = false) {
@@ -128,16 +192,74 @@ export class Room {
   }
 
   private lobby(notice?: string) {
-    const players = this.clients.map(client => client?.player ?? null)
-    for (const seat of SEATS) {
-      const client = this.clients[seat]
-      if (client && !client.inResults) send(client.peer, { type: 'lobby', seat, players, notice })
+    const players = this.roster()
+    for (const seat of this.seats()) {
+      const client = this.clients[seat]!
+      if (client.inResults) continue
+      send(client.peer, { type: 'lobby', seat, players, banned: this.banned, notice })
     }
+  }
+
+  private announceRematch() {
+    const waiting = this.seats().filter(seat => !this.clients[seat]!.inResults)
+    this.broadcast({ type: 'rematch', waiting })
   }
 
   private broadcast(message: ServerMessage) {
     const text = JSON.stringify(message)
     for (const client of this.clients) client?.peer.send(text)
+  }
+
+  private start() {
+    const humans = this.clients.map(client => client ? {
+      name: client.player.name, role: client.player.role,
+    } : null)
+    const players = this.roster().filter((player): player is Player => player !== null)
+    const seed = this.nextSeed()
+    const game = new GameSimulation(seed, false, 'archer', humans)
+    this.match = { game, loading: 45 * SECOND, countdown: 3 * SECOND, events: [], loaded: new Set() }
+    this.broadcast({ type: 'prepare', seed, players, snapshot: snapshot(this.match) })
+  }
+
+  private draft(seat: Seat, message: Extract<ClientMessage, { type: 'ban' | 'assign' }>) {
+    const client = this.clients[seat]!
+    if (seat !== this.hostSeat) {
+      send(client.peer, { type: 'error', message: '只有房主可以禁用或分配职业' })
+      return false
+    }
+    if (message.type === 'ban') {
+      const role = message.role
+      if (role !== null && role !== 'archer' && role !== 'assassin') return false
+      this.banned = role
+      if (role) {
+        for (const other of this.connected()) {
+          if (other.player.role === role) {
+            other.player.role = ROLE_OTHER[role]
+            other.player.ready = false
+          }
+        }
+      }
+      // The host is drafting, not readying: make them confirm the setup.
+      client.player.ready = false
+      return true
+    }
+    const target = this.clients[message.seat]
+    const role = message.role
+    if (!target || (role !== null && role !== 'archer' && role !== 'assassin')) return false
+    if (role !== null && role === this.banned) {
+      send(client.peer, { type: 'error', message: '该职业已被禁用' })
+      return false
+    }
+    if (role === null) {
+      target.player.locked = false
+    } else {
+      if (target.player.role !== role) target.player.ready = false
+      target.player.role = role
+      target.player.locked = true
+    }
+    if (target !== client) target.player.ready = false
+    client.player.ready = false
+    return true
   }
 
   receive(peer: Peer, raw: string) {
@@ -157,39 +279,53 @@ export class Room {
       if (client.inResults) {
         if (message.type !== 'rematch') return
         client.inResults = false
-      } else if (message.type === 'ready') {
+        this.lobby()
+        this.announceRematch()
+        return
+      }
+      if (message.type === 'ban' || message.type === 'assign') {
+        if (this.draft(seat, message)) this.lobby()
+        return
+      }
+      if (message.type === 'ready') {
         const name = typeof message.name === 'string' ? message.name.trim() : ''
-        const role = message.role
-        if (!NAME_PATTERN.test(name) || (role !== 'archer' && role !== 'assassin')) {
+        if (!NAME_PATTERN.test(name)) {
           send(peer, { type: 'error', message: '请检查昵称和职业' })
           return
         }
-        const opponent = this.clients[1 - seat]?.player
-        if (opponent?.ready && opponent.name === name) {
-          send(peer, { type: 'error', message: '对手已使用这个昵称，请换一个' })
+        const role = client.player.locked ? client.player.role : message.role
+        if (role !== 'archer' && role !== 'assassin') {
+          send(peer, { type: 'error', message: '请检查昵称和职业' })
           return
         }
-        client.player = { name, role, ready: true }
+        if (role === this.banned) {
+          send(peer, { type: 'error', message: '该职业已被房主禁用，请换一个' })
+          return
+        }
+        if (this.seats().some(other => other !== seat && this.clients[other]!.player.name === name)) {
+          send(peer, { type: 'error', message: '已有玩家使用这个昵称，请换一个' })
+          return
+        }
+        client.player = { ...client.player, name, role, ready: true }
       } else if (message.type === 'unready') {
         client.player.ready = false
       } else return
       this.lobby()
-      const [first, second] = this.clients
-      if (first?.player.ready && second?.player.ready) {
-        const players = [first.player, second.player]
-        const seed = this.nextSeed()
-        const game = new GameSimulation(seed, false, 'archer', players)
-        this.match = { game, loading: 45 * SECOND, countdown: 3 * SECOND, events: [] }
-        this.broadcast({ type: 'prepare', seed, players, snapshot: snapshot(this.match) })
-      }
+      const connected = this.connected()
+      if (connected.length && connected.every(other => other.player.ready)) this.start()
       return
     }
     if (match.loading && message.type === 'loaded') {
+      if (client.loaded) return
       client.loaded = true
-      if (this.clients.every(c => c?.loaded)) {
+      match.loaded.add(seat)
+      this.broadcast({ type: 'loading', loaded: [...match.loaded].sort((a, b) => a - b) })
+      const connected = this.connected()
+      if (connected.every(other => other.loaded)) {
         match.loading = 0
         this.broadcast({ type: 'countdown', seconds: match.countdown / SECOND })
       }
+      return
     }
     if (match.countdown) return
     const actor = match.game.actors[seat]
@@ -206,7 +342,7 @@ export class Room {
     if (match.loading) {
       if (!--match.loading) {
         this.reset()
-        this.lobby('加载超时，请双方重新准备')
+        this.lobby('加载超时，请重新准备')
       }
       return
     }

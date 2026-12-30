@@ -26,7 +26,7 @@ export function smooth(value: number) {
 // past the tangent to a wall. Slide the lens along the wall first, shortening
 // the tangential component progressively as the intended orbit turns into it.
 // This is a function of the current aim, including on the tick of a release.
-function slideBoom(maze: Maze, start: Vec3, goal: Vec3, dx: number, dz: number, scale: number) {
+function slideBoom(maze: Maze, start: Vec3, goal: Vec3, dx: number, dz: number, scale: number, ceiling: number) {
   const ux = goal.x - start.x,
     uz = goal.z - start.z
   const length = Math.hypot(ux, uz)
@@ -108,7 +108,7 @@ function slideBoom(maze: Maze, start: Vec3, goal: Vec3, dx: number, dz: number, 
   const lens = {
     x: start.x + x,
     z: start.z + z,
-    y: Math.min(CAMERA_CEILING, start.y + (goal.y - start.y) * (span / length) + lift),
+    y: Math.min(ceiling, start.y + (goal.y - start.y) * (span / length) + lift),
   }
   // A slide can approach a second wall. Enforce the hard stop this frame.
   return sweep(maze, start, lens, [], -1, Math.max(0, guard))?.point ?? lens
@@ -116,10 +116,11 @@ function slideBoom(maze: Maze, start: Vec3, goal: Vec3, dx: number, dz: number, 
 
 export function cameraPose(maze: Maze, actor: Actor, arm: number, dt: number) {
   const { x, z, yaw, scale } = actor
+  const lift = actor.y
   const death = actor.hp ? 0 : Math.min(1, (RESPAWN - actor.respawn) / 0.68)
   const pitch = clamp(actor.pitch, (-40 * Math.PI) / 180, (25 * Math.PI) / 180) * (1 - death) - death * 0.4
   const { x: dx, z: dz } = forward(yaw)
-  const start = { x, y: 1.43 * scale, z }
+  const start = { x, y: lift + 1.43 * scale, z }
   const tilt = (actor.role === 'assassin' ? assassinFramingAngle : framingAngle) - pitch
   const mid = actor.height / 2
   // Approach the player as we look down or grow. This preserves the framing
@@ -130,9 +131,9 @@ export function cameraPose(maze: Maze, actor: Actor, arm: number, dt: number) {
   const goal = {
     x: x - dx * back + dz * side,
     z: z - dz * back - dx * side,
-    y: clamp(mid + Math.sin(tilt) * radius + death * 0.65, 0.3, CAMERA_CEILING),
+    y: clamp(lift + mid + Math.sin(tilt) * radius + death * 0.65, lift + 0.3, lift + CAMERA_CEILING),
   }
-  const stop = slideBoom(maze, start, goal, dx, dz, scale)
+  const stop = slideBoom(maze, start, goal, dx, dz, scale, lift + CAMERA_CEILING)
   const vx = stop.x - x,
     vy = stop.y - start.y,
     vz = stop.z - z
@@ -154,10 +155,10 @@ export function cameraPose(maze: Maze, actor: Actor, arm: number, dt: number) {
     const drop = -depth * Math.tan(pitch) + distance * 0.035
     const weight = clamp((SHOULDER - sideGap) / (SHOULDER - 0.18), 0, 1)
     const allowed = smooth((distance / scale - 0.48) / (FIRST_PERSON - 0.48))
-    lensY = Math.min(CAMERA_CEILING, lensY + Math.max(0, hood + drop - lensY) * smooth(weight) * allowed)
+    lensY = Math.min(lift + CAMERA_CEILING, lensY + Math.max(0, lift + hood + drop - lensY) * smooth(weight) * allowed)
     // Solve the safe depth for the reticle cone at the ceiling, then
     // blend depths. This stays continuous even when aiming nearly level.
-    if (hood + drop > CAMERA_CEILING) {
+    if (lift + hood + drop > lift + CAMERA_CEILING) {
       reach = 1 - weight * allowed * (1 - (CAMERA_CEILING - hood) / drop)
     }
   }

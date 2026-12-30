@@ -403,7 +403,7 @@ export class BotController {
   update(game: GameSimulation): Map<number, Command> {
     const commands = new Map<number, Command>()
     for (const bot of game.actors) {
-      if (!game.allBots && bot.id === 0) continue
+      if (!game.allBots && game.isHuman(bot.id)) continue
       if (bot.hp <= 0) {
         this.brains.delete(bot.id)
         continue

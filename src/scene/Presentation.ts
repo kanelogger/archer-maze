@@ -19,6 +19,7 @@ export class Presentation {
       const view = Object.assign(this.actors[actor.id], actor)
       if (!actor.hp || !last.hp || distanceSq(last, actor) > 0.25) continue
       view.x = last.x + (actor.x - last.x) * alpha
+      view.y = last.y + (actor.y - last.y) * alpha
       view.z = last.z + (actor.z - last.z) * alpha
       // Keep the human's aim responsive and identical to the release ray.
       if (actor.id) {

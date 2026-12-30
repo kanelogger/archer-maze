@@ -2,7 +2,9 @@ import type { Power } from '../core/types'
 
 export const SIZE = 19,
   CELL = 4.5,
-  WALL_HEIGHT = 3.8
+  WALL_HEIGHT = 3.8,
+  JUMP_HEIGHT = 2.2,
+  JUMP_GRAVITY = 24
 export const STEP = 1 / 60,
   MATCH_TIME = 300,
   VISION = 22

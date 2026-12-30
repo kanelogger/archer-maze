@@ -1,23 +1,36 @@
 #home.lan-home {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  padding: 2vh 5vw 9vh;
-  overflow-y: auto;
+  justify-content: center;
+  gap: clamp(8px, 1.5vh, 14px);
+  padding: clamp(10px, 2vh, 22px) 5vw;
+  overflow: hidden;
 }
 .lan-home .tools { z-index: 1 }
-.lan-home footer { bottom: 3vh }
+.lan-home footer {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  max-width: 100%;
+  padding: 6px 10px;
+  gap: 3px 0;
+  font-size: clamp(11px, 1.35vh, 14px);
+  flex-wrap: nowrap;
+}
+.lan-home footer div { padding-inline: clamp(6px, 0.75vw, 12px) }
 .lan-room {
   position: relative;
-  --gap: clamp(12px, 1.95vh, 24px);
-  width: clamp(455px, min(42vw, 68vh), 640px);
-  margin-block: auto;
+  --gap: clamp(8px, 1.35vh, 18px);
+  width: clamp(500px, min(52vw, 82vh), 760px);
   padding: var(--gap) clamp(20px, 2vw, 34px);
   background: linear-gradient(155deg, #13395aec, #04122cf2 68%);
   border: 1px solid #8bd1ff7d;
   border-radius: 20px;
   box-shadow: 0 18px 80px #01081999, inset 0 2px #a8e2ff29;
   backdrop-filter: blur(10px);
-  font-size: clamp(14px, 1.8vh, 18px);
+  font-size: clamp(13px, 1.65vh, 17px);
 }
 .lan-room header {
   display: flex;
@@ -26,19 +39,118 @@
   gap: 5%;
   text-align: center;
 }
-.lan-room h1 { width: 32%; margin: 0 }
+.lan-room h1 { width: 27%; margin: 0 }
 .lan-room h2 {
   margin: 0;
-  font-size: clamp(28px, 4.1vh, 46px);
+  font-size: clamp(24px, 3.6vh, 44px);
   text-shadow: 0 3px 0 #824107, 0 6px 12px #010b25;
 }
-.lan-room p { color: #c3daf1; margin: .5em 0 0; font-weight: 500 }
-.lan-invite, .lan-seats, .lan-roles {
+.lan-room p { color: #c3daf1; margin: .3em 0 0; font-weight: 500; font-size: .84em; line-height: 1.35 }
+.lan-invite, .lan-roles, .lan-name-row, .lan-bans {
   display: flex;
   align-items: center;
   margin-top: var(--gap);
   gap: .9em;
 }
+.lan-name-row label { flex: none }
+.lan-name-row input {
+  flex: 1;
+  padding: .42em .62em;
+  border-radius: 7px;
+  background: #010d228f;
+  border: 1px solid #6994bfa8;
+  font-size: 1.06em;
+}
+.lan-name-row small { color: var(--cyan); white-space: nowrap; font-size: .84em }
+.lan-name-row input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px }
+.lan-roster {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .3em .5em;
+  margin-top: var(--gap);
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+  container-type: inline-size;
+  container-name: roster;
+}
+.lan-slot {
+  display: flex;
+  align-items: center;
+  gap: .4em;
+  padding: .24em .45em;
+  border-radius: 7px;
+  background: #010d2280;
+  border: 1px solid #6994bf30;
+  font-size: .88em;
+  min-height: 2em;
+}
+.lan-slot.self { border-color: #8bd1ff9c; background: #0d2b4d80 }
+.lan-slot.empty { color: #8aa6c2; border-style: dashed; background: none }
+.lan-slot.ready .lan-slot-state { color: var(--accent) }
+.lan-seat-no {
+  flex: none;
+  width: 1.55em;
+  text-align: center;
+  color: #9fc4e6;
+  font: 700 .86em ui-monospace, monospace;
+}
+.lan-slot-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.lan-slot-name em {
+  margin-left: .35em;
+  padding: .06em .32em;
+  border-radius: 4px;
+  background: #1a5770b3;
+  color: var(--cyan);
+  font: 600 .78em system-ui;
+  font-style: normal;
+}
+.lan-slot-name em.host { background: #7a4a1280; color: var(--gold) }
+.lan-slot-state { flex: none; color: #b2cce7; font-size: .84em; white-space: nowrap }
+.lan-assign {
+  flex: none;
+  width: auto;
+  margin: 0;
+  padding: .1em .2em;
+  font: inherit;
+  font-size: .78em;
+  color: inherit;
+  background: #13395a;
+  border: 1px solid #6994bfa8;
+  border-radius: 5px;
+}
+.lan-assign option { background: #071930; color: #eaf6ff }
+.lan-bans {
+  gap: .55em;
+  padding: .4em .6em;
+  border-radius: 8px;
+  background: #05162e99;
+  border: 1px solid #7ddfff3d;
+  font-size: .9em;
+}
+.lan-bans > span { color: #b2cce7; margin-right: auto }
+.lan-ban {
+  color: var(--cyan);
+  padding: .3em .65em;
+  border-radius: 6px;
+  background: #1a577099;
+  font: inherit;
+  font-size: .92em;
+}
+.lan-ban[aria-pressed="true"] {
+  color: #04122c;
+  background: var(--gold);
+  text-decoration: line-through;
+}
+.lan-ban:hover { color: var(--gold) }
+.lan-ban[aria-pressed="true"]:hover { color: #04122c }
 .lan-invite {
   gap: .65em;
   padding: .45em .55em .45em 1em;
@@ -76,30 +188,7 @@
 }
 #lan-switch { background: none; padding-inline: 0 }
 .lan-invite button:enabled:hover { color: var(--gold) }
-.lan-seats > div, .lan-roles > button { flex: 1; min-width: 0 }
-.lan-seats small { color: var(--cyan); font-size: .86em }
-.lan-seats i {
-  color: var(--gold);
-  font: italic 1000 1.5em system-ui;
-  align-self: end;
-  margin-bottom: .25em;
-}
-#lan-name, #lan-peer {
-  font-size: 1.12em;
-  margin-top: .32em;
-  padding: .52em .62em;
-  line-height: 1.4;
-  border-radius: 7px;
-  background: #010d228f;
-  border: 1px solid #6994bfa8;
-}
-#lan-name:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px }
-#lan-peer {
-  border-color: #7cb6e22e;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.lan-roles > button { flex: 1; min-width: 0 }
 .lan-roles .role-card { border: 2px solid #446281; border-radius: 10px; position: relative }
 .lan-roles .role-card[aria-pressed="true"] {
   border-color: var(--accent);
@@ -121,19 +210,19 @@
 .lan-role {
   display: flex;
   align-items: center;
-  padding: .62em;
+  padding: .45em .6em;
   gap: .4em;
   color: var(--accent);
 }
 .lan-role strong { color: white; font-size: 1.18em }
 .lan-role small { margin-left: auto; font-size: .88em }
 #lan-ready {
-  margin-top: calc(var(--gap) * 1.35);
-  height: clamp(46px, 6.6vh, 74px);
-  font-size: clamp(20px, 3vh, 31px);
+  margin-top: calc(var(--gap) * 1.2);
+  height: clamp(42px, 6vh, 64px);
+  font-size: clamp(18px, 2.7vh, 29px);
 }
 #lan-ready[aria-pressed="true"] { filter: grayscale(.9); font-size: 1.28em }
-#lan-status { text-align: center; margin-top: calc(var(--gap) + 6px) }
+#lan-status { text-align: center; margin: calc(var(--gap) + 2px) 0 0; font-size: .88em }
 #lan-countdown {
   position: absolute;
   inset: 0;
@@ -148,19 +237,34 @@
 #lan-countdown.lan-waiting {
   color: #e7f7ff;
   background: #03132cd6;
-  font: 700 clamp(18px, 2.5vh, 26px) system-ui;
-  letter-spacing: .08em;
+  font: 600 clamp(16px, 2.2vh, 23px)/1.7 system-ui;
+  letter-spacing: .05em;
+  white-space: pre-line;
+  text-align: center;
 }
 .lan-dialog p { text-align: center; color: #cde4f9 }
-@media (max-height: 690px) {
-  .lan-room { --gap: 10px; padding-top: 10px }
-  .lan-room h1 { width: 25% }
-  .lan-role { padding-block: .45em }
+@container roster (max-width: 530px) {
+  .lan-slot.host { grid-column: 1 / -1 }
 }
-@media (max-width: 950px), (max-height: 590px) {
-  #home.lan-home { display: block; padding: 1.4em 1em }
-  .lan-home footer { position: static; margin-top: 3vh; flex-wrap: wrap; gap: .6em 0 }
-  .lan-room { max-width: 100% }
+@media (max-height: 700px) {
+  #home.lan-home { gap: 6px; padding-block: 8px }
+  .lan-room { --gap: 8px; padding-top: 9px; padding-bottom: 9px }
+  .lan-room h1 { width: 23% }
+  .lan-room p { display: none }
+  .lan-roles .role-art { height: auto; aspect-ratio: 4 / 1 }
+  .lan-role { padding-block: .35em }
+  .lan-home footer { font-size: 11px; padding-block: 4px }
+}
+@media (max-height: 600px) {
+  #home.lan-home { gap: 4px; padding-block: 6px }
+  .lan-room { --gap: 6px; padding-top: 6px; padding-bottom: 6px }
+  .lan-roles .role-art { height: auto; aspect-ratio: 6 / 1 }
+  .lan-home footer { font-size: 10px; padding-block: 3px }
+}
+@media (max-width: 950px) {
+  #home.lan-home { padding-inline: 14px }
+  .lan-room { width: min(100%, 760px, 82vh) }
+  .lan-home footer { flex-wrap: wrap; row-gap: 4px }
 }
 @media (max-width: 670px) {
   .lan-home .tools { position: static; justify-content: flex-end; margin-bottom: 1em }
@@ -169,6 +273,7 @@
   .lan-room header { font-size: .86em }
   .lan-room h2 { font-size: 2em }
   .lan-invite label { display: none }
-  .lan-seats { gap: .45em }
-  .lan-seats small { font-size: .75em }
+  .lan-name-row small { font-size: .75em }
+  .lan-slot { font-size: .84em }
+  .lan-slot-state { display: none }
 }

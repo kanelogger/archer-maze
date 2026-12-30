@@ -5,6 +5,7 @@ import { compareRank } from '../core/progression'
 import { Controls } from '../scene/Controls'
 import { MatchSession } from '../scene/MatchSession'
 import { primeGloves } from '../scene/ViewBow'
+import { QUALITY_PROFILES, detectTier, lowerTier, type QualityProfile } from '../scene/Quality'
 import { DuelView } from './DuelView'
 import { Lobby } from './Lobby'
 import type { ClientMessage, Seat, ServerMessage } from './protocol'
@@ -21,6 +22,9 @@ let state: 'lobby' | 'loading' | 'countdown' | 'playing' | 'menu' | 'results' | 
 let previous = 0
 let receivedAt = 0
 let sentAt = -Infinity
+let activeProfile: QualityProfile = QUALITY_PROFILES.high
+let qualityCheck = 0
+let slowSeconds = 0
 
 const lobby = new Lobby({
   send(message) {
@@ -85,7 +89,7 @@ function frame() {
       session.warmUp()
       if (session.ready) {
         loading.hidden = true
-        lobby.loading()
+        lobby.loading([seat ?? 0])
         send({ type: 'loaded' })
       }
       previous = performance.now()
@@ -96,7 +100,7 @@ function frame() {
     previous = now
     const player = game.actors[0]
     const command = state === 'playing' && player.hp ? controls.read() : undefined
-    if (command && (now - sentAt >= STEP * 1000 - 1 || command.pressed || command.release || command.cancel || command.evade)) {
+    if (command && (now - sentAt >= STEP * 1000 - 1 || command.pressed || command.release || command.cancel || command.evade || command.jump)) {
       send({ type: 'input', life: player.deaths, command })
       sentAt = now
     }
@@ -104,6 +108,24 @@ function frame() {
     session.render(dt, Math.min(1, elapsed / (2 * STEP)), command
       ? self => game.preview(self, command, elapsed)
       : undefined)
+    if (state === 'playing' && now - qualityCheck >= 1000) {
+      qualityCheck = now
+      const fps = session.stats().fps
+      if (fps > 0 && fps < 45) {
+        slowSeconds++
+        if (slowSeconds >= 3) {
+          const next = lowerTier(activeProfile.tier)
+          if (next) {
+            activeProfile = QUALITY_PROFILES[next]
+            engine?.setHardwareScalingLevel(1 / activeProfile.renderScale)
+            session.setQuality(activeProfile)
+          }
+          slowSeconds = 0
+        }
+      } else {
+        slowSeconds = 0
+      }
+    }
   } catch (error) {
     failed(error)
   }
@@ -118,15 +140,22 @@ function receive(message: ServerMessage) {
       state = 'lobby'
       lobby.lobby(message)
       break
+    case 'loading':
+      if (state === 'loading') lobby.loading(message.loaded)
+      break
     case 'prepare': {
       if (seat === undefined) return
       state = 'loading'
       lobby.playing()
       loading.hidden = false
       engine ??= new Engine(canvas, true, { stencil: true, audioEngine: false })
+      activeProfile = QUALITY_PROFILES[detectTier(engine.getGlInfo().renderer)]
+      qualityCheck = 0
+      slowSeconds = 0
+      engine.setHardwareScalingLevel(1 / activeProfile.renderScale)
       engine.resize()
       const game = new DuelView(message.seed, seat, message.snapshot)
-      const session = new MatchSession(message.seed, engine, controls, sound, true, game.actors[0].role, game)
+      const session = new MatchSession(message.seed, engine, controls, sound, true, game.actors[0].role, game, activeProfile)
       duel = { game, session }
       session.start(false)
       engine.runRenderLoop(frame)
@@ -165,6 +194,9 @@ function receive(message: ServerMessage) {
       duel.session.stop()
       sound.end(message.ranks[0].id === duel.game.seat && compareRank(message.ranks[0], message.ranks[1]) !== 0)
       lobby.results(message.ranks, duel.game.seat)
+      break
+    case 'rematch':
+      if (state === 'results') lobby.rematch(message.waiting)
       break
     case 'error':
       if (seat !== undefined && state === 'lobby') lobby.notice(message.message)

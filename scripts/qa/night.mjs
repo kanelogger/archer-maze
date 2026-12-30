@@ -295,7 +295,7 @@ async function counter() {
     return { deflected:__debug.game.history.deflections,hit:__debug.game.history.returnHits, own:p.hp,rival:q.hp }
   })
   await page.keyboard.down('d')
-  await page.keyboard.press('Space')
+  await page.keyboard.press('Shift')
   await settle(7)
   await screen('advance')
   await settle(6)

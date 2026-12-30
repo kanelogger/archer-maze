@@ -4,7 +4,7 @@ import { compareRank } from '../core/progression'
 import type { Actor, Role } from '../core/types'
 import { media } from '../media'
 import { icon } from '../ui/icons'
-import { NAME_PATTERN, type ClientMessage, type ServerMessage } from './protocol'
+import { MAX_PLAYERS, NAME_PATTERN, type ClientMessage, type Player, type ServerMessage } from './protocol'
 import './lobby.css'
 
 interface Actions {
@@ -32,6 +32,12 @@ export class Lobby {
   private address: HTMLInputElement
   private ready: HTMLButtonElement
   private status: HTMLElement
+  private roster: HTMLElement
+  private bans: HTMLElement
+  private count: HTMLElement
+  private players: (Player | null)[] = Array.from({ length: MAX_PLAYERS }, () => null)
+  private seat = 0
+  private banned: Role | null = null
   private role: Role = 'archer'
   private muted = false
 
@@ -47,7 +53,7 @@ export class Lobby {
     this.form.style.setProperty('--portraits', `url("${new URL(media('/art/roles.webp'), document.baseURI).href}")`)
     this.form.innerHTML = `
       <header><div><h2>局域网对决</h2>
-        <p>1 对 1 · ${MATCH_TIME / 60} 分钟 · 经验最高者获胜</p>
+        <p>${MAX_PLAYERS} 人混战 · 至少 1 人即可开局 · ${MATCH_TIME / 60} 分钟 · 经验最高者获胜</p>
       </div></header>
       <div class="lan-invite">
         <label for="lan-address">邀请链接</label>
@@ -55,14 +61,16 @@ export class Lobby {
         <button type="button" id="lan-switch" hidden>切换</button>
         <button type="button" id="lan-copy" disabled>复制</button>
       </div>
-      <div class="lan-seats">
-        <div><label for="lan-name">你的昵称 <small id="lan-self"></small></label>
-          <input id="lan-name" maxlength="10" autocomplete="off" spellcheck="false" disabled>
-        </div>
-        <i>VS</i>
-        <div><div class="lan-label">对手 <small id="lan-peer-state"></small></div>
-          <div id="lan-peer">等待加入</div>
-        </div>
+      <div class="lan-name-row">
+        <label for="lan-name">你的昵称</label>
+        <input id="lan-name" maxlength="10" autocomplete="off" spellcheck="false" disabled>
+        <small id="lan-count"></small>
+      </div>
+      <div class="lan-roster" id="lan-roster" role="list" aria-label="房间成员"></div>
+      <div class="lan-bans" id="lan-bans" hidden>
+        <span>房主禁用职业</span>
+        <button type="button" class="lan-ban" data-ban="archer" aria-pressed="false">弓箭手</button>
+        <button type="button" class="lan-ban" data-ban="assassin" aria-pressed="false">刺客</button>
       </div>
       <div class="lan-roles" role="group" aria-label="你的职业">
         ${roleCard('archer', '远程蓄力')}${roleCard('assassin', '双刃近战')}
@@ -75,12 +83,29 @@ export class Lobby {
     this.address = this.form.querySelector('#lan-address')!
     this.ready = this.form.querySelector('#lan-ready')!
     this.status = this.form.querySelector('#lan-status')!
+    this.roster = this.form.querySelector('#lan-roster')!
+    this.bans = this.form.querySelector('#lan-bans')!
+    this.count = this.form.querySelector('#lan-count')!
     this.name.onfocus = () => this.name.select()
     this.name.oninput = () => this.name.setCustomValidity('')
     this.address.onclick = () => this.address.select()
     this.form.querySelector<HTMLButtonElement>('#lan-copy')!.onclick = () => void this.copyInvite()
     for (const btn of this.form.querySelectorAll<HTMLButtonElement>('[data-role]')) {
-      btn.onclick = () => this.selectRole(btn.dataset.role as Role)
+      btn.onclick = () => {
+        if (!btn.disabled) this.selectRole(btn.dataset.role as Role)
+      }
+    }
+    this.bans.onclick = (event) => {
+      const btn = (event.target as Element).closest<HTMLButtonElement>('[data-ban]')
+      if (!btn || !this.isHost()) return
+      const role = btn.dataset.ban as Role
+      this.actions.send({ type: 'ban', role: this.banned === role ? null : role })
+    }
+    this.roster.onchange = (event) => {
+      const select = (event.target as Element).closest<HTMLSelectElement>('select[data-assign]')
+      if (!select || !this.isHost()) return
+      const role = select.value ? select.value as Role : null
+      this.actions.send({ type: 'assign', seat: Number(select.dataset.assign), role })
     }
     this.form.onsubmit = (event) => {
       event.preventDefault()
@@ -123,8 +148,15 @@ export class Lobby {
     }
     document.addEventListener('fullscreenchange', () => this.tools())
     this.tools()
-    this.selectRole('archer')
     this.home.hidden = false
+  }
+
+  private self() {
+    return this.players[this.seat]
+  }
+
+  private isHost() {
+    return this.self()?.host === true
   }
 
   private tools() {
@@ -153,7 +185,7 @@ export class Lobby {
   setAddresses(urls: string[]) {
     let index = 0
     this.address.value = urls[0] ?? ''
-    this.address.placeholder = '未找到局域网地址'
+    this.address.placeholder = urls.length ? '' : '未找到局域网地址'
     this.form.querySelector<HTMLButtonElement>('#lan-copy')!.disabled = !urls.length
     const cycle = this.form.querySelector<HTMLButtonElement>('#lan-switch')!
     cycle.hidden = urls.length < 2
@@ -179,33 +211,115 @@ export class Lobby {
     setTimeout(() => { button.textContent = '复制' }, 1800)
   }
 
-  lobby({ seat, players, notice }: Extract<ServerMessage, { type: 'lobby' }>) {
+  private renderRoster() {
+    const host = this.isHost()
+    const fragment = document.createDocumentFragment()
+    this.players.forEach((player, seat) => {
+      const row = document.createElement('div')
+      row.className = 'lan-slot'
+      row.setAttribute('role', 'listitem')
+      row.classList.toggle('self', seat === this.seat)
+      row.classList.toggle('host', player?.host === true)
+      row.classList.toggle('empty', !player)
+      row.classList.toggle('ready', player?.ready === true)
+      const number = document.createElement('span')
+      number.className = 'lan-seat-no'
+      number.textContent = String(seat + 1)
+      row.append(number)
+      if (!player) {
+        const name = document.createElement('span')
+        name.className = 'lan-slot-name'
+        name.textContent = '空闲席位 · 等待加入'
+        row.append(name)
+      } else {
+        const name = document.createElement('span')
+        name.className = 'lan-slot-name'
+        name.textContent = player.name
+        if (seat === this.seat) {
+          const you = document.createElement('em')
+          you.textContent = '你'
+          name.append(you)
+        }
+        if (player.host) {
+          const badge = document.createElement('em')
+          badge.className = 'host'
+          badge.textContent = '房主'
+          name.append(badge)
+        }
+        const state = document.createElement('span')
+        state.className = 'lan-slot-state'
+        state.textContent = `${roleName[player.role]} · ${player.ready ? '已准备' : player.locked ? '房主分配' : '选择中'}`
+        row.append(name, state)
+        if (host) {
+          const select = document.createElement('select')
+          select.className = 'lan-assign'
+          select.dataset.assign = String(seat)
+          select.ariaLabel = `分配 ${player.name} 的职业`
+          for (const [value, label] of [['', '自选'], ['archer', roleName.archer], ['assassin', roleName.assassin]] as const) {
+            const option = document.createElement('option')
+            option.value = value
+            option.textContent = label
+            option.disabled = value !== '' && value === this.banned
+            select.append(option)
+          }
+          select.value = player.locked ? player.role : ''
+          row.append(select)
+        }
+      }
+      fragment.append(row)
+    })
+    this.roster.replaceChildren(fragment)
+    const joined = this.players.filter((player): player is Player => player !== null)
+    const ready = joined.filter(player => player.ready).length
+    this.count.textContent = `已加入 ${joined.length}/${MAX_PLAYERS} · 已准备 ${ready}/${joined.length}`
+    this.bans.hidden = !host
+    this.bans.setAttribute('aria-label', `房主禁用职业，当前${this.banned ? '禁用' + roleName[this.banned] : '未禁用'}`)
+    for (const button of this.bans.querySelectorAll<HTMLButtonElement>('[data-ban]')) {
+      button.ariaPressed = String(button.dataset.ban === this.banned)
+      button.disabled = !host
+      button.title = button.ariaPressed === 'true' ? '点击解除禁用' : '点击禁用该职业'
+    }
+  }
+
+  private nameOf(seat: number) {
+    return this.players[seat]?.name ?? `席位 ${seat + 1}`
+  }
+
+  lobby({ seat, players, banned, notice }: Extract<ServerMessage, { type: 'lobby' }>) {
     this.counter.hidden = true
     this.panel.close()
     this.home.hidden = false
+    this.seat = seat
+    this.players = players
+    this.banned = banned
     const self = players[seat]!
-    const peer = players[1 - seat]
     if (!this.name.defaultValue) this.name.defaultValue = self.name
-    if (self.ready) {
+    if (self.ready || self.locked) {
       this.name.value = self.name
       this.selectRole(self.role)
+    } else if (banned && this.role === banned) {
+      // A newly banned role overrides the pending pick; only the other remains legal.
+      this.selectRole(banned === 'archer' ? 'assassin' : 'archer')
     }
     this.name.disabled = self.ready
     this.ready.disabled = false
     this.ready.ariaPressed = String(self.ready)
     this.ready.querySelector('span')!.textContent = self.ready ? '取消准备' : '准备对战'
     for (const button of this.form.querySelectorAll<HTMLButtonElement>('[data-role]')) {
-      button.disabled = self.ready
+      button.disabled = self.ready || self.locked || button.dataset.role === banned
+      button.title = button.dataset.role === banned ? '房主已禁用该职业' : self.locked ? '职业已由房主分配' : ''
     }
-    this.form.querySelector('#lan-self')!.textContent = self.ready ? '已准备' : ''
-    this.form.querySelector('#lan-peer')!.textContent = peer?.name ?? '等待加入…'
-    this.form.querySelector('#lan-peer-state')!.textContent = peer?.ready
-      ? roleName[peer.role] + ' · 已准备'
-      : peer ? '选择中' : ''
+    this.renderRoster()
+    const joined = players.filter((player): player is Player => player !== null)
+    const others = joined.filter(player => !player.ready && player !== self)
     this.notice(notice ?? (
-      !peer ? '请好友在同一局域网内打开邀请链接'
-        : self.ready ? '已准备，等待对手准备'
-        : peer.ready ? '对手已准备，点击准备即可开战' : '双方准备后自动开战'
+      !self.ready
+        ? self.host
+          ? `你是房主 · 至少 1 人即可开局，空缺席位由电脑补足${banned ? ` · 已禁用${roleName[banned]}` : ''}`
+          : '选择职业后点击准备，等待房主开始'
+        : others.length
+          ? `等待 ${others.map(player => player.name).join('、')} 准备`
+          : '已准备，等待开局'
     ))
   }
 
@@ -213,11 +327,29 @@ export class Lobby {
     this.status.textContent = message
   }
 
-  loading() {
+  loading(loaded: number[]) {
     this.playing()
-    this.counter.textContent = '等待对手载入迷宫…'
+    const joined = this.players.map((player, seat) => player && seat).filter((seat): seat is number => seat !== null)
+    const done = joined.filter(seat => loaded.includes(seat)).map(seat => this.nameOf(seat))
+    const pending = joined.filter(seat => !loaded.includes(seat)).map(seat => this.nameOf(seat))
     this.counter.classList.add('lan-waiting')
+    this.counter.textContent = [
+      done.length ? `已进入迷宫：${done.join('、')}` : '正在载入迷宫…',
+      pending.length ? `等待载入：${pending.join('、')}` : '全员载入完成，准备开战',
+    ].join('\n')
     this.counter.hidden = false
+  }
+
+  rematch(waiting: number[]) {
+    const line = this.panel.querySelector('#lan-rematch-state')
+    if (!line) return
+    const waitingNames = waiting.map(seat => this.nameOf(seat))
+    const remaining = this.players.map((player, seat) => player && seat)
+      .filter((seat): seat is number => seat !== null && !waiting.includes(seat))
+      .map(seat => this.nameOf(seat))
+    line.textContent = waitingNames.length
+      ? `已回到房间等待：${waitingNames.join('、')}${remaining.length ? `；仍在结算页：${remaining.join('、')}` : ''}`
+      : `点击「再来一局」回到房间，所有玩家返回后可以重新准备`
   }
 
   countdown(seconds: number) {
@@ -252,7 +384,10 @@ export class Lobby {
 
   results(ranks: Actor[], seat: number) {
     const draw = compareRank(ranks[0], ranks[1]) === 0
-    this.dialog(draw ? '平局' : ranks[0].id === seat ? '赢得对决' : '惜败', `
+    const myRank = ranks.findIndex(a => a.id === seat)
+    const title = draw ? '平局' : ranks[0].id === seat ? '赢得对决' : myRank < 0 ? '对局结束' : `第 ${myRank + 1} 名`
+    this.dialog(title, `
+      <p id="lan-rematch-state"></p>
       <table><thead><tr><th>排名</th><th>选手</th><th>职业</th><th>经验</th><th>击杀</th><th>阵亡</th></tr></thead><tbody></tbody></table>
       <button class="action" data-action="rematch"><span>再来一局</span></button>
       <button class="link" data-action="exit">退出房间</button>`)
@@ -260,10 +395,12 @@ export class Lobby {
     ranks.forEach((a, i) => {
       const row = table.insertRow()
       row.classList.toggle('me', a.id === seat)
-      for (const cell of [draw ? '并列' : i + 1, a.name, roleName[a.role], a.xp, a.kills, a.deaths]) {
+      const rank = draw || (i > 0 && compareRank(ranks[i - 1], a) === 0) ? '并列' : i + 1
+      for (const cell of [rank, a.name, roleName[a.role], a.xp, a.kills, a.deaths]) {
         row.insertCell().textContent = String(cell)
       }
     })
+    this.rematch([])
   }
 
   error(message: string, title = '无法加入对局') {

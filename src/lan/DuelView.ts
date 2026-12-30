@@ -14,39 +14,43 @@ function sync<T extends { id: number }>(current: T[], incoming: T[]) {
   for (const item of incoming) current.push(Object.assign(existing.get(item.id) ?? {}, item))
 }
 
-/** The server owns every outcome. Project its two seats into the renderer's
- * local convention once, including the source of every event and projectile. */
+/** The server owns every outcome. Project its seats into the renderer's local
+ * convention once, with the local seat at id 0, including event sources and projectiles. */
 export class DuelView extends GameSimulation {
   constructor(seed: number, readonly seat: Seat, initial: Snapshot) {
-    super(seed, false, initial.actors[seat].role, initial.actors)
+    super(seed, false, initial.actors[seat].role, initial.actors.map(a => ({ name: a.name, role: a.role })))
     this.copyWorld(initial)
     this.history.setRole(this.actors[0].role)
   }
 
+  // Local id 0 belongs to the viewer; the old server id 0 takes the viewer's old slot.
+  private local(id: number): number {
+    return id === 0 ? this.seat : id === this.seat ? 0 : id
+  }
+
   override rankings() {
-    // Use the server's stable tie order even for the second player's HUD.
-    const ordered = this.seat ? [this.actors[1], this.actors[0]] : [...this.actors]
-    return ordered.sort(compareRank)
+    // Ties resolve by server id so every client shows the same standings.
+    return [...this.actors].sort((a, b) => compareRank(a, b) || this.local(a.id) - this.local(b.id))
   }
 
   private copyWorld(snapshot: Snapshot) {
     for (const actor of snapshot.actors) {
-      const id = actor.id ^ this.seat
+      const id = this.local(actor.id)
       Object.assign(this.actors[id], actor, { id })
     }
-    sync(this.arrows, snapshot.arrows.map(a => ({ ...a, owner: a.owner ^ this.seat })))
-    sync(this.crystals, snapshot.crystals.map(c=>({...c,pull:c.pull&&{...c.pull,id:c.pull.id^this.seat}})))
+    sync(this.arrows, snapshot.arrows.map(a => ({ ...a, owner: this.local(a.owner) })))
+    sync(this.crystals, snapshot.crystals.map(c => ({ ...c, pull: c.pull && { ...c.pull, id: this.local(c.pull.id) } })))
     sync(this.orbs, snapshot.orbs)
   }
 
   private localEvent(event: GameEvent): GameEvent {
-    const source = event.source === undefined ? undefined : event.source ^ this.seat
-    if(event.flight)event={...event,flight:{...event.flight,owner:event.flight.owner^this.seat}}
-    if(event.crystal?.pull) {
-      const crystal={...event.crystal,pull:{...event.crystal.pull,id:event.crystal.pull.id^this.seat}}
-      return {...event,actor:event.actor^this.seat,source,crystal}
+    const source = event.source === undefined ? undefined : this.local(event.source)
+    if (event.flight) event = { ...event, flight: { ...event.flight, owner: this.local(event.flight.owner) } }
+    if (event.crystal?.pull) {
+      const crystal = { ...event.crystal, pull: { ...event.crystal.pull, id: this.local(event.crystal.pull.id) } }
+      return { ...event, actor: this.local(event.actor), source, crystal }
     }
-    return { ...event, actor: event.actor ^ this.seat, source }
+    return { ...event, actor: this.local(event.actor), source }
   }
 
   receive(snapshot: Snapshot, presentStep: () => void) {

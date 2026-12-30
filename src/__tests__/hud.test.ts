@@ -105,6 +105,20 @@ it('moves all eight rows as a unit after a sustained crossing and releases the o
   expect(dock.active).toBe(false)
 })
 
+it('reserves the step meter even when no opponent is crossing the standings', () => {
+  const dock = new StandingsDock()
+  const meter = { left: 1805, right: 1895, top: 936, bottom: 1055 }
+  dock.place(board, board.bottom - 1, [], [], 0)
+  expect(dock.compact).toBe(true)
+  dock.place(board, meter.top - 10, [], [meter], 1)
+  expect(dock.compact).toBe(false)
+  const head = { ...face, bottom: 540 }
+  dock.place(board, meter.top - 10, [head], [meter], 2)
+  const low = dock.place(board, meter.top - 10, [head], [meter], 2.1)!
+  expect(low.drop).toBeGreaterThan(0)
+  expect(low.bounds.bottom).toBe(meter.top - 10)
+})
+
 it('fades without relocation for short glances or a near miss at the panel edge', () => {
   const dock = new StandingsDock()
   const edge = { ...face, right: board.left - 4 }

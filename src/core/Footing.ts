@@ -40,8 +40,13 @@ export function strideAt(tick: number) {
   return stepLength*(impulse((tick+1)/stepTicks)-impulse(tick/stepTicks))
 }
 
+// Readiness is independent of whether a wall blocks the chosen direction.
+export function stepReady(p: Actor) {
+  return !!p.hp && !p.stepCooldown && (p.stagger ?? 0) <= STEP * 6
+}
+
 export function plant(maze:Maze,p: Actor,cmd:Command) {
-  if(!cmd.evade || p.stepCooldown || !p.hp || (p.stagger??0)>STEP*6)return false
+  if(!cmd.evade || !stepReady(p))return false
   const {x,z}=cmd.move
   const length=Math.hypot(x,z)
   const yaw=length>.001?Math.atan2(x,z):p.yaw+Math.PI

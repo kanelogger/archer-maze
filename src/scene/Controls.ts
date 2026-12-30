@@ -145,9 +145,10 @@ export class Controls {
     } else if (event.code === 'Space') {
       event.preventDefault()
       if (!event.repeat) this.jump = true
-    } else if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') {
+    } else if (event.code === 'KeyQ') {
+      event.preventDefault()
       if (!event.repeat) this.evade = true
-    } else if (event.code === 'KeyQ' && !event.repeat && this.bow && this.held) {
+    } else if ((event.code === 'ShiftLeft' || event.code === 'ShiftRight') && !event.repeat && this.bow && this.held) {
       event.preventDefault()
       this.cancel = true
       this.pressed = this.held = this.released = false

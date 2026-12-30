@@ -4,7 +4,7 @@ import { clamp, distance, forward } from '../core/math'
 import { attackDamage, isFullCharge, meleeTargets } from '../core/combat'
 import type { GameSimulation } from '../core/GameSimulation'
 import { bellCooldown } from '../core/Courtyard'
-import { stepCooldown } from '../core/Footing'
+import { stepCooldown, stepReady } from '../core/Footing'
 import type { Actor, Aim, GameEvent, Role, Vec3 } from '../core/types'
 import { icon } from './icons'
 import { activePower, powerText } from './PowerGuide'
@@ -124,7 +124,7 @@ export class StandingsDock {
     // When neither eight-row slot is safe, leave just the player's
     // place in the radar footer. Keep the grid dimensions for the next
     // frame so hiding the rows cannot cause a layout oscillation.
-    this.compact = this.active && !this.low && (!room || this.compact)
+    this.compact = home.bottom > floor || (this.active && !this.low && (!room || this.compact))
     return { bounds: this.low ? lower : home, drop: this.low ? drop : 0, clear: this.active && !this.low }
   }
 }
@@ -409,7 +409,7 @@ export function combatTip(p: Actor, time: number, landedHit: boolean) {
   if (p.charging && p.role === 'archer') {
     if (isFullCharge(p.charge))
       return `<b>${p.claw ? '满蓄＋锐爪' : '满蓄'} · ${attackDamage(p, p.charge)} ♥ 伤害</b>松开发射`
-    return landedHit ? '' : '准星变金后松开左键 · Q 收弓'
+    return landedHit ? '' : '准星变金后松开左键 · Shift 收弓'
   }
   if (p.invulnerable) return '先找掩体，攻击会解除保护'
   if (p.deaths || p.hp < p.maxHp || p.kills) return ''
@@ -488,12 +488,17 @@ const panel = `
       <div class="ranks"></div>
     </div>
   </aside>
-  <div class="step-meter glass" hidden role="status" aria-label="闪步冷却">
-    <svg viewBox="0 0 48 48" aria-hidden="true">
-      <circle class="step-track" cx="24" cy="24" r="20" pathLength="1"/>
-      <circle class="step-fill" cx="24" cy="24" r="20" pathLength="1"/>
-    </svg>
-    <em></em><span>闪步</span>
+  <div class="step-meter" role="img" aria-label="闪步">
+    <div class="step-disc" aria-hidden="true">
+      <svg viewBox="0 0 48 48">
+        <circle class="step-track" cx="24" cy="24" r="21"/>
+        <circle class="step-fill" cx="24" cy="24" r="21" pathLength="1" transform="rotate(-90 24 24)"/>
+        <path class="step-icon" transform="translate(2 0)" d="M9 17H22L26 23 18 31H10L19 23 17.5 20Z
+          M23 14H30L36 23 24 34H17L29 23Z M6 22H16L13 25H6Z M8 27H12L9 30H8Z"/>
+      </svg>
+      <em></em>
+    </div>
+    <kbd>Q</kbd>
   </div>
   ${'<div class="damage-arc" hidden><svg viewBox="-50 -50 100 100"><path d="M-19 -39 Q0 -50 19 -39 Q0 -44 -19 -39"/></svg></div>'.repeat(arcLimit)}
   <div class="crosshair">
@@ -556,7 +561,7 @@ export class HudOverlay {
   private lastBellHint = -60
   private bellText = ''
   private compact = false
-  private stepReadyAt = -10
+  private lastStepCooldown = -1
 
   constructor(private readonly game: GameSimulation) {
     this.root.innerHTML = panel
@@ -599,7 +604,6 @@ export class HudOverlay {
   event(e: GameEvent) {
     this.lastFrame = ''
     const { time, actors } = this.game
-    if(e.type==='evade' && e.actor===0)this.stepReadyAt=time+stepCooldown
     if(e.type==='deflect' && e.actor===0){
       this.verdict = '<div class="break">'+icon('dagger')+'弹反</div>'
       this.verdictUntil=time+.71
@@ -800,7 +804,6 @@ export class HudOverlay {
     if (!points.length) {
       this.through = undefined
       for (const tag of this.tags) if (!tag.hidden) tag.hidden = true
-      if (!this.dock.active && !bodies.length && !heads.length && !this.clearTipUntil && !this.clearClockUntil && !this.clearRadarUntil) return
     }
     // Read the panel bounds only when their contents or the viewport resize.
     // Countdown digits use tabular numerals, so they never invalidate the layout.
@@ -818,7 +821,6 @@ export class HudOverlay {
       !!player.speedTime,
       !!player.invulnerable,
       player.hp,
-      this.node('.step-meter').hidden,
       this.feed.length,
       fallback,
       this.cache.get('.verdict'),
@@ -831,9 +833,11 @@ export class HudOverlay {
       this.tipBounds = this.node('.goal-tip').getBoundingClientRect()
       this.timerBounds = this.node('.score').getBoundingClientRect()
       this.radarBounds = this.node('.radar').getBoundingClientRect()
-      this.panels = ['.vitals', '.notices', '.life-status', '.fallback', '.step-meter']
+      const meter = this.node('.step-meter').getBoundingClientRect()
+      this.panels = ['.vitals', '.notices', '.life-status', '.fallback']
         .map((s) => this.node(s).getBoundingClientRect())
         .filter((r) => r.width && r.height)
+      this.panels.push(meter)
       if (short) this.hintSize = warning.getBoundingClientRect()
       // A CSS translation does not move the grid. Derive the natural row
       // from its parent, even when resizing while the board is already low.
@@ -841,7 +845,10 @@ export class HudOverlay {
       const height = this.node('.standings').getBoundingClientRect().height
       this.panels.push(this.timerBounds, { top, bottom: bottom - height, left, right })
       this.standingsBounds = height ? { top: bottom - height, bottom, left, right } : undefined
-      this.standingsFloor = innerHeight - top
+      this.standingsFloor = meter.top - 10
+    } else if (!points.length && !this.dock.active && !this.dock.compact && !bodies.length && !heads.length &&
+        !this.clearTipUntil && !this.clearClockUntil && !this.clearRadarUntil) {
+      return
     }
     const now = this.game.time
     const fullMap = this.node('.intel').classList.contains('expanded')
@@ -924,16 +931,24 @@ export class HudOverlay {
     }
   }
 
+  private updateStep(p: Actor) {
+    const meter = this.node('.step-meter')
+    const remaining = p.stepCooldown ?? 0
+    const ready = stepReady(p)
+    if (remaining === this.lastStepCooldown && ready === meter.classList.contains('ready')) return
+    this.lastStepCooldown = remaining
+    // Round up to the next tenth without adding time for floating-point residue.
+    const seconds = remaining ? (Math.ceil(remaining * 10 - 1e-9) / 10).toFixed(1) : ''
+    meter.classList.toggle('ready', ready)
+    meter.classList.toggle('cooling', remaining > 0)
+    meter.style.setProperty('--step', String(clamp(1 - remaining / stepCooldown, 0, 1)))
+    this.html('.step-meter em', seconds)
+    const label = 'Q 闪步' + (ready ? '就绪' : seconds ? '冷却 ' + seconds + ' 秒' : '暂不可用')
+    if (meter.ariaLabel !== label) meter.ariaLabel = label
+  }
+
   private vitals(p: Actor) {
-    const step=this.node('.step-meter')
-    const remaining=p.stepCooldown??0
-    const hide=!p.hp || (!remaining && (this.game.time-this.stepReadyAt>.6 || this.game.time<this.stepReadyAt-.1))
-    if(step.hidden!==hide)step.hidden=hide
-    if(!hide) {
-      step.style.setProperty('--step',String(clamp(1-remaining/stepCooldown,0,1)))
-      step.classList.toggle('ready',remaining<=0)
-      this.html('.step-meter em',remaining?(Math.ceil(remaining*10)/10).toFixed(1)+' s':'就绪')
-    }
+    this.updateStep(p)
     const key = [
       innerWidth,
       p.hp,

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { BASE_HP, HEIGHT, JUMP_HEIGHT, MAX_CHARGE, STEP, WALL_HEIGHT } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
-import { displacement, plant, stepCooldown, strideAt, stepLength, stepTicks } from '../core/Footing'
+import { displacement, plant, stepCooldown, stepReady, strideAt, stepLength, stepTicks } from '../core/Footing'
 import { createActor } from '../core/combat'
 import { cell, center } from '../core/maze'
 import { visibleFaces } from '../core/Courtyard'
@@ -25,6 +25,15 @@ function fire(g:GameSimulation,p:Actor,delay=0,reverse=false){
     age:.15,damage:2,charged:true,velocity:{x:0,y:.1,z:-32.4*sign},
   })
 }
+
+it('keeps step readiness in sync with cooldown, death and the stagger threshold', () => {
+  const { a } = square()
+  expect(stepReady(a)).toBe(true)
+  expect(stepReady({ ...a, stepCooldown: STEP })).toBe(false)
+  expect(stepReady({ ...a, hp: 0 })).toBe(false)
+  expect(stepReady({ ...a, stagger: 7 * STEP })).toBe(false)
+  expect(stepReady({ ...a, stagger: 6 * STEP })).toBe(true)
+})
 
 it('integrates a measured step and keeps the draw, direction, speed budget and vulnerability',()=>{
   const {g,a,p}=square('archer')

@@ -21,27 +21,50 @@
 #hud .goal-tip img { width:1.45em }
 #hud .hearts { display: flex; gap: .29em; padding: .55em .79em; align-items: center }
 #hud .hearts i { display: flex; font-size: 1.23em }
+/* Flash step */
 #hud .step-meter {
-  position:absolute; right:var(--pad); bottom:var(--pad);
-  width:5em; height:5em; display:grid; place-items:center; border-radius:50%;
-  color:#ffe6ab; background:radial-gradient(circle at 35% 30%,#132536e6,#07121ecc 72%);
-  box-shadow:0 2px 10px #0008;
+  position: absolute; right: var(--pad); bottom: var(--pad);
+  display: grid; justify-items: center; gap: .28em;
+  color: #95a7bb;
 }
-#hud .step-meter[hidden] { display:none }
-#hud .step-meter svg {
-  position:absolute; inset:.28em; width:calc(100% - .56em); height:calc(100% - .56em);
-  transform:rotate(-90deg); overflow:visible;
+#hud .step-disc {
+  position: relative; display: grid; place-items: center;
+  width: 5em; height: 5em; border-radius: 50%;
+  background: radial-gradient(circle at 40% 25%, #233549ed, #061124ed 74%);
+  box-shadow: 0 2px 6px #0009, inset 0 0 0 1px #cee5ff52;
 }
-#hud .step-meter circle { fill:none; stroke-width:3.4 }
-#hud .step-meter .step-track { stroke:#33475a }
-#hud .step-meter .step-fill {
-  stroke:#ffdb93; stroke-linecap:round;
-  stroke-dasharray:1; stroke-dashoffset:calc(1 - var(--step, 0));
-  transition:stroke-dashoffset .08s linear;
+#hud .step-disc svg { position: absolute; width: 100%; height: 100% }
+#hud .step-disc circle { stroke-width: 3.1; stroke-linecap: butt }
+#hud .step-track { stroke: #536477 }
+#hud .step-fill {
+  stroke: #ffcb63; stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--step, 0));
 }
-#hud .step-meter.ready .step-fill { stroke:#9fffe6; filter:drop-shadow(0 0 3px #56f5c799) }
-#hud .step-meter em { font-style:normal; font-weight:800; font-size:.95em; line-height:1; transform:translateY(-.38em) }
-#hud .step-meter span { position:absolute; bottom:.68em; font-size:.6em; letter-spacing:.08em; color:#c8d7e6 }
+#hud .step-icon { fill: currentColor; stroke: none }
+#hud .step-meter em {
+  position: relative; font: italic 850 1.62em/1 system-ui;
+  font-variant-numeric: tabular-nums; color: white; text-shadow: 0 1px 3px #000;
+}
+#hud .step-meter kbd {
+  margin: 0; padding: .06em .6em; min-width: 2.4em;
+  font-size: .89em; border-color: currentColor; background: #071527d9;
+}
+#hud .step-meter.cooling .step-icon, #hud .step-meter:not(.cooling,.ready) .step-fill { display: none }
+#hud .step-meter.ready { color: white }
+#hud .step-meter.ready .step-disc {
+  background: radial-gradient(circle at 45% 35%, #355477ef, #11263cf5 65%);
+  box-shadow: 0 2px 6px #0009, 0 0 .81em #ffb32d80, inset 0 0 0 1px #ffedb1;
+}
+#hud .step-meter.ready .step-fill { stroke: #ffcf54; filter: drop-shadow(0 0 1.2px #ffad28) }
+#hud .step-meter.ready .step-icon { filter: drop-shadow(0 1px 1px #071427) }
+#hud .step-meter.ready kbd { color: #0a1a2b; background: #fff8e6; border-color: #fff8e6; border-bottom-color: #cca452 }
+@media (prefers-reduced-motion: no-preference) {
+  #hud .step-meter.ready .step-disc::after {
+    content: ''; position: absolute; inset: 0; border-radius: 50%;
+    border: .16em solid #fff9da; animation: hud-step-ready .36s ease-out forwards;
+  }
+  @keyframes hud-step-ready { to { transform: scale(1.33); opacity: 0 } }
+}
+
 #hud .hearts b { margin-left: .22em; font-size: 1.22em; white-space: nowrap }
 #hud .hearts svg { fill: #0e1d34; stroke: #426383; stroke-width: 1.45; filter: drop-shadow(0 2px #0308158c) }
 #hud .hearts .filled svg { fill: url(#hp-red); stroke: #ffb2ad }
@@ -97,7 +120,11 @@
 #hud .map-key svg {fill:currentColor; width:1.14em; height:1.14em}
 #hud .map-key em {font-style:normal}
 #hud .map-key kbd {padding:0 .33em; border:1px solid #8196b1; border-radius:.27em; font:inherit}
-#hud .intel.expanded { width: min(calc(50vw - var(--pad) - 7.55em),76vh,640px) }
+#hud .intel.expanded {
+  width: min(calc(50vw - var(--pad) - 7.55em),76vh,640px);
+  /* Leave room for the map footer and the step meter on short screens. */
+  max-width: calc(100vh - 2 * var(--pad) - 10em);
+}
 #hud .intel.expanded .standings {display: none}
 #hud .intel.expanded .map-key {font-size:1em}
 #hud .intel.expanded kbd::after {content:" 松开还原"}

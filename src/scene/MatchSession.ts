@@ -2,6 +2,7 @@ import { Scene } from '@babylonjs/core/scene'
 import type { Engine } from '@babylonjs/core/Engines/engine'
 import { SceneInstrumentation } from '@babylonjs/core/Instrumentation/sceneInstrumentation'
 import { GameSimulation } from '../core/GameSimulation'
+import { commandFromKeys, type ReplayRecorder } from '../core/soloReplay'
 import type { Reel } from '../core/Reel'
 import { STEP } from '../config/balance'
 import { ShoulderCamera } from './ShoulderCamera'
@@ -16,6 +17,7 @@ import type { Actor, Role } from '../core/types'
 
 export class MatchSession {
   reel?: Reel
+  recording?: ReplayRecorder
   private readonly scene: Scene
   private readonly meter: SceneInstrumentation
   private readonly view: ShoulderCamera
@@ -146,6 +148,7 @@ export class MatchSession {
   stop() {
     this.controls.stop()
     this.game.cancelDraw()
+    this.recording?.interrupt()
     this.sound.stop()
     this.accumulator = 0
   }
@@ -156,7 +159,9 @@ export class MatchSession {
     this.accumulator = Math.min(this.accumulator + delta, 5 * STEP)
     while (this.accumulator >= STEP && !game.done) {
       this.accumulator -= STEP
-      const command = player.hp ? controls.read(view.shotOrigin) : undefined
+      const input = player.hp ? controls.sample() : undefined
+      this.recording?.record(input)
+      const command = input && commandFromKeys(input, view.shotOrigin)
       this.motion.save()
       game.step(command)
       this.presentStep()

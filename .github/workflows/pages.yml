@@ -26,6 +26,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: npm run leaderboard:test
       - run: npm run build
       - name: Generate Lighthouse release manifest
         run: python3 scripts/lighthouse/manifest.py

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Top 10 leaderboard microservice for Archer Maze."""
+"""Replay-verified Top 10 leaderboard service for Archer Maze."""
 
 from __future__ import annotations
 
@@ -13,16 +13,21 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
+import subprocess
 import tempfile
 import threading
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, NamedTuple
 from urllib.parse import urlsplit
 import uuid
 
 LEVELS: tuple[int, ...] = (10, 20, 35, 55, 80, 110)
 MAX_ENTRIES = 10
-MAX_BODY_BYTES = 2048
+MAX_BODY_BYTES = 512 * 1024  # 18,000 20-byte runs, Base64 + JSON
+MAX_SESSIONS = 4096
+MATCH_TTL = 30 * 60
+DEFAULT_VERIFIER = Path(__file__).resolve().parents[2] / "output/leaderboard/verify.mjs"
 NICKNAME_MAX = 12
 ALLOWED_ROLES: frozenset[str] = frozenset(("archer", "assassin"))
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -89,7 +94,7 @@ def _validate_name(payload: dict[str, Any]) -> str:
     raw = payload["name"]
     if not isinstance(raw, str):
         raise ValueError("Field 'name' must be a string")
-    if CONTROL_CHAR_RE.search(raw):
+    if CONTROL_CHAR_RE.search(raw) or re.search(r"[\ud800-\udfff]", raw):
         raise ValueError("Field 'name' must not contain control characters")
     normalized = WHITESPACE_RE.sub(" ", raw.strip())
     if not normalized:
@@ -99,8 +104,8 @@ def _validate_name(payload: dict[str, Any]) -> str:
     return normalized
 
 
-def validate_submission(payload: Any) -> dict[str, Any]:
-    """Validate and normalize a POST /api/leaderboard JSON payload."""
+def validate_result(payload: Any) -> dict[str, Any]:
+    """Sanity-check the private verifier output before writing."""
     if not isinstance(payload, dict):
         raise ValueError("Request body must be a JSON object")
 
@@ -307,6 +312,134 @@ class LeaderboardStore:
             return True, placement, entry["id"], updated
 
 
+class RequestError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class ReplayVerifier:
+    """Run a bounded, isolated simulation with the exact game rules from the build."""
+
+    def __init__(self, path: Path) -> None:
+        self.command = ["node", str(path.resolve())]
+        info = subprocess.run(
+            [*self.command, "--info"], check=True, capture_output=True, timeout=5
+        )
+        rules = json.loads(info.stdout)
+        self.version = rules["version"]
+        self.seconds = rules["seconds"]
+
+    def score(self, seed: int, role: str, replay: str) -> dict[str, Any]:
+        # Use stdin, never command-line arguments, for the untrusted recording.
+        data = {"version": self.version, "seed": seed, "role": role, "replay": replay}
+        result = subprocess.run(
+            self.command, input=json.dumps(data).encode(), capture_output=True, timeout=10
+        )
+        if result.returncode == 2:
+            raise RequestError(422, "操作记录无效，无法记入全服榜")
+        result.check_returncode()
+        score = json.loads(result.stdout)
+        if not isinstance(score, dict) or score.get("role") != role:
+            raise RuntimeError("Unexpected verifier result")
+        return score
+
+
+class Ticket(NamedTuple):
+    started: float
+    token: str
+    seed: int
+    role: str
+
+
+class Matches:
+    """Process-local tickets. A restart invalidates pending matches, never revives them."""
+
+    def __init__(self, verifier: ReplayVerifier) -> None:
+        self.verifier = verifier
+        self.lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(2)
+        self.drafts: dict[str, tuple[float, int]] = {}
+        self.active: dict[str, Ticket] = {}
+
+    def _prune(self, now: float) -> None:
+        # Insertion order is monotonic. Never evict live tickets to make room.
+        for records, lifetime in ((self.drafts, 600), (self.active, MATCH_TTL)):
+            while records:
+                key = next(iter(records))
+                if now - records[key][0] < lifetime:
+                    break
+                del records[key]
+
+    def issue(self, payload: Any, prepare: bool) -> dict[str, Any]:
+        if not isinstance(payload, dict) or payload.get("version") != self.verifier.version:
+            raise RequestError(400, "游戏版本已更新，请刷新页面")
+        with self.lock:
+            now = time.monotonic()
+            self._prune(now)
+            if prepare:
+                # Optional menu preloading only. A draft cannot submit or start the clock.
+                if set(payload) != {"version"}:
+                    raise RequestError(400, "无效的预加载请求")
+                if len(self.drafts) >= MAX_SESSIONS:
+                    raise RequestError(429, "请稍后再试")
+                draft_id = secrets.token_hex(16)
+                seed = secrets.randbits(32)
+                self.drafts[draft_id] = now, seed
+                return {"draftId": draft_id, "seed": seed, "version": self.verifier.version}
+
+            role = payload.get("role")
+            draft_id = payload.get("draftId", "")
+            if (payload.keys() - {"role", "version", "draftId"} or
+                    not isinstance(role, str) or role not in ALLOWED_ROLES or
+                    not isinstance(draft_id, str)):
+                raise RequestError(400, "无效的开局请求")
+            if len(self.active) >= MAX_SESSIONS:
+                raise RequestError(429, "请稍后再试")
+            draft = self.drafts.pop(draft_id, None)
+            seed = draft[1] if draft else secrets.randbits(32)
+            match_id, token = secrets.token_hex(16), secrets.token_hex(32)
+            self.active[match_id] = Ticket(now, token, seed, role)
+            return {"matchId": match_id, "token": token, "seed": seed,
+                    "role": role, "version": self.verifier.version}
+
+    def verify(self, payload: Any) -> dict[str, Any]:
+        fields = {"matchId", "token", "version", "name", "replay"}
+        if not isinstance(payload, dict) or set(payload) != fields:
+            raise RequestError(400, "请使用新版游戏完成对局后再提交")
+        if payload["version"] != self.verifier.version:
+            raise RequestError(409, "游戏版本已更新，请刷新页面")
+        try:
+            name = _validate_name(payload)
+        except ValueError as exc:
+            raise RequestError(400, "昵称无效") from exc
+        match_id, token, replay = payload["matchId"], payload["token"], payload["replay"]
+        if (not isinstance(match_id, str) or not isinstance(token, str) or
+                not re.fullmatch(r"[a-f0-9]{32}", match_id) or
+                not re.fullmatch(r"[a-f0-9]{64}", token) or
+                not isinstance(replay, str) or not replay or not replay.isascii()):
+            raise RequestError(400, "无效的对局凭证或操作记录")
+
+        with self.lock:
+            now = time.monotonic()
+            self._prune(now)
+            match = self.active.get(match_id)
+            if not match or not secrets.compare_digest(match.token, token):
+                raise RequestError(409, "对局凭证已失效或已使用")
+            if now - match.started < self.verifier.seconds:
+                raise RequestError(425, "对局时间不足，请稍后再试")
+            if not self.slots.acquire(blocking=False):
+                raise RequestError(429, "验证繁忙，请稍后再试")
+            # Claim once before expensive work, even if the recording turns out invalid.
+            del self.active[match_id]
+
+        try:
+            score = self.verifier.score(match.seed, match.role, replay)
+            return validate_result({**score, "name": name})
+        finally:
+            self.slots.release()
+
+
 class LeaderboardHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -316,10 +449,13 @@ class LeaderboardHTTPServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         store: LeaderboardStore,
         rate_limiter: SlidingWindowRateLimiter,
+        verifier: ReplayVerifier,
         quiet: bool = False,
     ) -> None:
         self.store = store
         self.rate_limiter = rate_limiter
+        self.starts = SlidingWindowRateLimiter(20, 60)
+        self.matches = Matches(verifier)
         self.quiet = quiet
         super().__init__(server_address, LeaderboardRequestHandler)
 
@@ -352,7 +488,7 @@ class LeaderboardRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _read_post_body(self) -> bytes | None:
+    def _read_post_body(self, limit: int) -> bytes | None:
         transfer_encoding = self.headers.get("Transfer-Encoding", "").strip()
         if transfer_encoding:
             self.close_connection = True
@@ -366,7 +502,7 @@ class LeaderboardRequestHandler(BaseHTTPRequestHandler):
             return None
 
         length_text = raw_length.strip()
-        if not length_text.isascii() or not length_text.isdigit():
+        if len(length_text) > 16 or not length_text.isascii() or not length_text.isdigit():
             self.close_connection = True
             self._send_json(400, {"error": "Invalid Content-Length header"})
             return None
@@ -377,9 +513,9 @@ class LeaderboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Content-Length must be positive"})
             return None
 
-        if content_length > MAX_BODY_BYTES:
+        if content_length > limit:
             self.close_connection = True
-            self._send_json(413, {"error": f"Request body exceeds {MAX_BODY_BYTES} bytes"})
+            self._send_json(413, {"error": f"Request body exceeds {limit} bytes"})
             return None
 
         body = self.rfile.read(content_length)
@@ -392,7 +528,9 @@ class LeaderboardRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
         if path == "/api/leaderboard/health":
-            self._send_json(200, {"ok": True})
+            verifier = self.server.matches.verifier
+            self._send_json(200, {"ok": True, "replayVersion": verifier.version,
+                                  "matchSeconds": verifier.seconds})
             return
         if path == "/api/leaderboard":
             try:
@@ -407,14 +545,16 @@ class LeaderboardRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
-        if path != "/api/leaderboard":
+        if path not in ("/api/leaderboard", "/api/leaderboard/prepare", "/api/leaderboard/start"):
             self.close_connection = True
             self._send_json(404, {"error": "Not found"})
             return
 
-        if not self.server.rate_limiter.allow(self._client_ip()):
+        submitting = path == "/api/leaderboard"
+        limiter = self.server.rate_limiter if submitting else self.server.starts
+        if not limiter.allow(self._client_ip()):
             self.close_connection = True
-            self._send_json(429, {"error": "Too many submissions, please try again later"})
+            self._send_json(429, {"error": "请求过于频繁，请稍后再试"})
             return
 
         content_type = self.headers.get("Content-Type", "")
@@ -423,21 +563,28 @@ class LeaderboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Content-Type must be application/json"})
             return
 
-        body = self._read_post_body()
+        body = self._read_post_body(MAX_BODY_BYTES if submitting else 2048)
         if body is None:
             return
 
         try:
             text = body.decode("utf-8")
             parsed = json.loads(text, parse_constant=_reject_json_constant)
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        except (ValueError, RecursionError):
             self._send_json(400, {"error": "Invalid JSON body"})
             return
 
         try:
-            candidate = validate_submission(parsed)
-        except ValueError as exc:
-            self._send_json(400, {"error": str(exc)})
+            if not submitting:
+                self._send_json(200, self.server.matches.issue(parsed, path.endswith("/prepare")))
+                return
+            candidate = self.server.matches.verify(parsed)
+        except RequestError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+            return
+        except Exception as exc:
+            self.log_message("match verification failed: %s", type(exc).__name__)
+            self._send_json(503, {"error": "暂时无法验证本局"})
             return
 
         try:
@@ -465,10 +612,13 @@ def create_server(
     rate_limit: int = 5,
     rate_window: float = 60.0,
     quiet: bool = False,
+    verifier: ReplayVerifier | None = None,
 ) -> LeaderboardHTTPServer:
     store = LeaderboardStore(data_path)
     limiter = SlidingWindowRateLimiter(limit=rate_limit, window_seconds=rate_window)
-    return LeaderboardHTTPServer((host, port), store, limiter, quiet=quiet)
+    if verifier is None:
+        verifier = ReplayVerifier(Path(os.environ.get("LEADERBOARD_VERIFIER", DEFAULT_VERIFIER)))
+    return LeaderboardHTTPServer((host, port), store, limiter, verifier, quiet=quiet)
 
 
 def main() -> None:

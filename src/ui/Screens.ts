@@ -1,10 +1,11 @@
 import {
   ASSASSIN_COOLDOWN, ASSASSIN_DAMAGE, ASSASSIN_RANGE, ASSASSIN_SPEEDS,
-  BASE_HP, CLAW_BONUS, COOLDOWN, FULL_CHARGE_BONUS, MATCH_TIME, MAX_CHARGE, PROTECTION, RESPAWN, SPEEDS,
+  BASE_HP, CLAW_BONUS, COOLDOWN, FULL_CHARGE_BONUS, MAX_CHARGE, PROTECTION, RESPAWN, SPEEDS,
 } from '../config/balance'
 import { powerGuide, powerSummary } from './PowerGuide'
 import type { Actor, Role } from '../core/types'
-import { fetchLeaderboard, type LeaderboardCandidate } from '../core/leaderboard'
+import { soloScore } from '../core/soloReplay'
+import { fetchLeaderboard, type RankedMatch } from '../core/leaderboard'
 import { rng } from '../core/math'
 import { media } from '../media'
 import { bellCooldown } from '../core/Courtyard'
@@ -266,19 +267,10 @@ export class Screens {
     this.refresh()
   }
 
-  results(ranks: Actor[], history: MatchHistory) {
+  results(ranks: Actor[], history: MatchHistory, ranked?: RankedMatch) {
     const token = ++this.resultsGeneration
-    const player = ranks.find((a) => !a.id)!
-    const rank = ranks.indexOf(player) + 1
-    const candidate: Omit<LeaderboardCandidate, 'name'> = {
-      role: player.role,
-      xp: player.xp,
-      level: player.level,
-      kills: player.kills,
-      deaths: player.deaths,
-      rank,
-      scoreTime: Math.round(Math.min(MATCH_TIME, Math.max(0, player.scoreTime)) * 100) / 100,
-    }
+    const candidate = soloScore(ranks)
+    const rank = candidate.rank
     this.modal(
       rank === 1 ? '夺得冠军' : `本局第 ${rank} 名`,
       `
@@ -311,7 +303,8 @@ export class Screens {
       history,
       ranks,
       candidate,
-      () => token === this.resultsGeneration && this.panel.open,
+      () => token === this.resultsGeneration,
+      ranked,
     )
   }
 

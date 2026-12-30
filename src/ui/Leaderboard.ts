@@ -5,6 +5,8 @@ import {
   loadSavedNickname,
   NICKNAME_MAX,
   qualifiesForLeaderboard,
+  readLocalLeaderboard,
+  type RankedMatch,
   saveNickname,
   submitLeaderboardScore,
   validateNickname,
@@ -132,6 +134,7 @@ export function bindResultsLeaderboard(
   ranks: Actor[],
   candidate: Omit<LeaderboardCandidate, 'name'>,
   isActive: () => boolean,
+  ranked?: RankedMatch,
 ): void {
   const tabButtons = Array.from(panel.querySelectorAll<HTMLButtonElement>('.result-tabs [role="tab"]'))
   const standingsView = panel.querySelector<HTMLElement>('#result-standings')
@@ -203,14 +206,14 @@ export function bindResultsLeaderboard(
 
   let submitted = false
   let submitting = false
-  let currentSource: LeaderboardSource = 'online'
 
   boardView.innerHTML = '<p class="lb-loading" role="status">正在加载排行榜…</p>'
   slot.innerHTML = '<div class="lb-slot-loading" role="status">正在同步排行榜…</div>'
 
-  void fetchLeaderboard().then((result) => {
+  const board = ranked ? fetchLeaderboard() : Promise.resolve({ entries: readLocalLeaderboard(), source: 'local' as const })
+  void board.then((result) => {
     if (!isActive()) return
-    currentSource = result.source
+    const proof = result.source === 'online' ? ranked : undefined
     renderBoard(result.entries, result.source)
 
     if (!qualifiesForLeaderboard(result.entries, candidate)) {
@@ -231,10 +234,10 @@ export function bindResultsLeaderboard(
     slot.innerHTML = `
       <form class="lb-form" novalidate>
         <div class="lb-form-head">
-          <strong>进入前十 · 预计第 ${placement} 名</strong>
+          <strong>预计进入前十 · 第 ${placement} 名</strong>
           ${sourceBadgeMarkup(result.source)}
         </div>
-        <label for="lb-name">昵称（1–${NICKNAME_MAX} 字符）</label>
+        <label for="lb-name">昵称（1–${NICKNAME_MAX} 字符）${result.source === 'online' ? ' · 提交后将上传本局操作记录，由服务器重演计分' : ''}</label>
         <div class="lb-field">
           <input
             id="lb-name"
@@ -326,25 +329,30 @@ export function bindResultsLeaderboard(
 
       submitting = true
       submitBtn.disabled = true
-      submitBtn.textContent = '提交中…'
+      input.disabled = true
+      submitBtn.textContent = proof ? '验证中…' : '提交中…'
 
-      void submitLeaderboardScore({ ...candidate, name: check.value }, currentSource).then((res) => {
+      void submitLeaderboardScore({ ...candidate, name: check.value }, proof).then((res) => {
         if (!isActive()) return
         submitting = false
         if (!res.ok) {
-          submitBtn.disabled = false
-          submitBtn.textContent = '记入榜单'
+          submitted = !!res.terminal
+          input.disabled = submitted
+          submitBtn.disabled = submitted
+          submitBtn.textContent = res.terminal ? '无法提交' : '记入榜单'
           feedbackEl.textContent = res.error ?? '提交失败，请稍后重试'
           feedbackEl.classList.add('is-error')
-          input.focus()
+          if (!res.terminal) input.focus()
           return
         }
         submitted = true
-        currentSource = res.source
         renderBoard(res.entries, res.source, res.entryId)
         if (res.accepted && res.placement !== null) {
           const scopeText = res.source === 'online' ? '全服' : '本地'
-          slot.innerHTML = `<p class="lb-confirmed" role="status" aria-live="polite">已记入${scopeText}排行榜第 ${res.placement} 名！</p>`
+          const fallback = proof && res.source === 'local' ? '未能确认全服成绩，' : ''
+          const verified = res.entries.find(entry => entry.id === res.entryId)
+          const score = verified ? ' · ' + verified.xp + ' XP' : ''
+          slot.innerHTML = `<p class="lb-confirmed" role="status" aria-live="polite">${fallback}已记入${scopeText}排行榜第 ${res.placement} 名${score}</p>`
           switchTab('leaderboard')
         } else {
           slot.innerHTML = `<div class="lb-miss">

@@ -7,6 +7,7 @@ import { FirstMatch } from './scene/FirstMatch'
 import { primeGloves } from './scene/ViewBow'
 import type { Role } from './core/types'
 import { Screens, type Settings } from './ui/Screens'
+import { prepareMap, startRankedMatch, type RankedMatch } from './core/leaderboard'
 import { Reel } from './core/Reel'
 import { CameraRoom } from './ui/CameraRoom'
 import {
@@ -61,6 +62,8 @@ void primeGloves()
 void sound.prime()
 let engine: Engine | undefined
 let match: MatchSession | undefined
+let ranked: RankedMatch | undefined
+let launching: { paused: boolean } | undefined
 let state: 'home' | 'playing' | 'paused' | 'results' | 'camera' = 'home'
 let photographer: CameraRoom | undefined
 let previous = 0
@@ -89,21 +92,27 @@ function applyQuality(profile: QualityProfile = resolveProfile()) {
   match?.setQuality(profile)
 }
 
-function newSession(playerRole: Role = 'archer') {
-  // The optional repeatable seed exists only in the development bundle.
-  const fixed = import.meta.env.DEV && new URLSearchParams(location.search).get('seed')
-  const seed =
-    fixed && /^\d{1,10}$/.test(fixed) && Number(fixed) <= 0xffffffff
-      ? Number(fixed)
-      : crypto.getRandomValues(new Uint32Array(1))[0]
+// Reproducible QA maps can only participate in the local board.
+const fixed = import.meta.env.DEV && new URLSearchParams(location.search).get('seed')
+const testSeed = fixed && /^\d{1,10}$/.test(fixed) && Number(fixed) <= 0xffffffff ? Number(fixed) : undefined
+let previewMap: Awaited<ReturnType<typeof prepareMap>>
+
+function newSession(playerRole: Role = 'archer', mapSeed?: number) {
+  const seed = testSeed ?? mapSeed ?? crypto.getRandomValues(new Uint32Array(1))[0]
   const graphicsEngine = graphics()
   const profile = resolveProfile()
   activeProfile = profile
   graphicsEngine.setHardwareScalingLevel(1 / profile.renderScale)
   return new MatchSession(seed, graphicsEngine, controls, sound, true, playerRole, undefined, profile)
 }
-const first = new FirstMatch(newSession)
-const art = warmArt(graphics, () => first.begin())
+const first = new FirstMatch(() => newSession('archer', previewMap?.seed))
+const art = warmArt(graphics, async () => {
+  if (first.status !== 'empty') return
+  const map = testSeed === undefined ? await prepareMap() : undefined
+  if (first.status !== 'empty') return
+  previewMap = map
+  first.begin()
+})
 let releasePreviousArt: (() => void) | undefined
 
 function releaseArt() {
@@ -153,11 +162,15 @@ function frame() {
     engine?.stopRenderLoop(frame)
     const ranks = match.game.rankings()
     sound.end(!ranks[0].id)
-    screens.results(ranks, match.game.history)
+    screens.results(ranks, match.game.history, ranked)
   }
 }
 
 function pause() {
+  if (launching) {
+    launching.paused = true
+    return
+  }
   if (state !== 'playing' || !match) return
   state = 'paused'
   loading.hidden = true
@@ -177,24 +190,45 @@ function resume() {
   engine.runRenderLoop(frame)
 }
 
-function start(role: Role) {
-  if (state === 'playing') return
+async function start(role: Role) {
+  if (state === 'playing' || launching) return
+  const attempt = { paused: false }
+  launching = attempt
   try {
     if (match && engine && state === 'results') releasePreviousArt = holdForRematch(engine)
     match?.dispose()
     match = undefined
+    ranked = undefined
+    screens.playing()
+    loading.hidden = false
+    controls.captureForStart()
+    const draftId = previewMap?.draftId
+    const ticket = testSeed === undefined ? await startRankedMatch(role, draftId) : undefined
+    if (launching !== attempt) return
+    launching = undefined
+    ranked = ticket
     const draft = first.take()
-    if (draft) {
+    previewMap = undefined
+    if (draft && (!ticket || draft.seed === ticket.seed)) {
       draft.setPlayerRole(role)
       draft.setQuality(activeProfile)
       match = draft
     } else {
-      match = newSession(role)
+      draft?.dispose()
+      match = newSession(role, ticket?.seed)
     }
     applyQuality()
+    match.recording = ticket?.recording
     match.reel = new Reel()
     match.reel.record(match.game)
-    resume()
+    if (attempt.paused || document.hidden) {
+      controls.stop()
+      state = 'paused'
+      loading.hidden = true
+      screens.pause(false)
+    } else {
+      resume()
+    }
   } catch (error) {
     console.error(error)
     exitMatch()
@@ -239,6 +273,11 @@ window.addEventListener('keydown',e=>{
 })
 
 function exitMatch() {
+  launching = undefined
+  ranked = undefined
+  controls.stop()
+  first.dispose()
+  previewMap = undefined
   state = 'home'
   loading.hidden = true
   engine?.stopRenderLoop(frame)
@@ -261,7 +300,7 @@ function handle(key: string, role?: Role) {
       screens.selectRole()
       break
     case 'pick-role':
-      if (role) start(role)
+      if (role) void start(role)
       break
     case 'resume':
       if (state === 'paused') resume()
@@ -320,6 +359,7 @@ if (import.meta.env.DEV) {
     },
   })
   import.meta.hot?.dispose(() => {
+    launching = undefined
     photographer?.dispose()
     first.dispose()
     releaseArt()

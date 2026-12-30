@@ -1,4 +1,5 @@
 import { LEVELS, MATCH_TIME } from '../config/balance'
+import { REPLAY_VERSION, ReplayRecorder } from './soloReplay'
 import type { Role } from './types'
 
 export const LEADERBOARD_LIMIT = 10
@@ -34,6 +35,7 @@ export interface LeaderboardResult {
 }
 
 export interface SubmitResult {
+  terminal?: boolean
   ok: boolean
   accepted: boolean
   placement: number | null
@@ -292,50 +294,90 @@ function isFileProtocol(): boolean {
   }
 }
 
-async function fetchWithTimeout(
+async function fetchJson(
   fetcher: typeof fetch,
   input: RequestInfo | URL,
   init: RequestInit,
-): Promise<Response> {
+  timeout = REQUEST_TIMEOUT_MS,
+) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  const timer = setTimeout(() => controller.abort(), timeout)
   try {
-    return await fetcher(input, { ...init, signal: controller.signal })
+    const response = await fetcher(input, { ...init, signal: controller.signal })
+    const type = response.headers.get('content-type')
+    const raw: unknown = !type || type.toLowerCase().includes('application/json')
+      ? await response.json().catch(() => null)
+      : null
+    const data = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined
+    return { ok: response.ok, status: response.status, data }
   } finally {
     clearTimeout(timer)
   }
 }
 
+export interface RankedMatch {
+  matchId: string
+  token: string
+  seed: number
+  recording: ReplayRecorder
+}
+
+async function requestMatch(
+  path: 'prepare' | 'start',
+  fields: { role?: Role; draftId?: string },
+  fetcher = globalThis.fetch,
+) {
+  if (isFileProtocol() || typeof fetcher !== 'function') return
+  try {
+    const { ok, data } = await fetchJson(fetcher, API_ENDPOINT + '/' + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ version: REPLAY_VERSION, ...fields }),
+      cache: 'no-store',
+      redirect: 'error',
+    }, 2500)
+    if (ok && data?.version === REPLAY_VERSION && isValidInt(data.seed, 0, 0xffffffff)) {
+      return { seed: data.seed, role: data.role, draftId: data.draftId, matchId: data.matchId, token: data.token }
+    }
+  } catch {
+    // Static sites, offline builds and mismatched releases stay local.
+  }
+}
+
+export async function prepareMap(fetcher = globalThis.fetch): Promise<{ draftId: string; seed: number } | undefined> {
+  const draft = await requestMatch('prepare', {}, fetcher)
+  if (typeof draft?.draftId === 'string' && /^[a-f0-9]{32}$/.test(draft.draftId)) {
+    return { draftId: draft.draftId, seed: draft.seed }
+  }
+}
+
+export async function startRankedMatch(
+  role: Role,
+  draftId?: string,
+  fetcher = globalThis.fetch,
+): Promise<RankedMatch | undefined> {
+  const ticket = await requestMatch('start', { role, draftId }, fetcher)
+  if (ticket?.role !== role || typeof ticket.matchId !== 'string' || !/^[a-f0-9]{32}$/.test(ticket.matchId) ||
+      typeof ticket.token !== 'string' || !/^[a-f0-9]{64}$/.test(ticket.token)) return
+  return { matchId: ticket.matchId, token: ticket.token, seed: ticket.seed, recording: new ReplayRecorder() }
+}
+
 export async function fetchLeaderboard(
   fetcher: typeof fetch | undefined = globalThis.fetch,
 ): Promise<LeaderboardResult> {
-  if (isFileProtocol() || typeof fetcher !== 'function') {
-    return { entries: readLocalLeaderboard(), source: 'local' }
+  if (!isFileProtocol() && typeof fetcher === 'function') {
+    try {
+      const { ok, data } = await fetchJson(fetcher, API_ENDPOINT, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      })
+      if (ok && Array.isArray(data?.entries)) return { entries: normalizeEntries(data.entries), source: 'online' }
+    } catch {
+      // The local board works independently of the API.
+    }
   }
-  try {
-    const response = await fetchWithTimeout(fetcher, API_ENDPOINT, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-    })
-    if (!response.ok) {
-      return { entries: readLocalLeaderboard(), source: 'local' }
-    }
-    const contentType = response.headers.get('content-type') ?? ''
-    if (contentType && !contentType.toLowerCase().includes('application/json')) {
-      return { entries: readLocalLeaderboard(), source: 'local' }
-    }
-    const data: unknown = await response.json()
-    if (!data || typeof data !== 'object' || !Array.isArray((data as { entries?: unknown }).entries)) {
-      return { entries: readLocalLeaderboard(), source: 'local' }
-    }
-    return {
-      entries: normalizeEntries((data as { entries: unknown[] }).entries),
-      source: 'online',
-    }
-  } catch {
-    return { entries: readLocalLeaderboard(), source: 'local' }
-  }
+  return { entries: readLocalLeaderboard(), source: 'local' }
 }
 
 function submitToLocal(candidate: LeaderboardCandidate): SubmitResult {
@@ -354,82 +396,53 @@ function submitToLocal(candidate: LeaderboardCandidate): SubmitResult {
 
 export async function submitLeaderboardScore(
   candidate: LeaderboardCandidate,
-  preferredSource?: LeaderboardSource,
+  ranked?: RankedMatch,
   fetcher: typeof fetch | undefined = globalThis.fetch,
 ): Promise<SubmitResult> {
+  const online = !!ranked && !isFileProtocol() && typeof fetcher === 'function'
+  const failure = (error: string, terminal = false): SubmitResult => ({
+    ...(terminal ? { terminal } : {}),
+    ok: false, accepted: false, placement: null, entryId: null, entries: [],
+    source: online ? 'online' : 'local', error,
+  })
   const validated = validateCandidate(candidate)
-  if (!validated.ok) {
-    return {
-      ok: false,
-      accepted: false,
-      placement: null,
-      entryId: null,
-      entries: readLocalLeaderboard(),
-      source: preferredSource ?? (isFileProtocol() ? 'local' : 'online'),
-      error: validated.error,
-    }
-  }
-  if (preferredSource === 'local' || isFileProtocol() || typeof fetcher !== 'function') {
-    return submitToLocal(validated.value)
+  if (!validated.ok) return failure(validated.error)
+  if (!online || !ranked) return submitToLocal(validated.value)
+
+  let replay: string
+  try {
+    replay = ranked.recording.encode()
+  } catch {
+    return failure('操作记录不完整，本局无法验证', true)
   }
   try {
-    const response = await fetchWithTimeout(fetcher, API_ENDPOINT, {
+    const { ok, status, data } = await fetchJson(fetcher, API_ENDPOINT, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       cache: 'no-store',
-      body: JSON.stringify(validated.value),
-    })
-    if (response.status === 400 || response.status === 429) {
-      let message = response.status === 429 ? '提交过于频繁，请稍后再试' : '提交数据未通过校验'
-      try {
-        const errData = (await response.json()) as { error?: unknown }
-        if (typeof errData?.error === 'string' && errData.error.trim()) {
-          message = errData.error.trim()
-        }
-      } catch {
-        // Keep default message when JSON body is absent
-      }
-      return {
-        ok: false,
-        accepted: false,
-        placement: null,
-        entryId: null,
-        entries: [],
-        source: 'online',
-        error: message,
-      }
+      redirect: 'error',
+      body: JSON.stringify({
+        name: validated.value.name, matchId: ranked.matchId, token: ranked.token,
+        version: REPLAY_VERSION, replay,
+      }),
+    }, 15000)
+    if (status >= 400 && status < 500 && status !== 404) {
+      const error = typeof data?.error === 'string' ? data.error : '提交未通过验证'
+      return failure(error, [409, 413, 422].includes(status))
     }
-    if (response.status === 404 || response.status === 405 || response.status >= 500 || !response.ok) {
-      return submitToLocal(validated.value)
+    if (!ok) return submitToLocal(validated.value)
+    if (typeof data?.accepted !== 'boolean' || !Array.isArray(data.entries)) {
+      return failure('未收到验证结果，请查看全服榜', true)
     }
-    const contentType = response.headers.get('content-type') ?? ''
-    if (contentType && !contentType.toLowerCase().includes('application/json')) {
-      return submitToLocal(validated.value)
+    const entries = normalizeEntries(data.entries)
+    if (!data.accepted) {
+      return { ok: true, accepted: false, placement: null, entryId: null, entries, source: 'online' }
     }
-    const data: unknown = await response.json()
-    if (!data || typeof data !== 'object') {
-      return submitToLocal(validated.value)
+    if (!isValidInt(data.placement, 1, LEADERBOARD_LIMIT) || typeof data.entryId !== 'string' ||
+        entries[data.placement - 1]?.id !== data.entryId) {
+      return failure('未收到有效排名，请查看全服榜', true)
     }
-    const payload = data as {
-      accepted?: unknown
-      placement?: unknown
-      entryId?: unknown
-      entries?: unknown
-    }
-    if (typeof payload.accepted !== 'boolean' || !Array.isArray(payload.entries)) {
-      return submitToLocal(validated.value)
-    }
-    return {
-      ok: true,
-      accepted: payload.accepted,
-      placement: typeof payload.placement === 'number' ? payload.placement : null,
-      entryId: typeof payload.entryId === 'string' ? payload.entryId : null,
-      entries: normalizeEntries(payload.entries),
-      source: 'online',
-    }
+    return { ok: true, accepted: true, placement: data.placement, entryId: data.entryId, entries, source: 'online' }
   } catch {
     return submitToLocal(validated.value)
   }

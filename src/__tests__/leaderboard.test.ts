@@ -1,3 +1,4 @@
+import { MATCH_TICKS, REPLAY_VERSION, ReplayRecorder } from '../core/soloReplay'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   compareLeaderboardEntry,
@@ -9,6 +10,8 @@ import {
   loadSavedNickname,
   NICKNAME_KEY,
   normalizeNickname,
+  prepareMap,
+  startRankedMatch,
   qualifiesForLeaderboard,
   readLocalLeaderboard,
   saveNickname,
@@ -87,6 +90,14 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
   })
+}
+
+const ticket = { version: REPLAY_VERSION, role: 'archer', seed: 0, matchId: '1'.repeat(32), token: 'a'.repeat(64) }
+
+function completeMatch() {
+  const recording = new ReplayRecorder()
+  for (let i = 0; i < MATCH_TICKS; i++) recording.record()
+  return { ...ticket, recording }
 }
 
 let storage: Storage
@@ -239,12 +250,69 @@ describe('fetchLeaderboard & submitLeaderboardScore with fallback', () => {
     expect(fileFetcher).not.toHaveBeenCalled()
   })
 
+  it('preloads a server map and exchanges the draft for a role-specific ticket', async () => {
+    const draft = { draftId: 'f'.repeat(32), seed: 0, version: REPLAY_VERSION }
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(draft)).mockResolvedValueOnce(jsonResponse(ticket))
+    const map = await prepareMap(fetcher)
+    expect(map?.seed).toBe(0)
+    const match = await startRankedMatch('archer', map?.draftId, fetcher)
+    expect(match).toMatchObject({ matchId: ticket.matchId, token: ticket.token, seed: draft.seed })
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/leaderboard/prepare', '/api/leaderboard/start'])
+    expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toEqual({
+      role: 'archer', draftId: draft.draftId, version: REPLAY_VERSION,
+    })
+  })
+
+  it('keeps offline, missing, invalid and mismatched tickets off the public board', async () => {
+    for (const response of [{ ...ticket, version: 'old' }, { ...ticket, seed: -1 },
+      { ...ticket, role: 'assassin' }, { ...ticket, token: 'x' }, {}]) {
+      expect(await startRankedMatch('archer', undefined, async () => jsonResponse(response))).toBeUndefined()
+    }
+    const fetcher = vi.fn()
+    expect((await submitLeaderboardScore(makeCandidate(), undefined, fetcher)).source).toBe('local')
+    vi.stubGlobal('location', { protocol: 'file:' })
+    expect(await prepareMap(fetcher)).toBeUndefined()
+    expect(await startRankedMatch('archer', undefined, fetcher)).toBeUndefined()
+    expect((await submitLeaderboardScore(makeCandidate(), completeMatch(), fetcher)).source).toBe('local')
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('sends no score fields or seed and accepts only server entries', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({
+      accepted: true, placement: 1, entryId: 'server', entries: [makeEntry({ id: 'server', xp: 51 })],
+    }))
+    const proof = completeMatch()
+    const result = await submitLeaderboardScore(makeCandidate({ xp: 9000 }), proof, fetcher)
+    expect(result.entries[0].xp).toBe(51)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(url).toBe('/api/leaderboard')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      name: '新纪录', matchId: ticket.matchId, token: ticket.token,
+      version: ticket.version, replay: proof.recording.encode(),
+    })
+    expect(readLocalLeaderboard()).toEqual([])
+  })
+
+  it('rejects incomplete recordings and server refusals without a local success message', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+    const partial = { ...ticket, recording: new ReplayRecorder() }
+    expect((await submitLeaderboardScore(makeCandidate(), partial, fetcher)).ok).toBe(false)
+    expect(fetcher).not.toHaveBeenCalled()
+    for (const status of [409, 413, 422, 425]) {
+      fetcher.mockResolvedValueOnce(jsonResponse({ error: '对局拒绝' }, status))
+      const result = await submitLeaderboardScore(makeCandidate(), completeMatch(), fetcher)
+      expect(result.ok).toBe(false)
+      expect(Boolean(result.terminal)).toBe(status !== 425)
+    }
+    expect(readLocalLeaderboard()).toEqual([])
+  })
+
   it('submits online when healthy and falls back to localStorage on 404/network failure', async () => {
     const candidate = makeCandidate({ name: '疾风', xp: 150, level: 6 })
     const onlineEntry = makeEntry({ id: 'on-1', name: '疾风', xp: 150, level: 6 })
     const onlineRes = await submitLeaderboardScore(
       candidate,
-      'online',
+      completeMatch(),
       vi.fn(async () => jsonResponse({ accepted: true, placement: 1, entryId: 'on-1', entries: [onlineEntry] })),
     )
     expect(onlineRes).toMatchObject({ ok: true, accepted: true, placement: 1, entryId: 'on-1', source: 'online' })
@@ -252,7 +320,7 @@ describe('fetchLeaderboard & submitLeaderboardScore with fallback', () => {
 
     const fallbackRes = await submitLeaderboardScore(
       candidate,
-      'online',
+      completeMatch(),
       vi.fn(async () => new Response('Missing', { status: 404 })),
     )
     expect(fallbackRes).toMatchObject({ ok: true, accepted: true, placement: 1, source: 'local' })
@@ -260,12 +328,29 @@ describe('fetchLeaderboard & submitLeaderboardScore with fallback', () => {
     expect(readLocalLeaderboard()[0].name).toBe('疾风')
   })
 
+  it('does not confirm an inconsistent online placement or an invalid response', async () => {
+    const proof = completeMatch()
+    for (const body of [{}, { accepted: true, placement: 1, entryId: 'unknown', entries: [makeEntry()] }]) {
+      const result = await submitLeaderboardScore(makeCandidate(), proof, async () => jsonResponse(body))
+      expect(result).toMatchObject({ ok: false, terminal: true, accepted: false })
+    }
+    expect(readLocalLeaderboard()).toEqual([])
+  })
+
+  it('keeps a failed network submission local and never retries it', async () => {
+    const fetcher = vi.fn(async () => { throw Error('offline') })
+    const result = await submitLeaderboardScore(makeCandidate(), completeMatch(), fetcher)
+    expect(result).toMatchObject({ source: 'local', accepted: true })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(readLocalLeaderboard()).toHaveLength(1)
+  })
+
   it('propagates 400 and 429 errors without falling back to localStorage', async () => {
     const candidate = makeCandidate({ name: '射手', xp: 120, level: 6 })
 
     const badReq = await submitLeaderboardScore(
       candidate,
-      'online',
+      completeMatch(),
       vi.fn(async () => jsonResponse({ error: 'level mismatch' }, 400)),
     )
     expect(badReq).toEqual({
@@ -281,7 +366,7 @@ describe('fetchLeaderboard & submitLeaderboardScore with fallback', () => {
 
     const rateLimited = await submitLeaderboardScore(
       candidate,
-      'online',
+      completeMatch(),
       vi.fn(async () => jsonResponse({ error: 'too many requests' }, 429)),
     )
     expect(rateLimited.ok).toBe(false)

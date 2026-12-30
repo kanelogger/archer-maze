@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import { SoundEngine } from '../audio/SoundEngine'
+import { ReplayRecorder, replaySolo, soloScore } from '../core/soloReplay'
 import { STEP } from '../config/balance'
 import { createActor } from '../core/combat'
 import { Controls } from '../scene/Controls'
@@ -345,4 +346,46 @@ it('samples one Shift evade edge and one Space jump edge per press without relea
   controls.stop()
   expect(controls.read().jump).toBeFalsy()
   controls.dispose()
+})
+
+it.each(['archer', 'assassin'] as const)('replays a complete %s match with pauses from DOM samples', role => {
+  const { controls, canvas, page } = setup()
+  const engine = new NullEngine()
+  const session = new MatchSession(42, engine, controls, new SoundEngine(), false, role)
+  const recorder = session.recording = new ReplayRecorder()
+  try {
+    // Same fixed step, camera and controls as solo. Only skip painting.
+    vi.spyOn(session, 'render').mockImplementation(() => {})
+    controls.captureForStart()
+    session.start()
+    expect(canvas.requestPointerLock).toHaveBeenCalledTimes(1)
+    const game = session.game
+    while (!game.done) {
+      const t = game.tick
+      if (t === 15 || t === 6501) {
+        session.stop()
+        session.start()
+      }
+      if (t % 90 === 0) {
+        fire(window, 'keydown', { code: 'KeyW' })
+        fire(canvas, 'mousedown', { button: 0 })
+      }
+      if (t % 180 === 35) fire(window, 'keydown', { code: 'KeyQ' })
+      if (t % 90 === 60) fire(window, 'mouseup', { button: 0 })
+      if (t % 200 === 1) fire(window, 'keydown', { code: 'ShiftLeft' })
+      if (t % 153 === 82) fire(window, 'keydown', { code: 'Space' })
+      if (t % 14 === 3) fire(page, 'mousemove', { movementX: 13, movementY: t % 4 === 3 ? 2 : -2 })
+      session.frame(STEP)
+    }
+    session.stop()
+    const replay = replaySolo(session.seed, role, recorder.encode())
+    expect(game.history.shots + game.history.slashes).toBeGreaterThan(50)
+    expect(replay.actors).toEqual(game.actors)
+    expect(replay.history).toEqual(game.history)
+    expect(soloScore(replay.rankings())).toEqual(soloScore(game.rankings()))
+  } finally {
+    session.dispose()
+    controls.dispose()
+    engine.dispose()
+  }
 })

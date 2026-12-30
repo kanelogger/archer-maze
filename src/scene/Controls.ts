@@ -1,7 +1,7 @@
-import { clamp, forward } from '../core/math'
+import { clamp } from '../core/math'
+import { commandFromKeys, MAX_PITCH, MIN_PITCH, type SoloInput } from '../core/soloReplay'
 import type { Actor, Command } from '../core/types'
 
-const RAD = Math.PI / 180
 const KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyM'])
 
 /** DOM events are sampled by the fixed-step simulation, including taps between ticks. */
@@ -66,10 +66,16 @@ export class Controls {
     return this.keys.has('KeyM')
   }
 
+  // Pointer lock must be requested in the user gesture, before awaiting a ticket.
+  captureForStart() {
+    this.active = true
+    this.requestLock()
+  }
+
   start(actor: Actor, capture = true) {
     this.reset(actor)
-    this.active = true
-    if (capture) this.requestLock()
+    if (capture && !this.active) this.captureForStart()
+    else this.active = true
   }
 
   reset(actor: Actor, { keepView = false } = {}) {
@@ -93,10 +99,12 @@ export class Controls {
   }
 
   read(camera?: Command['camera']): Command {
-    const toward = forward(this.yaw)
+    return commandFromKeys(this.sample(), camera)
+  }
+
+  sample(): SoloInput {
     const f = Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS'))
     const r = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA'))
-    const length = Math.max(1, Math.hypot(f, r))
     const cancel = this.cancel
     const evade = this.evade
     const jump = this.jump
@@ -108,20 +116,8 @@ export class Controls {
     const held = !cancel && this.held
     if (!cancel) this.pressed = this.released = false
     return {
-      move: {
-        x: (f * toward.x + r * toward.z) / length || 0,
-        z: (f * toward.z - r * toward.x) / length || 0,
-      },
-      yaw: this.yaw,
-      pitch: this.pitch,
-      draw: held || release,
-      pressed,
-      held,
-      cancel,
-      ...(evade ? {evade:true} : {}),
-      ...(jump ? {jump:true} : {}),
-      release,
-      camera,
+      f, r, yaw: this.yaw, pitch: this.pitch,
+      pressed, held, cancel, evade, jump, release,
     }
   }
 
@@ -223,6 +219,6 @@ export class Controls {
     }
     const radians = this.speed * 0.0027
     this.yaw += dx * radians
-    this.pitch = clamp(this.pitch - dy * radians, -40 * RAD, 25 * RAD)
+    this.pitch = clamp(this.pitch - dy * radians, MIN_PITCH, MAX_PITCH)
   }
 }

@@ -7,8 +7,6 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "leaderboard:build": "node scripts/lighthouse/build-verifier.mjs",
-    "leaderboard:test": "npm run leaderboard:build && python3 -B -m unittest discover -s scripts/lighthouse -p 'test_leaderboard.py'",
     "preview": "vite preview",
     "portable": "tsc --noEmit && node scripts/portable.mjs",
     "lan:build": "tsc --noEmit && node scripts/portable.mjs --lan",

@@ -1,8 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import { SoundEngine } from '../audio/SoundEngine'
-import { ReplayRecorder, replaySolo, soloScore } from '../core/soloReplay'
-import { STEP } from '../config/balance'
+import { MATCH_TIME, STEP } from '../config/balance'
 import { createActor } from '../core/combat'
 import { Controls } from '../scene/Controls'
 import { MatchSession } from '../scene/MatchSession'
@@ -318,12 +317,16 @@ it.each(['ShiftLeft', 'ShiftRight'])('lowers the bow with %s without shooting or
   fire(window, 'mouseup', { button: 0 })
   fire(canvas, 'mousedown', { button: 0 })
   fire(window, 'mouseup', { button: 0 })
-  expect(controls.sample()).toMatchObject({ cancel: true, evade: false, held: false, release: false, f: 1 })
+  const lowered = controls.read()
+  expect(lowered).toMatchObject({ cancel: true, held: false, release: false, move: { x: 0, z: 1 } })
+  expect(lowered.evade).toBeFalsy()
   expect(controls.read()).toMatchObject({ cancel: false, draw: true, release: true })
   controls.reset({ ...actor, role: 'assassin' })
   fire(canvas, 'mousedown', { button: 0 })
   fire(window, 'keydown', { code })
-  expect(controls.sample()).toMatchObject({ cancel: false, evade: false, held: true })
+  const attack = controls.read()
+  expect(attack).toMatchObject({ cancel: false, held: true })
+  expect(attack.evade).toBeFalsy()
   controls.dispose()
 })
 
@@ -348,15 +351,13 @@ it.each(['archer', 'assassin'] as const)('samples Q and Space once per press whi
   controls.dispose()
 })
 
-it.each(['archer', 'assassin'] as const)('replays a complete %s match with pauses from DOM samples', role => {
+it.each(['archer', 'assassin'] as const)('finishes a local %s match with pauses using DOM input', role => {
   const { controls, canvas, page } = setup()
   const engine = new NullEngine()
   const session = new MatchSession(42, engine, controls, new SoundEngine(), false, role)
-  const recorder = session.recording = new ReplayRecorder()
   try {
     // Same fixed step, camera and controls as solo. Only skip painting.
     vi.spyOn(session, 'render').mockImplementation(() => {})
-    controls.captureForStart()
     session.start()
     expect(canvas.requestPointerLock).toHaveBeenCalledTimes(1)
     const game = session.game
@@ -378,11 +379,12 @@ it.each(['archer', 'assassin'] as const)('replays a complete %s match with pause
       session.frame(STEP)
     }
     session.stop()
-    const replay = replaySolo(session.seed, role, recorder.encode())
+    expect(game.time).toBe(MATCH_TIME)
     expect(game.history.shots + game.history.slashes).toBeGreaterThan(50)
-    expect(replay.actors).toEqual(game.actors)
-    expect(replay.history).toEqual(game.history)
-    expect(soloScore(replay.rankings())).toEqual(soloScore(game.rankings()))
+    const player = game.actors[0]
+    expect(game.rankings()).toContain(player)
+    expect(game.history.role).toBe(role)
+    expect(game.history.series[0][MATCH_TIME]).toBe(player.xp)
   } finally {
     session.dispose()
     controls.dispose()

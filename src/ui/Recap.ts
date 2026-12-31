@@ -25,7 +25,7 @@ export function recap(history: MatchHistory, ranks: Actor[]) {
     ? `${history.hits} / ${history.slashes} 刀 · 命中 ${history.hitTargets} 人次`
     : `${history.hits} / ${history.shots} 箭`
   return `
-    <section class="recap" hidden>
+    <section id="result-recap" class="recap result-view" role="tabpanel" aria-labelledby="tab-recap" hidden>
       <div class="metrics">
         <div>本局峰值<strong>${history.peak} XP</strong>${history.bestChain > 1
           ? `<small>最高 ${history.bestChain} 连杀 · 达成于 ${Math.floor(history.bestChainAt / 60)}:${String(history.bestChainAt % 60).padStart(2, '0')}</small>`
@@ -51,8 +51,6 @@ export function recap(history: MatchHistory, ranks: Actor[]) {
 
 export function bindRecap(panel: HTMLDialogElement, history: MatchHistory, ranks: Actor[]) {
   const summary = panel.querySelector<HTMLElement>('.recap')!
-  const table = panel.querySelector('table')!
-  const toggle = panel.querySelector<HTMLButtonElement>('.swap')!
   const slider = summary.querySelector('input')!
   const rival = ranks.find((a) => a.id)!
   const update = () => {
@@ -63,11 +61,31 @@ export function bindRecap(panel: HTMLDialogElement, history: MatchHistory, ranks
       `${clock}　你 ${history.series[0][n]} XP　·　${rival.name} ${history.series[rival.id][n]} XP`
   }
   slider.oninput = update
-  toggle.onclick = () => {
-    summary.hidden = !summary.hidden
-    table.hidden = !summary.hidden
-    toggle.textContent = summary.hidden ? '战局回顾' : '查看排名'
-    toggle.ariaExpanded = String(!summary.hidden)
-    update()
-  }
+  update()
+
+  const tabs = Array.from(panel.querySelectorAll<HTMLButtonElement>('.result-tabs [role="tab"]'))
+  const views = tabs.map((tab) => panel.querySelector<HTMLElement>('#' + tab.getAttribute('aria-controls'))!)
+  tabs.forEach((tab, index) => {
+    tab.onclick = () => {
+      tabs.forEach((button, i) => {
+        const selected = i === index
+        button.setAttribute('aria-selected', String(selected))
+        button.tabIndex = selected ? 0 : -1
+        views[i].hidden = !selected
+      })
+    }
+    tab.onkeydown = (event) => {
+      let next: number
+      switch (event.key) {
+        case 'ArrowRight': next = (index + 1) % tabs.length; break
+        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break
+        case 'Home': next = 0; break
+        case 'End': next = tabs.length - 1; break
+        default: return
+      }
+      event.preventDefault()
+      tabs[next].focus()
+      tabs[next].click()
+    }
+  })
 }

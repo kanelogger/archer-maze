@@ -4,8 +4,8 @@ import type { GameSimulation } from './GameSimulation'
 import type { Actor, Arrow, Crystal, GameEvent, Orb } from './types'
 
 // Six seconds plus a short hidden lead-in for the wrists, running gait and
-// contact reactions. This is an in-memory circular buffer, never saved or
-// sent to the leaderboard. No new simulation, RNG or input on the live game.
+// contact reactions. This in-memory circular buffer never changes the
+// live simulation, RNG or input.
 export const secondsOnFilm = 6
 export const keyInterval=24
 const preRoll = 42+keyInterval

@@ -8,7 +8,6 @@
 | --- | --- |
 | 启动开发服务器（Vite，默认 http://localhost:5173/） | `npm run dev` |
 | 单元测试（Vitest） | `npm test` |
-| 排行榜重演与 HTTP 测试 | `npm run leaderboard:test` |
 | 构建（类型检查 + 打包） | `npm run build` |
 | 单机离线包 | `npm run portable` |
 | 局域网双人原型（需 Bun） | `npm run lan` |
@@ -25,6 +24,6 @@
 ## 其他约定
 
 - 纯逻辑改动用 `npm test`（可指定单个测试文件：`npx vitest run src/__tests__/<name>.test.ts`）验证；`npm run build` 做类型检查。
-- 排行榜联调使用临时数据目录，操作步骤见 [docs/leaderboard.md](docs/leaderboard.md)。变更模拟、AI、平衡或输入格式时检查并同步更新 `REPLAY_VERSION`，运行 `npm run leaderboard:test`。固定种子的开发对局只进入本地榜。
+- 单机地图在本地生成。开发环境可用 `?seed=123` 复现地图。验证结算时检查本局排名和战局回顾，确认开局、结算都不请求已停用的[排行榜接口](docs/leaderboard.md)。
 - 性能/平衡对照脚本位于 `scripts/qa/*.ts`，用 Bun 运行（如 `bun scripts/qa/player-duel.ts --seeds=20 --detail`）。
 - 保持 `docs/` 下的实测记录与代码行为一致；新增玩法或平衡改动同步更新对应文档。

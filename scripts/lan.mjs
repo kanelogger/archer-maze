@@ -1,5 +1,5 @@
 // The entire website is a single embedded file, including workers and media.
-// No directory serving, dev server, outbound connections or online leaderboard.
+// No directory serving, dev server or outbound connections.
 import { networkInterfaces } from 'node:os'
 import page from '../output/ArcherMaze-LAN.html' with { type: 'file' }
 import { STEP } from '../src/config/balance'

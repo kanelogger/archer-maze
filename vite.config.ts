@@ -5,9 +5,6 @@ export default defineConfig({
   base: './',
   server: {
     host: true,
-    proxy: {
-      '/api/leaderboard': 'http://127.0.0.1:8787',
-    },
   },
   preview: {
     host: true,

@@ -7,25 +7,78 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 ORIGIN = 'https://kanelogger.github.io/archer-maze/'
 LIVE = Path('live')
+CACHE = Path('.cache')
+MAX_MANIFEST_BYTES = 128000
+MAX_FILE_BYTES = 32 * 1024 * 1024
+_LOCK_GUARD = threading.Lock()
+_FILE_LOCKS = {}
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def fetch(name, limit):
+def file_lock(checksum):
+    with _LOCK_GUARD:
+        lock = _FILE_LOCKS.get(checksum)
+        if lock is None:
+            lock = threading.Lock()
+            _FILE_LOCKS[checksum] = lock
+        return lock
+
+
+def fetch_manifest():
     return subprocess.check_output([
-        'curl', '-fsS', '--max-time', '120', '--retry', '1',
-        '--max-filesize', str(limit), ORIGIN + name,
+        'curl', '-fsS', '--connect-timeout', '20', '--max-time', '60',
+        '--retry', '3', '--retry-all-errors', '--retry-delay', '2',
+        '--max-filesize', str(MAX_MANIFEST_BYTES), ORIGIN + 'release.json',
     ])
 
 
+def download_cached(name, expected_sha):
+    with file_lock(expected_sha):
+        cached = CACHE / expected_sha
+        part = CACHE / f'{expected_sha}.part'
+        if cached.is_file():
+            if digest(cached) == expected_sha:
+                return cached
+            cached.unlink(missing_ok=True)
+        for attempt in range(4):
+            if part.is_file():
+                if part.stat().st_size > MAX_FILE_BYTES:
+                    part.unlink(missing_ok=True)
+                elif digest(part) == expected_sha:
+                    part.replace(cached)
+                    return cached
+            result = subprocess.run([
+                'curl', '-fsS', '--connect-timeout', '20',
+                '--speed-limit', '512', '--speed-time', '45',
+                '--max-time', '480', '--max-filesize', str(MAX_FILE_BYTES),
+                '-C', '-', '-o', str(part), ORIGIN + name,
+            ], check=False)
+            if part.is_file():
+                size = part.stat().st_size
+                if size <= MAX_FILE_BYTES and digest(part) == expected_sha:
+                    part.replace(cached)
+                    print('Cached', name, flush=True)
+                    return cached
+                if size > MAX_FILE_BYTES:
+                    part.unlink(missing_ok=True)
+            if result.returncode == 0 or result.returncode in (22, 33):
+                part.unlink(missing_ok=True)
+            if attempt < 3:
+                time.sleep(2 * (attempt + 1))
+        raise RuntimeError(f'Failed to download verified {name}')
+
+
 def sync():
-    manifest = json.loads(fetch('release.json', 128000))
+    manifest = json.loads(fetch_manifest())
     run, sha, files = manifest['run'], manifest['sha'], manifest['files']
     if type(run) != int or run < 1 or not re.fullmatch('[0-9a-f]{40}', sha):
         raise ValueError('Invalid release')
@@ -41,24 +94,27 @@ def sync():
     if previous.name.startswith('build-') and int(previous.name.split('-')[1]) >= run:
         return
 
+    CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir='.') as tmp:
         stage = Path(tmp) / 'site'
         stage.mkdir()
 
         def install(name):
+            checksum = files[name]
             source = LIVE / name
             target = stage / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_file() and digest(source) == files[name]:
+            if source.is_file() and digest(source) == checksum:
                 shutil.copyfile(source, target)
             else:
-                target.write_bytes(fetch(name, 32 * 1024 * 1024))
-            if digest(target) != files[name]:
+                cached = download_cached(name, checksum)
+                shutil.copyfile(cached, target)
+            if digest(target) != checksum:
                 raise ValueError('Checksum mismatch: ' + name)
 
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(2) as pool:
             list(pool.map(install, files))
-        if json.loads(fetch('release.json', 128000)) != manifest:
+        if json.loads(fetch_manifest()) != manifest:
             raise ValueError('Release changed during download')
         (stage / 'release.json').write_text(json.dumps(manifest))
         if dest.exists():
@@ -68,6 +124,7 @@ def sync():
         link.symlink_to(dest)
         link.replace(LIVE)
     print('Published', sha, flush=True)
+    shutil.rmtree(CACHE, ignore_errors=True)
     for old in Path('.').glob('build-*'):
         if re.fullmatch(r'build-[0-9]+-[0-9a-f]{40}', old.name) and old.resolve() not in (previous, dest.resolve()):
             shutil.rmtree(old)

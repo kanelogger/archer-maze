@@ -4,17 +4,19 @@ import { moveCircle, sweep } from '../core/collision'
 import { gongDepth, type Face } from '../core/Courtyard'
 import type { Scar } from './ImpactTraces'
 import { clamp, distanceSq, rng } from '../core/math'
-import type { Actor, Arrow, GameEvent, Maze, Vec3 } from '../core/types'
+import type { Actor, Arrow, GameEvent, Maze, Vec2, Vec3 } from '../core/types'
 import type { Parts } from './Atelier'
 import { feathers } from './Bow'
+import { bladeFrame } from './Broadhead'
 import { gateContact } from './Gate'
+import { carvingContact, type CarvingSite } from './Carvings'
 
 const length=.95
 const wood=0xd3a96d, serving=0x542828, bronze=0xba873e
 const crest=[0xfeefd1,0xccabd8,0x8cc0d3,0xbdcea3,0xf2c279,0xe7c6db,0xdc855b,0xc3c979]
 const vector=(v:Vec3)=>new V(v.x,v.y,v.z)
 function resetSlot(b: Parts) {
-  b.timber.slot=b.iron.slot=b.brass.slot=b.hide.slot=b.plumes.slot=b.glints.slot=1
+  b.point.slot=b.timber.slot=b.iron.slot=b.brass.slot=b.hide.slot=b.plumes.slot=b.glints.slot=1
 }
 
 /** Lowest lateral mode of a free shaft. The two nodes (near the
@@ -39,20 +41,22 @@ function broadhead(b:Parts,tip:V,dir:V,scale:number,roll:number,tint?:number) {
   const x=new V(dir.z,0,-dir.x).normalize()
   const blade=V.Cross(x,dir).scaleInPlace(Math.cos(roll)).addInPlace(x.scale(Math.sin(roll))).scaleInPlace(.035*scale)
   const shoulder=at(.089)
-  b.iron.link(at(.104),at(.014),.022*scale,0xa2b5c7)
-  for(const sign of [-1,1]) {
-    const wing=shoulder.add(blade.scale(sign))
-    b.iron.link(wing,tip,.012*scale,0xdbe4ed)
-    b.iron.link(wing,at(.058),.016*scale,0x55677b)
-    b.iron.link(V.Lerp(shoulder,wing,.58),at(.026),.015*scale,0x778e9f)
-    if(tint)b.glints.link(V.Lerp(wing,tip,.37),tip,.005*scale,tint)
+  b.point.add(tip,scale,scale,scale,0xffffff,bladeFrame(dir,blade))
+  b.iron.link(at(.106),at(.048),.0165*scale,0x97a8b0)
+  b.brass.link(at(.101),at(.092),.021*scale,bronze)
+  b.brass.link(at(.079),at(.076),.0195*scale,0xd5b476)
+  b.hide.link(at(.127),at(.101),.0184*scale,serving)
+  b.brass.link(at(.129),at(.126),.0192*scale,bronze)
+  if(tint) {
+    for(const sign of [-1,1]){
+      const wing=shoulder.add(blade.scale(sign))
+      b.glints.link(V.Lerp(wing,tip,.41),tip,.0036*scale,tint)
+    }
+    b.glints.add(tip,.011*scale,.014*scale,.011*scale,tint)
   }
-  b.brass.link(at(.109),at(.092),.032*scale,bronze)
-  b.hide.link(at(.14),at(.109),.023*scale,serving)
-  if(tint)b.glints.add(tip,.027*scale,.037*scale,.027*scale,tint)
 }
 
-export function flyingArrow(b:Parts,a:Arrow,speed:number,tint:number,scale:number) {
+export function flyingArrow(b:Parts,a:Arrow,speed:number,tint:number|undefined,scale:number) {
   resetSlot(b)
   const dir=vector(a.velocity).scaleInPlace(1/speed)
   const side=new V(dir.z,0,-dir.x).normalize()
@@ -74,9 +78,13 @@ export function flyingArrow(b:Parts,a:Arrow,speed:number,tint:number,scale:numbe
 }
 
 type GateFace = Face & { detailed?:boolean }
-export type StrikeMaterial='oak'|'stone'|'paving'|'iron'
-function solidAt(doors:GateFace[],p:Vec3):{ kind:StrikeMaterial; depth:number } {
+export type StrikeMaterial='oak'|'stone'|'paving'|'iron'|'shield'|'glass'
+function solidAt(doors:GateFace[],p:Vec3,sites:readonly CarvingSite[]=[]):{ kind:StrikeMaterial; depth:number } {
   if(p.y<.025)return {kind:'paving',depth:0}
+  for (const site of sites) {
+    const hit = carvingContact(site, p)
+    if (hit) return hit
+  }
   for(const face of doors){
     const c=face.point(0,0,ARROW_RADIUS)
     const nx=Math.sin(face.yaw),nz=Math.cos(face.yaw)
@@ -99,8 +107,8 @@ function solidAt(doors:GateFace[],p:Vec3):{ kind:StrikeMaterial; depth:number } 
   }
   return {kind:'stone',depth:0}
 }
-export function strikeMaterial(doors:GateFace[],p:Vec3){
-  return solidAt(doors,p).kind
+export function strikeMaterial(doors:GateFace[],p:Vec3,sites?: readonly CarvingSite[]){
+  return solidAt(doors,p,sites).kind
 }
 
 type End={p:V;old:V;v:V}
@@ -117,6 +125,7 @@ type Piece={
   kicked:number
   roll:number
   lastDrop:number
+  severed?:boolean
 }
 
 function copyPiece(p:Piece):Piece{
@@ -136,7 +145,7 @@ function end(p:V,v:V):End {
 export class ArrowRemains {
   readonly pieces:Piece[]=[]
   readonly scars:Scar[]=[]
-  constructor(private maze:Maze, readonly gates:GateFace[]) {}
+  constructor(private maze:Maze, readonly gates:GateFace[], readonly sculpture:readonly CarvingSite[] = []) {}
 
   capture(){
     return {pieces:this.pieces.map(copyPiece),scars:this.scars.slice()}
@@ -150,9 +159,26 @@ export class ArrowRemains {
     }
   }
 
-  strike(e:GameEvent,normal:Vec3,time:number):StrikeMaterial {
+  bootMark(e:GameEvent,time:number,scale:number) {
+    if(!e.hit)return
+    const n=new V(e.x-e.hit.x,0,e.z-e.hit.z).normalize()
+    const p=vector(e.hit)
+    // The arrow material query expects the centre of a swept sphere.
+    const {kind,depth}=solidAt(this.gates,p.add(n.scale(ARROW_RADIUS)),this.sculpture)
+    const point=p.add(n.scale(depth))
+    // Do not float a flat print around the corner of a pier.
+    if(Math.max(Math.abs(n.x),Math.abs(n.z))>.999) {
+      if(this.scars.length===96)this.scars.shift()
+      const yaw=e.yaw??0
+      this.scars.push({site:point.add(n.scale(.004)),normal:n,time,surface:kind,
+        energy:.8,shear:n.z*Math.sin(yaw)-n.x*Math.cos(yaw),boot:scale})
+    }
+    return {kind,depth,point}
+  }
+
+  strike(e:GameEvent,normal:Vec3,time:number,glass=false):StrikeMaterial {
     const p=e.hit?vector(e.hit):new V(e.x,e.y??1,e.z)
-    const {kind,depth}=e.plaza!==undefined ? {kind:'iron' as const,depth:gongDepth} : solidAt(this.gates,p)
+    const {kind,depth}=glass?{kind:'glass' as const,depth:.177}:e.plaza!==undefined ? {kind:'iron' as const,depth:gongDepth} : solidAt(this.gates,p,this.sculpture)
     if(!e.incoming)return kind
     const v=vector(e.incoming)
     const speed=v.length()
@@ -161,11 +187,12 @@ export class ArrowRemains {
     const dir=v.scale(1/speed)
     const stress=Math.max(0,-V.Dot(v,n))
     const tangential=v.add(n.scale(stress))
-    const lodged=kind==='oak' && stress>6.5 && stress/speed>.33
+    const woodSurface=kind==='oak' || kind==='shield'
+    const lodged=woodSurface && stress>6.5 && stress/speed>.33
     const snapped=!lodged && kind!=='paving' && stress>28
     const surface=p.add(n.scale(depth-ARROW_RADIUS))
     const head=n.y ? p.add(n.scale(.019)) : surface.add(n.scale(lodged?-.017:.019))
-    if(!n.y && Math.max(Math.abs(n.x),Math.abs(n.z))>.999 && e.plaza===undefined && stress>4) {
+    if(!glass && !n.y && Math.max(Math.abs(n.x),Math.abs(n.z))>.999 && e.plaza===undefined && stress>4) {
       if(this.scars.length===96)this.scars.shift()
       this.scars.push({
         site:surface.add(n.scale(kind==='stone'?.002:.0034)),normal:n,surface:kind,time,
@@ -174,7 +201,7 @@ export class ArrowRemains {
     }
     // A second shaft crossing the old point prises it out of the board.
     // It can tumble, be stepped on and make its own landing sounds.
-    if(kind==='oak' && stress>9){
+    if(woodSurface && stress>9){
       for(const old of this.pieces) {
         if(!old.stuck || V.DistanceSquared(old.a.p,surface)>.058**2)continue
         old.stuck=false
@@ -207,6 +234,35 @@ export class ArrowRemains {
       make(fracture,tail,false,true)
     }else make(head,tail,true,true)
     return kind
+  }
+
+  /** A wave grips the shaft at the front. The nock retains more forward
+   * velocity than the head. Both pieces then use normal ground contacts. */
+  shatter(e: GameEvent, time: number) {
+    if (!e.incoming || e.y === undefined) return
+    const tip = new V(e.x,e.y,e.z), v = vector(e.incoming)
+    const speed = v.length()
+    if (speed < .01) return
+    const direction = v.scale(1/speed)
+    const side = new V(direction.z,0,-direction.x).normalize()
+    const nock = tip.subtract(direction.scale(length))
+    const fraction = .39 + .11*Math.sin((e.flight?.id ?? e.actor)*4.71)
+    const split = V.Lerp(tip,nock,fraction)
+    const drift = v.scale(.13)
+    const energy=clamp(speed/FULL_SPEED,.21,1)
+    const outward = side.scale(1.72+1.34*energy)
+    const lift = new V(0,1.58+.96*energy,0)
+    for (const point of [true,false]) {
+      if (this.pieces.length >= cap) this.pieces.shift()
+      const p = point ? tip : split.clone(), q = point ? split : nock
+      const ax = point ? drift.scale(.56).subtract(outward) : drift.add(outward).add(lift)
+      const bx = point ? drift.subtract(outward).subtract(lift) : drift.scale(1.22).add(outward)
+      this.pieces.push({
+        a:end(p,ax), b:end(q,bx), span:V.Distance(p,q), owner:e.actor,
+        born:time, point, vane:!point, stuck:false, asleep:false, severed:true,
+        kicked:-1, roll:time*3.66, lastDrop:-1,
+      })
+    }
   }
 
   private move(p:V,v:V) {
@@ -259,6 +315,22 @@ export class ArrowRemains {
     }
   }
 
+  // Only a sleeping shaft on the crest is affected. A shaft in a gate
+  // stays there, and a piece already airborne cannot be launched twice.
+  wave(p: Vec2, from: number, to: number, time: number) {
+    for (const piece of this.pieces) {
+      if (!piece.asleep || piece.stuck) continue
+      const x = (piece.a.p.x + piece.b.p.x)*.5-p.x
+      const z = (piece.a.p.z + piece.b.p.z)*.5-p.z
+      const r = Math.hypot(x,z)
+      if (r<=from || r>to) continue
+      piece.asleep = false
+      piece.kicked = time
+      piece.a.v.set(2.3*x/r,1.23,2.3*z/r)
+      piece.b.v.set(1.36*x/r,2.02,1.36*z/r)
+    }
+  }
+
   kick(actor:Actor,p:Vec3,t:number){
     if(!actor.hp || Math.hypot(actor.vx,actor.vz)<2.3)return
     for(const piece of this.pieces){
@@ -291,7 +363,12 @@ export class ArrowRemains {
       const width=clamp((lifetime-age)*2.5,.001,1)
       const dir=head.subtract(tail).normalize()
       const apex=piece.point&&!piece.stuck?head.subtract(dir.scale(.1)):head
-      b.timber.link(tail,apex,.015*width,wood)
+      // A thin broken shaft otherwise vanishes against the translucent
+      // crest at ten metres. Cover a pixel while it tumbles, then settle
+      // back to its true diameter. Splintered inner wood stays pale.
+      const air=piece.severed?clamp(1-age/.62,0,1):0
+      const pixel=Math.min(.013,Math.sqrt(distanceSq(eye,head))*.0013)
+      b.timber.link(tail,apex,(.015+pixel*air)*width,piece.severed?0x894323:wood)
       if(piece.vane)nock(b,tail,dir,width,piece.owner,piece.roll)
       if(piece.point&&!piece.stuck)broadhead(b,head,dir,width,piece.roll)
       if(!piece.vane || !piece.point) {

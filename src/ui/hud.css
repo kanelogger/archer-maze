@@ -1,167 +1,224 @@
 #hud {
   --pad: clamp(14px, 2.3vmin, 28px);
-  --map: clamp(164px, min(17vw, 23.5vh), 244px);
-  --mint: #56f5c7;
+  --map: clamp(160px, min(16.25vw, 21.5vh), 220px);
+  --gold: #f6d28c;
+  --brass: #d4b083;
+  --ivory: #fff6e6;
+  --cyan: #8ceafa;
+  --mint: #7af5c7;
+  --shadow: 0 1px 2px #02070e, 0 0 4px #03101de0;
+  color: var(--ivory);
   pointer-events: none;
-  font-size: clamp(13px, min(1.1vw, 1.83vh), 18px);
+  font-size: clamp(13px, min(1.13vw, 1.83vh), 18px);
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
 #hud .hud-paint { position: absolute; width: 0; height: 0 }
-#hud .glass {
-  background: linear-gradient(130deg,#101d29ea,#071221c9);
-  border: 1px solid #b9cbd439;
-  border-top-color: #ead4ad75;
-  border-radius: .35em;
-}
 #hud .vitals, #hud .score, #hud .intel { position: absolute; top: var(--pad) }
 
-/* Health and active powers */
-#hud .vitals { left: var(--pad); display: grid; justify-items: start; gap: .56em }
-#hud .goal-tip { display:flex; align-items:center; max-width:29vw; gap:.5em; padding:.55em .85em; color:#e0edfd; font-size:.93em }
-#hud .goal-tip img { width:1.45em }
-#hud .hearts { display: flex; gap: .29em; padding: .55em .79em; align-items: center }
-#hud .hearts i { display: flex; font-size: 1.23em }
-/* Flash step */
+/* Cloisonné hearts and the class mark share a single narrow rail. */
+#hud .vitals { left: var(--pad); display: grid; justify-items: start; gap: .51em; text-shadow: var(--shadow) }
+#hud .health-line {
+  position: relative; display: flex; gap: .52em; align-items: center;
+  isolation: isolate; padding: .15em .42em .42em .12em;
+}
+#hud .health-line::before {
+  content: ''; position: absolute; z-index: -1; inset: -.8em -1.2em -.42em -1.3em;
+  background: radial-gradient(ellipse closest-side, #05121dbf 36%, #06101b8a 68%, transparent);
+}
+#hud .health-line::after {
+  content: ''; position: absolute; left: 0; right: -.9em; bottom: 0; height: 1px;
+  background: linear-gradient(90deg, #d1ae6e33, var(--brass) 12%, #dbb2749e 72%, transparent);
+  box-shadow: 0 1px 1px #050b1266;
+}
+#hud .role-mark { color: var(--gold); filter: drop-shadow(0 1px 2px #030810) }
+#hud .role-mark svg { display: block; width: 1.57em; height: 1.57em; stroke-width: 1.55 }
+#hud .hearts { display: flex; align-items: center; gap: .17em; filter: drop-shadow(0 1px 1.5px #040811) }
+#hud .hearts i { display: flex; font-size: 1.08em }
+#hud .hearts b { margin-left: .27em; font: 650 1.09em/1 system-ui; white-space: nowrap }
+#hud .hearts svg {
+  fill: #0f1b28c2; stroke: #d1c6b4cb; stroke-width: 1.32;
+  stroke-linejoin: bevel; width: 1.28em; height: 1.28em;
+}
+#hud .hearts .filled svg { fill: url(#hp-red); stroke: #ffd2a9 }
+#hud .hearts.flinch { animation: hud-flinch .22s ease-out }
+@keyframes hud-flinch { from { transform: translateX(-3px); filter: drop-shadow(0 0 6px #fc463c) } }
+#hud .goal-tip {
+  display: flex; align-items: center; gap: .51em; max-width: 30vw;
+  padding: .23em 1.35em .25em .2em; color: #f1eee4; font-size: .91em;
+  background: linear-gradient(90deg, #03101b80, #03101ba8 52%, #03101b79 88%, transparent);
+}
+#hud .goal-tip img { width: 1.2em; filter: drop-shadow(0 1px 2px #03121f) }
+#hud .buffs { display: flex; flex-wrap: wrap; gap: .36em; max-width: 32vw }
+#hud .buffs>div {
+  position: relative; display: flex; align-items: center; gap: .12em;
+  height: 1.91em; padding: .16em .44em; overflow: hidden;
+  background: linear-gradient(118deg, #07121fd9, #0a1924a1);
+  border-top: 1px solid #d6b69063; border-bottom: 1px solid #04101bbd;
+  clip-path: polygon(.29em 0, 100% 0, 100% calc(100% - .29em), calc(100% - .29em) 100%, 0 100%, 0 .29em);
+}
+#hud .buffs b { margin-left: .27em; font-size: .87em; color: var(--ivory) }
+#hud .buffs i { position: absolute; inset: auto 0 0; height: 2px; background: currentColor; transform-origin: left }
+#hud .feed { display: grid; gap: .22em; justify-items: start; font-size: .88em }
+#hud .feed:empty, #hud .buffs:empty { display: none }
+#hud .feed div {
+  display: flex; align-items: center; gap: .52em; padding: .23em 1.24em .23em .58em;
+  background: linear-gradient(90deg,#04101c9e, #04101c74 75%, transparent);
+  border-left: 1px solid var(--brass); animation: hud-entry .17s ease-out;
+}
+@keyframes hud-entry { from { opacity: 0; transform: translateX(-.58em) } }
+#hud .feed svg { color: #ff9d89; transform: rotate(45deg) }
+#hud .feed strong { color: var(--cyan) }
+
+/* A single brass chapter ring. The key always stays put as the centre
+   changes from fletching to time remaining. */
 #hud .step-meter {
   position: absolute; right: var(--pad); bottom: var(--pad);
-  display: grid; justify-items: center; gap: .28em;
-  color: #95a7bb;
+  display: grid; justify-items: center; color: #aab8be;
 }
 #hud .step-disc {
-  position: relative; display: grid; place-items: center;
-  width: 5em; height: 5em; border-radius: 50%;
-  background: radial-gradient(circle at 40% 25%, #233549ed, #061124ed 74%);
-  box-shadow: 0 2px 6px #0009, inset 0 0 0 1px #cee5ff52;
+  position: relative; display: grid; place-items: center; width: 4.02em; height: 4.02em;
+  background: radial-gradient(closest-side, #08111dc9 62%, #0a1420af 80%, #040a1426 95%, transparent);
 }
-#hud .step-disc svg { position: absolute; width: 100%; height: 100% }
-#hud .step-disc circle { stroke-width: 3.1; stroke-linecap: butt }
-#hud .step-track { stroke: #536477 }
+#hud .step-disc svg { position: absolute; width: 100%; height: 100%; filter: drop-shadow(0 1px 1px #030816) }
+#hud .step-disc circle { stroke-width: 1.65; stroke-linecap: butt }
+#hud .step-track { stroke: #697782bb }
 #hud .step-fill {
-  stroke: #ffcb63; stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--step, 0));
+  stroke: var(--gold); stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--step, 0));
 }
+#hud .step-ticks { stroke: #b4c1cc; stroke-width: .88 }
 #hud .step-icon { fill: currentColor; stroke: none }
 #hud .step-meter em {
-  position: relative; font: italic 850 1.62em/1 system-ui;
-  font-variant-numeric: tabular-nums; color: white; text-shadow: 0 1px 3px #000;
+  position: relative; font: 650 1.24em/1 system-ui;
+  font-variant-numeric: tabular-nums; color: var(--ivory); text-shadow: var(--shadow);
+}
+#hud .step-meter kbd, #hud .map-key kbd {
+  padding: .05em .39em; margin: 0; min-width: 1.59em;
+  border-radius: .13em; border: 1px solid #98adb499;
+  color: #e5eef2; background: #0a1522db; font: 650 .91em/1.15 system-ui;
 }
 #hud .step-meter kbd {
-  margin: 0; padding: .06em .6em; min-width: 2.4em;
-  font-size: .89em; border-color: currentColor; background: #071527d9;
+  position: relative; margin-top: -.62em; font-size: .81em; min-width: 1.86em;
+  box-shadow: 0 1px 3px #03070b99;
 }
 #hud .step-meter.cooling .step-icon, #hud .step-meter:not(.cooling,.ready) .step-fill { display: none }
-#hud .step-meter.ready { color: white }
-#hud .step-meter.ready .step-disc {
-  background: radial-gradient(circle at 45% 35%, #355477ef, #11263cf5 65%);
-  box-shadow: 0 2px 6px #0009, 0 0 .81em #ffb32d80, inset 0 0 0 1px #ffedb1;
-}
-#hud .step-meter.ready .step-fill { stroke: #ffcf54; filter: drop-shadow(0 0 1.2px #ffad28) }
-#hud .step-meter.ready .step-icon { filter: drop-shadow(0 1px 1px #071427) }
-#hud .step-meter.ready kbd { color: #0a1a2b; background: #fff8e6; border-color: #fff8e6; border-bottom-color: #cca452 }
+#hud .step-meter.ready { color: #fff8e9 }
+#hud .step-meter.ready .step-ticks { stroke: #f5d99e }
+#hud .step-meter.ready kbd { color: #ffe8b3; border-color: #dcbe83 }
 @media (prefers-reduced-motion: no-preference) {
   #hud .step-meter.ready .step-disc::after {
-    content: ''; position: absolute; inset: 0; border-radius: 50%;
-    border: .16em solid #fff9da; animation: hud-step-ready .36s ease-out forwards;
+    content: ''; position: absolute; inset: 9%; border-radius: 50%;
+    border: .09em solid #ffedbd; animation: hud-step-ready .35s ease-out forwards;
   }
   @keyframes hud-step-ready { to { transform: scale(1.33); opacity: 0 } }
 }
 
-#hud .hearts b { margin-left: .22em; font-size: 1.22em; white-space: nowrap }
-#hud .hearts svg { fill: #0e1d34; stroke: #426383; stroke-width: 1.45; filter: drop-shadow(0 2px #0308158c) }
-#hud .hearts .filled svg { fill: url(#hp-red); stroke: #ffb2ad }
-#hud .hearts.flinch { animation: hud-flinch .22s ease-out }
-@keyframes hud-flinch { from { transform: translateX(-3px); border-color: #ff635c; box-shadow: 0 0 18px #dc294b66 } }
-#hud .buffs { display: flex; flex-wrap: wrap; gap: .38em; max-width: 32vw }
-#hud .buffs>div {
-  position: relative; display: flex; align-items: center; gap: .12em;
-  height: 2.4em; padding: .22em .55em; border-radius: .56em; overflow: hidden;
-}
-#hud .buffs b { margin-left: .36em; font-size: .88em; color: white }
-#hud .buffs i { position: absolute; inset: auto 0 0; height: 3px; background: currentColor; transform-origin: left }
-#hud .feed { display: grid; gap: .35em; justify-items: start; font-size: .92em }
-#hud .feed div {
-  display: flex; align-items: center; gap: .7em; padding: .3em 1.5em .3em .7em;
-  background: linear-gradient(90deg,#05192fc9, #05192fad 85%, transparent);
-  border-left: 2px solid #e7c687;
-  animation: hud-entry .2s ease-out;
-}
-@keyframes hud-entry { from { opacity: 0; transform: translateX(-.7em) } }
-#hud .feed svg { color: #ff7d72; transform: rotate(45deg) }
-#hud .feed strong { color: var(--cyan) }
-
-/* Clock and level */
+/* Hourglass and ledger. Feather the backdrop to leave the sky open. */
 #hud .score {
-  left: 50%; transform: translateX(-50%); width: 13em;
-  padding: .41em .94em .61em;
+  left: 50%; transform: translateX(-50%); width: 11.7em;
+  padding: .08em .46em .28em; text-shadow: var(--shadow);
 }
-#hud .clock { display: flex; align-items: center; justify-content: center; gap: .24em; font-size: 1.71em; line-height: 1.12 }
-#hud .clock svg { width: .77em; height: .77em; color: #f3d397 }
-#hud .clock b { font-weight: 740; letter-spacing: .035em; text-shadow: 0 2px 4px #0008 }
-#hud .clock.urgent, #hud .clock.urgent svg { color: #ff7769 }
+#hud .score::before {
+  content: ''; position: absolute; z-index: -1; inset: -1.6em -1.55em -1.12em;
+  background: radial-gradient(ellipse closest-side, #020c19dc 23%, #07132191 64%, transparent);
+}
+#hud .clock {
+  display: flex; align-items: center; justify-content: center; gap: .23em;
+  color: var(--ivory); font-size: 1.67em; line-height: 1.08;
+}
+#hud .clock::before, #hud .clock::after {
+  content: ''; height: .22em; flex: 1; background: linear-gradient(90deg, transparent, var(--gold));
+  clip-path: polygon(0 45%, 87% 36%, 93% 0, 100% 50%, 93% 100%, 87% 64%, 0 55%);
+}
+#hud .clock::after { transform: scaleX(-1) }
+#hud .clock svg { width: .62em; height: .62em; color: var(--gold); stroke-width: 1.7; filter: drop-shadow(0 1px 1px #030a14) }
+#hud .clock b {
+  font-family: 'Baskerville', 'Times New Roman', serif; letter-spacing: .045em;
+  font-weight: 700; text-shadow: 0 1px 2px #020710, 0 0 7px #020812;
+}
+#hud .clock.urgent, #hud .clock.urgent svg { color: #ff9583 }
 #hud .clock.urgent svg { animation: hud-shield .5s alternate infinite }
-#hud .level { display: flex; justify-content: space-between; margin: .23em 0; font-size: .89em }
-#hud .level strong { color: var(--gold); font-weight: 850 }
+#hud .level {
+  display: flex; justify-content: space-between; margin: .16em .23em .28em;
+  font: 600 .85em/1.23 system-ui; font-variant-numeric: tabular-nums;
+}
+#hud .level strong { color: var(--gold); font-weight: 650 }
 #hud .level span { color: var(--cyan) }
-#hud .xp-track { height: .2em; background: #43586c; overflow: hidden }
+#hud .xp-track {
+  position: relative; height: .16em; margin-inline: .23em;
+  background: #344253; box-shadow: 0 0 0 1px #060d17b3, 0 1px 3px #031120;
+}
 #hud .xp-track i {
-  display: block; height: 100%; background: linear-gradient(90deg,#158fae,#70e6ff 76%,#f6ffff);
-  border-radius: 1em; transform-origin: left; transition: transform .16s;
+  display: block; height: 100%; background: linear-gradient(90deg,#41b5be,#a9f8f5);
+  transform-origin: left; transition: transform .16s;
 }
 
-/* Map and live ranking */
+/* Fine brass corners hold the north-up survey. The rankings below fade
+   into the scene and can move as a unit when a target crosses the edge. */
 #hud .intel { right: var(--pad); width: var(--map); display: grid; gap: .62em }
-#hud .radar { position: relative; padding: .36em; border-color: #e8d2ac6b }
-#hud .radar canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: .14em }
+#hud .radar {
+  position: relative; padding: .27em;
+  background: #0a1423db; border: 1px solid #bda5869c;
+  box-shadow: 0 1px 5px #0208127a, inset 0 0 0 2px #0c1824;
+}
+#hud .radar::before, #hud .radar::after {
+  content: ''; position: absolute; left: -2px; right: -2px; height: .61em;
+  border: solid #d3b587; border-width: 2px 2px 0;
+  clip-path: polygon(0 0,.73em 0,.73em 100%,calc(100% - .73em) 100%,calc(100% - .73em) 0,100% 0,100% 100%,0 100%);
+}
+#hud .radar::before { top: -2px }
+#hud .radar::after { bottom: -2px; transform: scaleY(-1) }
+#hud .radar canvas { display: block; width: 100%; aspect-ratio: 1 }
 #hud .map-key {
-  display: flex; align-items: center; justify-content: space-between;
-  color: #b7cde3; padding: .38em .22em .04em; font-size: .79em; line-height: 1.35;
+  display: flex; align-items: center; justify-content: space-between; gap: .24em;
+  color: #ced9dd; padding: .21em .18em .04em; font-size: .76em; line-height: 1.36;
+  text-shadow: 0 1px 2px #020914;
 }
-#hud .map-key b {font-family: system-ui, sans-serif}
-#hud .map-key span {display: flex; align-items: center; gap:.3em; color:var(--gold)}
-#hud .map-key svg {fill:currentColor; width:1.14em; height:1.14em}
-#hud .map-key em {font-style:normal}
-#hud .map-key kbd {padding:0 .33em; border:1px solid #8196b1; border-radius:.27em; font:inherit}
+#hud .map-key b { font-family: system-ui, sans-serif; white-space: nowrap }
+#hud .map-key span { display: flex; min-width: 0; align-items: center; gap: .3em; color: var(--gold) }
+#hud .map-key svg { fill: currentColor; width: 1.03em; height: 1.03em; flex: none }
+#hud .map-key em { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 #hud .intel.expanded {
-  width: min(calc(50vw - var(--pad) - 7.55em),76vh,640px);
-  /* Leave room for the map footer and the step meter on short screens. */
-  max-width: calc(100vh - 2 * var(--pad) - 10em);
+  width: min(calc(50vw - var(--pad) - 6.7em),76vh,640px);
+  max-width: calc(100vh - 2 * var(--pad) - 8em);
 }
-#hud .intel.expanded .standings {display: none}
-#hud .intel.expanded .map-key {font-size:1em}
-#hud .intel.expanded kbd::after {content:" 松开还原"}
+#hud .intel.expanded .standings { display: none }
+#hud .intel.expanded .map-key { font-size: 1em }
+#hud .intel.expanded kbd::after { content: ' 松开还原' }
 #hud .standings {
-  padding: .35em; font-size: .93em;
-  background: #04111dc7;
-  /* Reserve the normal grid row. Do not slide text through a target. */
+  position: relative; font-size: .89em; padding: 0 .24em;
+  color: #e4e9eb; text-shadow: var(--shadow);
   transform: translateY(var(--drop, 0px));
-  transition: background-color .18s, border-color .18s, box-shadow .18s;
+}
+#hud .standings::before {
+  content: ''; position: absolute; z-index: -1; inset: -.22em -.55em -.91em;
+  background: linear-gradient(90deg, transparent, #07111eb0 14%, #07111ebf 86%, #09152259);
+  mask-image: linear-gradient(transparent,black 14%,black 90%,transparent);
+  transition: opacity .17s;
 }
 #hud .standings.compact { visibility: hidden }
-#hud .standings.clear {
-  background-color: #06162b40; border-color: #a7c5d82b;
-  box-shadow: none;
-  text-shadow: 0 1px 2px #010611, 0 0 3px #010611, 0 0 6px #010611;
-  transition-duration: .075s;
-}
-#hud .standings.clear .rank.own {background: #0651665e}
+#hud .standings.clear::before { opacity: .2; transition-duration: .075s }
+#hud .standings.clear .rank.own { background: #0c55613b }
 #hud .board-title, #hud .rank {
-  display: grid; align-items: center; grid-template-columns: 17% 33% 27% 23%;
-  text-align: right; padding: 0 .5em 0 .1em;
+  display: grid; align-items: center; grid-template-columns: 16% minmax(0,1fr) 23% 21%;
+  text-align: right; padding-right: .45em;
 }
 #hud .board-title {
-  font-size: .82em; color: #a7c6e6; margin-bottom: .23em;
-  padding-block: .35em .46em; border-bottom: 1px solid #8dc4ff38;
+  font-size: .89em; color: #d6d5c9; margin-bottom: .27em;
+  padding-block: .17em .36em; border-bottom: 1px solid #dcc49a84;
 }
-#hud .board-title strong { grid-column: span 2; text-align: left; padding-left: .5em; letter-spacing: .06em }
-#hud .rank { height: 1.69em; border-radius: .14em }
-#hud .rank b { color: #b5cee7; text-align: center; font-size: .87em }
+#hud .board-title strong { grid-column: span 2; text-align: left; padding-left: .6em; letter-spacing: .08em }
+#hud .rank { height: 1.5em; line-height: 1.2 }
+#hud .rank b { color: #afc0cb; text-align: center; font: 550 .85em/1 system-ui }
 #hud .rank b svg, #hud .enemy svg { color: var(--gold); fill: currentColor; vertical-align: middle }
-#hud .rank span { padding-left: .48em; text-align: left }
-#hud .rank small { color: #bdd4ec; font-size: .84em }
-#hud .rank strong { font-weight: 800 }
+#hud .rank span { padding-left: .28em; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#hud .rank small { color: #c3d1d9; font: 500 .82em/1 system-ui }
+#hud .rank strong { font: 650 .97em/1 system-ui; font-variant-numeric: tabular-nums }
 #hud .rank:first-child { color: var(--gold) }
 #hud .rank.own {
-  color: #a8f7ff; background: linear-gradient(90deg,#167a9d88,#26cbf22b);
-  box-shadow: inset 2px 0 0 var(--cyan);
+  color: #b2f7fa; font-weight: 700;
+  background: linear-gradient(90deg,#14637795, #1e607472 68%, #155d7000);
+  box-shadow: inset 2px 0 0 #8ceafa;
 }
 #hud .own small, #hud .own b { color: inherit }
 
@@ -180,7 +237,8 @@
   height: 1.42em;
   background: linear-gradient(90deg,transparent,#041121bd 20% 80%,transparent);
 }
-#hud .enemy b { font-weight: 750 }
+#hud .enemy b { font-weight: 650; min-width: 0; overflow: hidden; text-overflow: ellipsis }
+#hud .enemy :is(svg, small) { flex: none }
 #hud .enemy svg { display: none; width: .98em; height: .98em }
 #hud .enemy.leader { --accent: #ffdc80; color: #ffebba }
 #hud .enemy.through:not(.leader) { --accent: var(--cyan) }
@@ -218,7 +276,7 @@
 }
 #hud .enemy i::after {
   /* The mask stays in screen space while the damage echo trails the fill. */
-  background: linear-gradient(#ff9691, #f44855 55%, #cd2e42);
+  background: linear-gradient(#ff8c75, #da3e42);
   transition: transform .075s ease-out;
 }
 #hud .enemy:not(.continuous) i:first-of-type {
@@ -233,7 +291,7 @@
   content: '';
   position: absolute; inset: 1.42em 0 auto; height: .42em;
   border-radius: 2px;
-  box-shadow: 0 0 0 1.5px #ffdf7c, 0 0 8px #ff9022;
+  box-shadow: 0 0 0 1.5px #ffdf7c, 0 0 4px #d78833;
 }
 #hud .enemy.in-reach em {
   --accent: #ffdf7c;
@@ -254,7 +312,7 @@
   position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%);
   display: grid; justify-items: center; color: white;
 }
-#hud .crosshair svg { width: 4.2em; height: 4.2em; filter: drop-shadow(0 1px 2px #00142f) drop-shadow(0 0 1px #021326) }
+#hud .crosshair svg { width: 3.86em; height: 3.86em; filter: drop-shadow(0 1px 1.5px #00142f) drop-shadow(0 0 1px #021326) }
 #hud .point { stroke: none; fill: currentColor }
 #hud .ticks, #hud .hit, #hud .melee-arc { transform-box: fill-box; transform-origin: center }
 #hud .ticks { transform: scale(calc(.91 - .45 * var(--charge))); stroke-width: 2.1 }
@@ -269,15 +327,16 @@
 #hud .assassin .ticks { opacity: .65; stroke-width: 2.2 }
 #hud .assassin.target { color: #ffcf56 }
 #hud .assassin.target .melee-arc {
-  opacity: 1; stroke: #ff6e5a; filter: drop-shadow(0 0 4px #ff6e5acc); transform: scale(1.06);
+  opacity: 1; stroke: #ffda76; filter: drop-shadow(0 0 4px #d9963ca3); transform: scale(1.06);
 }
 #hud .assassin.target .point { fill: #ff6e5a }
 #hud .assassin.target .ticks { opacity: 1; color: #ffcf56; transform: scale(.86) }
 #hud .full, #hud .full .charge { color: var(--gold) }
-#hud .full .charge { filter: drop-shadow(0 0 4px #ffe349aa) }
+#hud .full .charge { stroke: #ffda76; filter: drop-shadow(0 0 2.5px #d9963ca3) }
 #hud .crosshair span {
   display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%,200%); white-space: nowrap; font-size: .88em;
-  background: #0a152cb5; border-radius: .38em; padding: .13em .55em; color: #c4cbd9;
+  background: linear-gradient(90deg,transparent,#071321c2 15% 85%,transparent);
+  padding: .13em .8em; color: #e5e8e9; text-shadow: var(--shadow);
 }
 #hud .crosshair.recall .ticks, #hud .crosshair.recall .point { color:#71eeff }
 #hud .crosshair.recall::after {
@@ -298,13 +357,19 @@
   position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap;
 }
 #hud .notices {
-  top: max(20%, calc(var(--pad) + 5.7em)); display: grid; justify-items: center; gap: .16em;
-  text-align: center; color: #98f3ff; font-size: 1.12em; font-weight: 800;
+  top: max(16.5%, calc(var(--pad) + 5.3em), var(--after-ribbon, 0px));
+  display: grid; justify-items: center; gap: .16em;
+  text-align: center; color: #a1f3ff; font-size: 1.04em; font-weight: 650;
   text-shadow: 0 1px 3px #001125,0 0 5px #001125;
 }
 #hud .notices div {
   background: linear-gradient(90deg,transparent,#071424bc 22% 78%,transparent);
   padding: .02em 1.6em; animation: hud-lift .21s ease-out;
+}
+@media (min-width: 631px) and (max-width: 1600px) {
+  #hud .intel.expanded ~ .notices {
+    left: calc(50% - 4.9em); max-width: 21em; white-space: normal;
+  }
 }
 #hud .notices span { display: contents }
 #hud .verdict div {
@@ -318,32 +383,71 @@
 #hud .gains div { font-size: .93em }
 @keyframes hud-lift { from { opacity: .6; transform: translateY(.35em) } }
 #hud .life-status:not(:empty) {
-  bottom: max(13%, calc(var(--pad) + 3.3em)); display: flex; align-items: center; gap: .6em;
-  color: var(--cyan); border-radius: .6em; padding: .5em 1em; font-size: 1.08em;
-  background: linear-gradient(155deg,#18314de8,#030e1ce6);
-  border: 1px solid #b4d5e564;
-  box-shadow: 0 2px 12px #02112255;
+  bottom: max(12%, calc(var(--pad) + 3.3em)); display: flex; align-items: center; gap: .53em;
+  color: var(--cyan); padding: .39em 1.9em; font-size: 1.04em; text-shadow: var(--shadow);
+  background: linear-gradient(90deg,transparent,#08121fd9 16% 84%,transparent);
 }
 #hud .life-status strong { color: #ffbdb7; padding-right: .6em; border-right: 1px solid #d6eaff54 }
-#hud .fallback { bottom: var(--pad); padding: .4em .96em; font-size: .88em; color: #daf2ff }
+#hud .fallback {
+  bottom: var(--pad); font-size: .82em; font-weight: 500; color: #d2e1e9;
+  display: flex; align-items: center; gap: .35em; padding: .25em 1.35em;
+  background: linear-gradient(90deg, transparent, #06132199 16% 84%, transparent);
+  text-shadow: var(--shadow);
+}
+#hud .fallback svg { width: 1.17em; height: 1.17em; color: var(--gold); stroke-width: 1.7 }
+#hud .fallback.fading { opacity: 0; transition: opacity .3s ease-out }
+#hud :is(.step-meter,.map-key) kbd { white-space: nowrap }
+.focus-play #hud :is(.role-mark,.goal-tip,.feed), .focus-play #hud .health-line::after { display: none }
+#hud[data-drill] :is(.score,.standings,.map-key span) { display: none }
+
+/* A horizontal bearing for the two crossings, clear of the sight and Q ring. */
+#hud .course {
+  --bearing: #ffaf9f;
+  position: absolute; top: 50%; left: var(--pad); transform: translateY(-50%);
+  display: flex; align-items: center; gap: .45em; height: 2.38em;
+  padding: .25em 1.1em .25em .2em; color: var(--bearing); text-shadow: var(--shadow);
+  background: linear-gradient(to right, #071424d9, #071424a8 78%, transparent);
+}
+#hud .course.home { --bearing: var(--cyan) }
+#hud[data-drill]:has(~ #practice:is([data-phase=done],[data-phase=failed])) .course { display: none }
+#hud .course.right {
+  left: auto; right: var(--pad); flex-direction: row-reverse; padding-inline: 1.1em .2em;
+  background: linear-gradient(to left, #071424d9, #071424a8 78%, transparent);
+}
+#hud .course .needle {
+  width: 1.63em; height: 1.63em; fill: currentColor; stroke: none;
+  filter: drop-shadow(0 1px 2px #010a0c);
+}
+#hud .course .needle path + path { fill: #08132073 }
+#hud .course b { font-size: .94em; display: flex; align-items: center; gap: .2em }
+#hud .course b svg { width: 1.23em; height: 1.23em; fill: currentColor; stroke-width: .9 }
+#hud .course em {
+  font: 650 .93em system-ui; color: var(--ivory); font-variant-numeric: tabular-nums;
+  min-width: 2.7em; text-align: center; white-space: nowrap;
+}
 
 @media(max-height: 540px) {
   #hud { --map: 146px; --pad: 8px; font-size: 12px }
-  #hud .rank { height: 1.55em }
+  #hud .rank { height: 1.51em }
 }
 @media(max-width: 630px) {
   #hud .intel.expanded {width:min(86vw,70vh); z-index:2}
-  #hud .map-key b {display:none}
+  #hud .map-key b {font-size:.94em}
   #hud { font-size: 11px; --map: min(31vw, 132px); --pad: 8px }
-  #hud .hearts { font-size: .8em; padding: .5em }
+  #hud .hearts { font-size: .92em }
+  #hud .role-mark { display: none }
   #hud .score { width: 10em; padding-inline: .75em }
   #hud .standings { padding: .15em }
   #hud .clock { font-size: 1.7em }
+  #hud .goal-tip { max-width: 29vw; padding-right: .32em }
+  #hud .goal-tip img { display: none }
+  #hud .life-status:not(:empty), #hud .notices { font-size: .92em }
 }
 @media(max-width: 380px) {
-  #hud .score { left: var(--pad); top: 5em; transform: none }
+  #hud .score { left: calc(var(--pad) + 5em); top: 3.2em }
   #hud .vitals { top: 0; margin-top: var(--pad) }
-  #hud .hearts { margin-bottom: 10em }
+  #hud .health-line { margin-bottom: 4.57em }
+  #hud .notices { top: 23% }
 }
 
 #hud .goal-tip b, #hud .finisher b { color: var(--gold) }
@@ -356,7 +460,8 @@
 
 /* Keep the clock legible over a close opponent without displacing
    other HUD elements. Holding M always restores the full map. */
-#hud .score.yielding { border-color: transparent; background: none; box-shadow: none }
+#hud .score.yielding::before { opacity: .16 }
+#hud .score.yielding .clock::before, #hud .score.yielding .clock::after { visibility: hidden }
 #hud .score.yielding .clock { transform: translateY(-.34em) scale(.72); filter: drop-shadow(0 1px 2px #041225) }
 #hud .goal-tip.yielding, #hud .score.yielding .level, #hud .score.yielding .xp-track { visibility: hidden }
 #hud .radar { transition: opacity 90ms linear }

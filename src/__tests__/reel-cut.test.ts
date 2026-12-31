@@ -89,6 +89,22 @@ it('provides a bounded and reversible edit even when there are no tagged moments
   }
 })
 
+it('keeps the actor in the story frame at the apex of a jump', () => {
+  const game = new GameSimulation(3)
+  const reel = new Reel()
+  for (let n = 0; n < 55; n++) {
+    game.step({ move: { x: 0, z: 0 }, yaw: 0, pitch: 0, draw: false, release: false, jump: n === 0 })
+    reel.record(game)
+  }
+  const edit = new ReelCut(reel, game.maze)
+  const p = reel.get(25).actors[0]
+  const { focus, lens } = edit.camera(25, p)
+  expect(p.y).toBeGreaterThan(2)
+  expect(focus.y).toBeGreaterThan(p.y + .5 * p.height)
+  expect(focus.y).toBeLessThan(p.y + p.height)
+  expect(hasLineOfSight(game.maze, focus, orbit(game.maze, focus, lens))).toBe(true)
+})
+
 it('keeps all leaders attached to their own storm and within the shared index budget',()=>{
   const all=channels()
   expect(all.length*4).toBeLessThan(65536)

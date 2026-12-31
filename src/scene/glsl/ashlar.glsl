@@ -37,7 +37,9 @@ uniform sampler2D surveyRelief;
 // coincident with the projectile collision plane.
 vec2 stoneIntersection(vec2 tc0,vec2 slope,vec2 gx,vec2 gy,float detail){
   if(detail<.001)return tc0;
-  #if QUALITY >= 2
+  #if QUALITY >= 3
+    const int samples=14;
+  #elif QUALITY >= 2
     const int samples=9;
   #elif QUALITY >= 1
     const int samples=5;
@@ -77,7 +79,7 @@ vec3 photographed(vec2 p,float wall,vec2 slope,float nearWeight,vec3 grain,
   vec2 slopeMap=vec2(sign(uvScale.x),1.)*(shape.rg*2.-1.);
   float nz=sqrt(max(.17,1.-dot(slopeMap,slopeMap)));
   float pixel=.5*(length(dx)+length(dy));
-  float strength=.72-.32*smoothstep(.005,.022,pixel);
+  float strength=.64-.33*smoothstep(.003,.021,pixel);
   bevel=-strength*slopeMap/nz;
   float trough=1.-smoothstep(.21,.67,height);
   openness=(.29+.71*occlusion)*(1.-.29*trough);
@@ -94,7 +96,7 @@ vec3 photographed(vec2 p,float wall,vec2 slope,float nearWeight,vec3 grain,
   vec3 smudge=fixtureLight.xyz-pos;
   float soot=exp2(-sq(length(smudge.xz)-.45)*17.)*smoothstep(.12,.74,-smudge.y)*(1.-smoothstep(.77,1.52,-smudge.y));
   stone*=1.-.21*soot*fixtureLight.w;
-  stone=mix(stone,vec3(dot(stone,vec3(.24,.63,.13))),.26);
+  stone=mix(stone,vec3(dot(stone,vec3(.24,.63,.13))),.49);
   float lichen=smoothstep(.48,.69,.82*(1.-flake.g)+.22*trough);
   stone*=mix(vec3(1.),vec3(.72,.94,.56),lichen);
   vec2 drainage=p*vec2(.59,.078)+wall*.14;
@@ -103,6 +105,12 @@ vec3 photographed(vec2 p,float wall,vec2 slope,float nearWeight,vec3 grain,
   float soak=smoothstep(.48,.65,.73*runoff+.27*flake.g+.062*splash+.046*weather.y);
   float damp=sat(.62*soak+.42*splash+.16*weather.x);
   roughness=mix(roughness,.31,damp*(1.-trough*.68));
-  stone*=1.-.16*damp;
+  stone*=1.-.19*damp;
+  // Keep the photographic low frequencies and attenuate the highest
+  // contrast grains that would alias under a moving grazing highlight.
+  vec3 average=textureLod(surveyColor,tc1,4.55).rgb*dryStone;
+  float luma=max(.11,dot(average,vec3(.24,.63,.13)));
+  float ratio=dot(rock.rgb*dryStone,vec3(.24,.63,.13))/luma;
+  stone*=clamp(1.+.25*(1.-ratio),.86,1.11);
   return stone;
 }

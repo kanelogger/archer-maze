@@ -12,9 +12,13 @@ const cloak = ['wool0', 'wool1', 'wool2', 'wool3'] as const
 const breathing = ['breathe0', 'breathe1', 'breathe2', 'breathe3'] as const
 export type FieldCue = typeof water[number] | typeof cloak[number] | typeof breathing[number]
   | 'shower' | 'thunder' | 'toll' | 'wings' | 'raven'
+  | 'spout' | 'split' | 'shieldKnock' | 'waterRush'
   | typeof woodHits[number] | 'tap' | 'dropRight' | 'dropLeft'
 
-const takes: Record<'movement' | 'valley' | 'fall', [FieldCue, number, number][]> = {
+const takes: Record<'movement' | 'valley' | 'fall' | 'cistern', [FieldCue, number, number][]> = {
+  cistern: [
+    ['spout', 0, 7.2], ['split', 7.2, .54], ['shieldKnock', 7.74, .42], ['waterRush', 8.16, 1.55],
+  ],
   fall: [
     ...woodHits.map((s,i):[FieldCue,number,number]=>[s,i*.375,.375]),
     ['tap',1.5,.3], ['dropRight',1.8,.55], ['dropLeft',2.35,.89],

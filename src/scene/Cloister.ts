@@ -6,13 +6,15 @@ import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { SIZE, WALL_HEIGHT } from '../config/balance'
 import { crossings, standards, visibleFaces, type Crossing, type Face } from '../core/Courtyard'
 import { distanceSq, rng } from '../core/math'
+import { distances } from '../core/maze'
 import type { Maze, Rng } from '../core/types'
 import { Batch } from './Batch'
 import { gateMesh } from './Gate'
 import { grove } from './Grove'
 import type { Lighting } from './Lighting'
-import { drape, landmarkSites, masonry, vineSurface } from './Ruins'
+import { drape, dressedStone, landmarkSites, vineSurface } from './Ruins'
 import { cullRuins } from './RuinsVisibility'
+import { copingJoints, doorSurround, dressSpan, flank, keepsVista, masonMark, tieBeam } from './Stonework'
 
 type Fittings = Record<'stone' | 'wood' | 'metal' | 'stud' | 'vine' | 'gate', Pick<Batch, 'add' | 'link'>>
 type Plane = Pick<Face, 'point' | 'yaw'>
@@ -56,29 +58,40 @@ function frame({ point, yaw }: Plane, parts: Fittings, random: Rng) {
   const gate = () => parts.gate.add(point(0, .151, .098), .905, 1.006, .86, 0xe6e2da, q)
   return { point, stone, board, ironwork, rivet, ivy, arch, gate }
 }
-type Courses = ReturnType<typeof frame>
+export type Courses = ReturnType<typeof frame>
 
-function passage(site: Crossing, parts: Fittings, random: Rng) {
+function passage(site: Crossing, parts: Fittings, random: Rng, seed: number, spawn: Lighting['spawn']) {
   const { x, z, yaw, spring, span } = site
   const sn = Math.sin(yaw), cs = Math.cos(yaw)
   const point = (u: number, y: number, d: number) => ({ x: x + u*cs + d*sn, y, z: z - u*sn + d*cs })
-  const { stone, ivy, board, arch } = frame({ point, yaw }, parts, random)
+  const { stone, ivy, arch } = frame({ point, yaw }, parts, random)
+  const profile = rng(seed ^ Math.imul(site.cell, 0x411707))
+  const joinery = frame({ point, yaw }, parts, profile)
+  const deep = profile() < .51
+  const depth = (deep ? 1.08 : .76) + .257 * profile()
   const r = span / 2, rib = .48 + .14 * random()
-  const rise = .62 + .8 * random()
-  const top = arch(0, spring, 0, r, rise, rib, .64, 10)
-  // Recessed ribs on both faces, and a projecting keystone.
-  for (const d of [-.33, .33]) {
-    arch(0, spring, d, r + .07, rise, rib * .39, .15, 10, pale)
-    stone(0, top + .012, d, .35, rib * 1.38, .26, pale)
-    stone(0, top - rib * .63, d, .22, .17, .24, ash)
+  const along = (x-spawn.x)*Math.sin(spawn.yaw)+(z-spawn.z)*Math.cos(spawn.yaw)+3.88
+  const low = along > 20 && !keepsVista(spawn, site, 3.25, spring + 4.29)
+  const rise = low ? .04 + .133*random() : .62 + .8 * random()
+  const top = arch(0, spring, 0, r, rise, rib, depth, 10)
+  // Two stepped orders and a pendant keystone. A raised drip mould
+  // casts a long narrow shadow on the outer face of a deeper vault.
+  for (const d of [-depth / 2, depth / 2]) {
+    arch(0, spring, d, r - .148, rise, rib * .63, .227, 10, pale)
+    stone(0, top - .07, d, .441, rib * 1.37, .35, pale)
+    stone(0, top - rib * .813, d, .242, .193, .416, ash)
+    if (deep) {
+      joinery.arch(0, spring, d, r + .42 * rib, rise, rib * .225, .126, 8, ash)
+      joinery.rivet(0, top - .029, d + Math.sign(d) * .17, .158, 0x91714c)
+    }
   }
   const vineSide = random() > .5 ? 1 : -1
   for (const side of [-1, 1]) {
     const p = r * side
     const h = spring - WALL_HEIGHT
-    stone(p, WALL_HEIGHT + h * .5 - .062, 0, .65, h + .13, .74)
-    stone(p, spring - .201, 0, .81, .17, .96, dark)
-    stone(p, spring - .075, 0, .95, .146, 1.11, pale)
+    stone(p, WALL_HEIGHT + h * .5 - .062, 0, .65, h + .13, depth + .037)
+    stone(p, spring - .201, 0, .81, .17, depth + .192, dark)
+    stone(p, spring - .075, 0, .95, .146, depth + .346, pale)
     // Engaged piers sit flush with the shoulder-camera collision margin.
     // The top capital is above the maximum projectile apex.
     for (let row = 0; row < 8; row++) {
@@ -87,24 +100,27 @@ function passage(site: Crossing, parts: Fittings, random: Rng) {
       if (row === 0 || row === 6) stone(side * 2.43, y + .195, 0, .583, .093, .81, pale)
     }
     if (side === vineSide) {
-      ivy(p, spring, .39, 1.63, .63 + random() * 1.24)
-      ivy(p - side * .21, spring + .58, -.34, 1.02, 1.31)
+      // Anchor the longest low strands to the pier, not to the open
+      // part of the arch where they could strike the shoulder camera.
+      ivy(p + side * .235, spring, Math.min(.512, depth * .5 + .024), 1.274, .63 + random() * 1.24)
+      ivy(p + side * .121, spring + .58, -Math.min(.561, depth * .5), 1.02, 1.31)
     }
   }
-  // Some of the old wooden ties survive under the arches. Splintered
-  // ends remain on the corbels where the rest of the span fell away.
-  const intact = random() < .29 && spring < 4.65
-  if (intact) board(0, spring + .11, 0, span + .28, .14, .17, 0x64412f)
+  // The timber floor between arches has fallen away, leaving the
+  // corbels and a few short joist ends. Keep the opening clear even
+  // when looking back through the arch from the opposite approach.
+  const braced = random() < .29 && spring < 4.65
   for (const side of [-1,1]) {
-    const w = intact ? 1.03 : .18 + random() * .51
-    board((r - w * .47) * side, spring + .13, 0, w, .17, .23, 0x553a2c, intact ? 0 : side * .12)
-    if (intact) board((r - .42) * side, spring - .145, 0, .98, .098, .125, 0x583726, -side * .6)
+    const w = braced ? .82 : .18 + random() * .51
+    tieBeam(joinery, side, r, spring, w, braced, profile)
   }
+  const wear = rng(seed ^ Math.imul(site.cell, 0x581a91))
+  dressSpan(frame({ point, yaw }, parts, wear), site, top, rise, rib, depth, wear, keepsVista(spawn, site, 3.71, top + 2))
 }
 
 // Double-hung gate behind an iron grate. The boards fill the curved head
 // individually. A split lintel and offset latch make the two leaves distinct.
-function postern(c: Courses, random: Rng, locked: boolean) {
+function postern(c: Courses, random: Rng, locked: boolean, house: number) {
   const { stone, ironwork, board, rivet, arch, ivy } = c
   const r = .89, spring = 1.97, offset = .24
   const frame = arch(0, spring, .043, r+.117, offset, .27, .18, 7)
@@ -133,18 +149,18 @@ function postern(c: Courses, random: Rng, locked: boolean) {
   }
   if(!locked) board(0,1.19,.095,1.84,.127,.072,0x6e4933,-.068)
   if(!locked) for (const s of [-1, 1]) ironwork(s*.694,1.19-s*.049,.125,.053,.23,.046,0x594735)
-  stone(0,frame+.04,.04,.297,.411,.208,pale)
-  rivet(0,frame+.042,.147,.153)
-  if(random()<.74) ivy(.65,3.71,.067,2.14,1.12)
+  stone(0,frame+.04,.019,.362,.437,.188,pale)
+  masonMark(c, frame + .042, house)
+  if(random()<.74) ivy(.794,3.68,-.042,1.075,.588)
 }
 
 // A lancet gallery on a broken wall. Thin mouldings have their own depth
 // on either side of the opening. The sky is genuinely visible through it.
-function gallery(c: Courses, random: Rng, kind: number) {
+function gallery(c: Courses, random: Rng, kind: number, low: boolean) {
   const { stone, arch, ivy, ironwork, rivet } = c
   const base = WALL_HEIGHT - .036
   const d = -.74
-  const height = 1.15 + 1.31 * random()
+  const height = low ? .614 + .247 * random() : 1.15 + 1.31 * random()
   const pitch = .941
   const crown = base + height + .39
   const broken = random() < .47 ? (random()<.5?-1:1) : 0
@@ -206,43 +222,61 @@ function gallery(c: Courses, random: Rng, kind: number) {
   ivy(1.52*(broken||1),base+height*.7+.43,d+.63,1.383,1.37+random()*.82)
 }
 
-// The iron sluices are seated on the footing. Some are bricked shut,
-// others have repairs and short battered bars of different lengths.
+// A small vaulted water outlet. Recess the dark opening behind a
+// bowed grille, with the lower staples corroded by repeated flooding.
 function sluice(c: Courses, random: Rng) {
-  const { stone, board, ironwork, arch } = c
+  const { stone, board, ironwork, arch, rivet } = c
   const u=(random()-.5)*1.63
-  arch(u,.367,.027,.371,0,.148,.14,6)
-  board(u,.334,.019,.626,.289,.043,0x141511)
-  for(let j=-3;j<=3;j++) {
-    const h=.166+Math.sqrt(.32**2-(.085*j)**2)
-    board(u+.085*j,.194+h*.5,.025,.089,h,.043,0x141511)
-    ironwork(u+.085*j,.224+h*.5,.093,.025,h,.043,0x463e31)
+  arch(u,.367,.037,.371,0,.159,.164,6)
+  const bent = Math.round(u * 3)
+  for(let j=-4;j<=4;j++) {
+    const x = .069 * j
+    const h = .195 + Math.sqrt(.324**2 - x*x)
+    board(u + x,.18 + h*.5,.004,.071,h,.019,0x0c1015)
+    const lift = bent === j ? .061 : 0
+    ironwork(u + x,.18 + (h+lift)*.5,.073,.022,h-lift,.032,0x665547, lift ? .068 : 0)
+    if (Math.abs(j)===3) rivet(u + x,.352,.113,.027,0x9f6f42)
   }
-  ironwork(u,.348,.107,.739,.041,.037,iron)
-  stone(u,.197,.052,.837,.058,.169,ash)
+  for (const sign of [-1,1]) {
+    ironwork(u+sign*.347,.292,.082,.104,.212,.029,0x504c43)
+    ironwork(u+sign*.345,.359,.104,.112,.047,.026,0x875939,sign*.19)
+  }
+  for (let j=0;j<12;j++) {
+    const a=(j+.5)*Math.PI/12
+    ironwork(u+.301*Math.cos(a),.367+.301*Math.sin(a),.091,.084,.024,.037,
+      j%3 ? 0x6d6451 : 0x5a4839,a-Math.PI*.5)
+  }
+  ironwork(u,.352,.095,.748,.036,.026,0x796450)
+  stone(u,.197,.054,.837,.058,.169,ash)
+  ironwork(u,.236,.083,.674,.022,.041,0x364138)
+  return u
 }
 
 export function buildCloister(scene: Scene, maze: Maze, glow: GlowLayer, seed: number, light: Lighting) {
   const random = rng(seed ^ 0xbea17)
-  const stone = new Batch(masonry(scene, 'abbey limestone'), light.surface('edge'), 4096)
-  const wood = new Batch(CreateBox('posterns', {}, scene), light.surface('wood'), 512)
-  const metal = new Batch(CreateBox('wrought fittings', {}, scene), light.surface('iron'), 768)
-  const stud = new Batch(CreateCylinder('clavos', { height: 1, tessellation: 9 }, scene), light.surface('brass'), 256)
-  const vine = new Batch(drape(scene, 'hanging vines', 9, 5, vineSurface), light.surface('ivy'), 128)
-  const gate = new Batch(gateMesh(scene), light.surface('door'), 32)
+  const stone = new Batch(dressedStone(scene), light.surface('edge'), 13312)
+  const wood = new Batch(CreateBox('posterns', {}, scene), light.surface('wood'), 1152)
+  const metal = new Batch(CreateBox('wrought fittings', {}, scene), light.surface('iron'), 3696)
+  const stud = new Batch(CreateCylinder('clavos', { height: 1, tessellation: 9 }, scene), light.surface('brass'), 608)
+  const vine = new Batch(drape(scene, 'hanging vines', 9, 5, vineSurface), light.surface('ivy'), 176)
+  const gate = new Batch(gateMesh(scene), light.surface('door'), 24)
   const parts = { stone, wood, metal, stud, vine, gate }
   const faces = visibleFaces(maze)
   const reserved = new Set(standards(faces))
   const taken = new Set(landmarkSites(maze, light.spawn, faces).map(x=>x.wall))
   for(const face of reserved) taken.add(face.wall)
   for(const site of crossings(maze,light.spawn,random)){
-    passage(site, parts, random)
+    passage(site, parts, random, seed, light.spawn)
     const delta = site.yaw===0 ? 1 : SIZE
     taken.add(site.cell-delta)
     taken.add(site.cell+delta)
   }
   const fronts = new Set<number>()
   const gates: (Face & {detailed:boolean})[] = []
+  const drains = new Map<Face, number>()
+  // A gate belongs to the court reached by the shortest walk, even
+  // when a nearer banner in world coordinates stands across a wall.
+  const walks = maze.plazas.map(tile => distances(maze, [tile]))
   // Reuse the actual lantern sites to avoid accidentally sealing a lamp
   // inside a door leaf. Each wall gets one tall skyline feature at most.
   for (const f of faces) {
@@ -253,25 +287,79 @@ export function buildCloister(scene: Scene, maze: Maze, glow: GlowLayer, seed: n
       if(chance < .132 && !light.lamps.some(l=>distanceSq(l,p)<2.43) &&
           !gates.some(g=>g.wall===f.wall || distanceSq(g.point(0,0,0),p)<9.1**2)){
         const detailed=distanceSq(p,light.spawn)<14**2 || gates.length % 3 !== 2
-        postern(c,random,detailed)
+        let house = 0
+        for (let j = 1; j < walks.length; j++) if (walks[j][f.cell] < walks[house][f.cell]) house = j
+        postern(c,random,detailed,house)
+        const chisel = rng(seed ^ Math.imul(f.wall, 0xf31603))
+        doorSurround(frame(f, parts, chisel), house, chisel)
         gates.push({...f,detailed})
         fronts.add(f.cell)
-      } else if(chance > .78) sluice(c,random)
+      } else if(chance > .78) {
+        drains.set(f, sluice(c, random))
+      }
     }
     if(taken.has(f.wall) || (f.plaza<0 && random()>.116)) continue
     const dx=p.x-light.spawn.x, dz=p.z-light.spawn.z
     const along=dx*Math.sin(light.spawn.yaw)+dz*Math.cos(light.spawn.yaw)
     const across=dx*Math.cos(light.spawn.yaw)-dz*Math.sin(light.spawn.yaw)-.86
     if(along>0 && (Math.abs(across+.31*(along+4))<2.05 || Math.abs(across-.16*(along+4))<2.25)) continue
-    gallery(c,random,f.plaza)
+    gallery(c, random, f.plaza, !keepsVista(light.spawn, f.point(0, 0, -.74), 2.19, WALL_HEIGHT + 5.03))
     taken.add(f.wall)
+  }
+  // Dress the standing fabric last. A separate stream per face keeps
+  // every playable door, beacon and gate identical as the stone ages.
+  const alcoves: Face[] = []
+  for (const f of faces) {
+    const wear = rng(seed ^ Math.imul(f.cell, 0x271011) ^ Math.imul(f.wall, 0xa0b51))
+    const gate = gates.some(g => g.wall === f.wall && g.cell === f.cell)
+    const pier = flank(frame(f, parts, wear), f, wear, light, reserved.has(f), gate, drains.get(f), taken)
+    const front = f.point(0, 0, .42)
+    if (!pier && !gate && !drains.has(f) && !reserved.has(f) &&
+      !light.lamps.some(l => distanceSq(l,front) < 1.1 ** 2)) alcoves.push(f)
+  }
+  // Shallow capstones left along a failing walkway. The long joint
+  // runs through the bed shared by the smaller debris in Ruins.
+  for (const { f, key, u, setback, direction, size, worn } of copingJoints(faces, seed)) {
+    const wear = rng(key ^ 0x614a71)
+    const tint = [0x989f98, 0x93999b, 0xb0b7ad, 0x99a49f, 0x858e91]
+    const high = worn && !taken.has(f.wall) && keepsVista(light.spawn, f.point(0, 0, -setback), 2.56, WALL_HEIGHT + .7)
+    for (const side of [-1, 1]) {
+      const length = size * ((worn ? .794 : .601) + .471 * wear())
+      const width = (worn ? .732 : .471) + .438 * wear()
+      const rise = (worn ? .186 : .092) + .085 * wear()
+      const x = side * ((worn ? .212 : .142) + .5 * length)
+      const z = -setback + x * direction
+      const angle = f.yaw - direction
+      const lean = side * (.019 + (worn ? .118 : .053) * wear())
+      stone.add(f.point(u + x, WALL_HEIGHT + .019, z), length, rise, width,
+        tint[Math.floor(wear() * tint.length)],
+        rotation(angle, .117 * (wear() - .5), lean))
+      // A face stone has tipped back into the old mortar. A surviving
+      // upper course rests on the high end of the fallen slab.
+      if (high && wear() < .69) {
+        const height = .173 + .213 * wear()
+        const y = WALL_HEIGHT + (rise + height) * .5 - .027
+        stone.add(f.point(u + x + side * .089, y, z), length * (.51 + .31 * wear()),
+          height, width * .641, 0xadada2, rotation(angle + (wear() - .5) * .38, -.04, lean))
+      }
+      if (wear() < (worn ? .83 : .57)) {
+        const shift = setback < 2.25 ? -1 : 1
+        const w = .23 + .6 * wear()
+        stone.add(f.point(u + x + .132, WALL_HEIGHT + .024, z + shift * (width + w) * .5),
+          length * (.63 + .3 * wear()), rise * .816, w, 0x939b95,
+          rotation(angle + .328 * (wear() - .5), -.141, side * .106))
+      }
+    }
   }
   for(const b of Object.values(parts)) {
     b.flush()
     light.cast(b.mesh)
   }
   for(const b of [stone,wood]) glow.addIncludedOnlyMesh(b.mesh)
-  const trees=grove(scene,light,faces,taken,seed)
+  const towers = new Set([...reserved].map(f => f.wall))
+  const trees=grove(scene,light,faces,taken,seed,towers)
   cullRuins(scene, maze, light, [stone,wood,metal,stud,vine,gate,...trees])
-  return gates
+  // The sill is at f.point(u, .24, .14). The clear central panel of
+  // an alcove spans 1.18 x 2.15 metres, centred at f.point(0,1.68,0).
+  return { gates, drains, alcoves }
 }

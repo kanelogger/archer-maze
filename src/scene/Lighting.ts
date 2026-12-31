@@ -1,4 +1,6 @@
+import { meterFor } from './LightMeter'
 import type { Scene } from '@babylonjs/core/scene'
+import { Observable } from '@babylonjs/core/Misc/observable'
 import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { Vector3, Vector4 } from '@babylonjs/core/Maths/math.vector'
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color'
@@ -17,23 +19,30 @@ import { clamp, distanceSq, forward } from '../core/math'
 import { fieldSize } from '../core/StoneSurface'
 import { lightning, weatherAt, windAt } from '../core/Weather'
 import { MoonVeil, cloudSize } from './MoonVeil'
-import { lightField } from './CourtyardLight'
+import { LampPose } from './LampPose'
+import { Lanterns } from './Lanterns'
+import limbs from './glsl/lamps.glsl?raw'
+import { lunarShadow, spectrum } from './Eclipse'
+import { lightField, relight } from './CourtyardLight'
 import { WetTracks } from './WetTracks'
 import { PoolMirror } from './PoolMirror'
-import { moonDirection, skyFrame } from './Sky'
+import { moonDirection, skyFrame, reflection } from './Sky'
 import { media } from '../media'
 import { scarves } from './Scarf'
 import { lampMount } from './Air'
-import { blinkAt, Gaze } from './Cowl'
+import { blinkAt, dazzleAt, Gaze } from './Cowl'
 import { crystalPose, orbPose } from './Crystal'
+import aperture from './glsl/aperture.glsl?raw'
 import veil from './glsl/veil.glsl?raw'
 import vertexSource from './glsl/surface.vert?raw'
 import surfaceGLSL from './glsl/surface.frag?raw'
-import reflection from './glsl/reflection.glsl?raw'
 import weapon from './glsl/weapon.glsl?raw'
 import ashlar from './glsl/ashlar.glsl?raw'
+import fittings from './glsl/fittings.glsl?raw'
 import quarry from './glsl/quarry.glsl?raw'
 import water from './glsl/water.glsl?raw'
+import street from './glsl/street.glsl?raw'
+import setts from './glsl/setts.glsl?raw'
 import pool from './glsl/pool.glsl?raw'
 import yew from './glsl/yew.glsl?raw'
 import eyes from './glsl/eyes.glsl?raw'
@@ -41,19 +50,22 @@ import depth from './glsl/depth.frag?raw'
 import { QUALITY_PROFILES, type QualityProfile } from './Quality'
 
 const surface = surfaceGLSL
-  .replace('/* VEIL */', veil)
+  .replace('/* VEIL */', [spectrum, veil, aperture].join('\n'))
   .replace('/* REFLECTION */', reflection)
+  .replace('/* LAMPS */', limbs)
   .replace('/* QUARRY */', quarry)
   .replace('/* WATER */', water)
+  .replace('/* SETTS */', street + setts)
   .replace('/* POOL */', pool)
-export const weaponLight = reflection + '\n' + veil + '\n' + weapon
+export const weaponLight = [reflection, veil, aperture, weapon].join('\n')
 const textures = {
   wall: 'granite',
   door: 'door',
+  carvings: 'carvings',
   cloak: 'cloak',
   quiver: 'quiver',
   edge: 'granite',
-  paving: 'paving',
+  paving: 'setts',
   cloth: 'weave',
   scarf: 'wool',
   wrap: 'wool',
@@ -68,8 +80,8 @@ const textures = {
   wood: 'leather',
 }
 type Finish = keyof typeof textures
-const reflectsSky = (key: string) => key === 'paving' || key === 'iron' || key === 'brass' || key === 'door'
-export const surfaceImages = [...new Set(Object.values(textures)), 'door-detail', 'quarry-stone', 'quarry-shape', 'oak', 'oak-shape', 'bark']
+const reflectsSky = (key: string) => key === 'paving' || key === 'iron' || key === 'brass' || key === 'door' || key === 'carvings'
+export const surfaceImages = [...new Set(Object.values(textures)), 'setts-relief', 'door-detail', 'quarry-stone', 'quarry-shape', 'oak', 'oak-shape', 'bark', 'spruce', 'carvings-shape', 'dagger', 'cliff']
 const shadowUniforms = ['world', 'shadowOrigin', 'rightAxis', 'upAxis', 'moon', 'seconds', 'cutHeight']
 const slots = 13
 type Flare = Vec3 & { born: number; shield: boolean; energy: number; finisher: boolean; bronze: boolean }
@@ -111,6 +123,7 @@ function ambientOcclusion(scene: Scene, game: GameSimulation) {
  * directional shadow frustum follows the player, never the camera's yaw. */
 export class Lighting {
   readonly lamps: Vec3[] = []
+  readonly lanterns=new Lanterns(this.lamps)
   readonly handLamps = new Array<number>(slots * 4).fill(0)
   readonly handColors = new Array<number>(slots * 3).fill(0)
   handSun = 1
@@ -119,8 +132,10 @@ export class Lighting {
   private readonly right: Vector3
   private readonly up: Vector3
   private target: RenderTargetTexture
-  private readonly pool?: PoolMirror
+  private pool?: PoolMirror
+  readonly poolPass = new Observable<void>()
   get hasPool() { return this.pool?.enabled ?? false }
+  get shelterMap() { return this.ao }
   private readonly origin = new Vector3()
   /** World-space centre of the stabilised lunar shadow frustum. */
   get shadowOrigin() { return this.origin }
@@ -131,15 +146,21 @@ export class Lighting {
   private readonly ao: DynamicTexture
   private readonly clouds: MoonVeil
   private readonly moonMap: RawTexture
+  readonly crest = new Vector4(0,0,0,0)
   private readonly stormAxis = new Vector4(0, .34, .94, 0)
   private readonly transfer: RawTexture
+  private readonly aperture: RawTexture
   private readonly tracks: WetTracks
   private bakedLights = -1
+  private revision = -1
+  private illumination?:Uint8Array
   private readonly weather = new Vector4(.54, 0, 1, 0)
   private readonly wind = new Vector3()
   private readonly locations = new Array<number>(slots * 4).fill(0)
   private readonly radiance = new Array<number>(slots * 3).fill(0)
   private readonly figures = new Array<number>(8 * 4).fill(0)
+  private readonly casters = new LampPose()
+  private readonly elevation = new Array<number>(8).fill(0)
   private readonly reflectedDyes = new Array<number>(8 * 3).fill(0)
   private readonly reflectedPose = new Array<number>(8 * 12).fill(0)
   private readonly poseMask = new Uint8Array(8)
@@ -156,6 +177,7 @@ export class Lighting {
   private readonly cutHeight = new Array<number>(8).fill(-1)
   private readonly flinch = new Float64Array(8).fill(-1)
   private readonly blink = new Array<number>(8).fill(0)
+  private readonly dazzle = new Array<number>(8).fill(0)
   private readonly gaze = new Gaze()
   private readonly sizeAtDeath = new Array<number>(8).fill(1)
   private readonly sparks: Flare[] = []
@@ -164,7 +186,7 @@ export class Lighting {
     private scene: Scene,
     private game: GameSimulation,
     private horizon: Texture,
-    planar = false,
+    private planar = false,
     private profile: QualityProfile = QUALITY_PROFILES.high,
   ) {
     const gl = scene.getEngine().getRenderingCanvas()?.getContext('webgl2')
@@ -188,8 +210,16 @@ export class Lighting {
     )
     this.transfer.name = 'courtyard light transport and water table'
     this.transfer.wrapU = this.transfer.wrapV = Texture.CLAMP_ADDRESSMODE
+    this.aperture = RawTexture.CreateRGBATexture(
+      null, fieldSize, fieldSize, scene, false, false, Texture.BILINEAR_SAMPLINGMODE,
+    )
+    this.aperture.name = 'directional sky visibility'
+    this.aperture.wrapU = this.aperture.wrapV = Texture.CLAMP_ADDRESSMODE
     this.target = this.createTarget(profile.shadowSize)
-    if (planar && gl) this.pool = PoolMirror.create(scene, gl, this.ao)
+    if ((planar || profile.shaderQuality>=2) && gl) {
+      this.pool = PoolMirror.create(scene, gl, this.ao, !planar && profile.tier!=='ultra')
+      this.pool?.drawing.add(() => this.poolPass.notifyObservers())
+    }
   }
 
   private createTarget(size: number) {
@@ -222,9 +252,21 @@ export class Lighting {
     return tex
   }
 
+  bindStandards(grid:RawTexture,holes:RawTexture) {
+    for(const key of ['banner','depth banner']) {
+      const material=this.materials.get(key)
+      material?.setTexture('warpGrid',grid)
+      material?.setTexture('tornLinen',holes)
+    }
+  }
+
+  daggerTexture() {
+    return this.texture('dagger')
+  }
+
   private shader(key: string, source: string, defines: string[]) {
     let fragmentSource = source
-    if (key === 'wall') fragmentSource = source.replace('/* ASHLAR */', ashlar)
+    if (key === 'wall') fragmentSource = source.replace('/* ASHLAR */', ashlar + '\n' + fittings)
     if (key === 'wood') fragmentSource = source.replace('/* YEW */', yew)
     if (key === 'skin') fragmentSource = source.replace('/* EYES */', eyes)
     const mat = new ShaderMaterial(
@@ -232,7 +274,7 @@ export class Lighting {
       this.scene,
       { vertexSource, fragmentSource },
       {
-        attributes: ['position', 'normal', 'uv', ...(key === 'wall' ? ['fixtures'] : [])],
+        attributes: ['position', 'normal', 'uv', ...(key === 'wall' ? ['fixtures','dressing'] : [])],
         uniforms:
           source === depth
             ? [...shadowUniforms]
@@ -244,12 +286,13 @@ export class Lighting {
                 'emitters',
                 'radiance',
                 'figures',
+                ...(key==='paving'||key==='wall'||key==='door'?['lightBase','lightBones']:[]),
                 ...(key === 'paving' ? ['reflectedDyes', 'reflectedPose'] : []),
                 ...(key === 'cloak' ? ['quivers'] : []),
                 'sightWindow',
                 'sightScale',
                 ...(defines.includes('SIGHT_COVERAGE') ? ['sightFade'] : ['sightBody']),
-                ...(key === 'skin' ? ['blink', 'glance'] : []),
+                ...(key === 'skin' ? ['blink', 'glance', 'dazzle'] : []),
                 ...(defines.includes('CLOTH') ? ['freeFabric'] : []),
                 'focusAxis',
                 ...(key === 'wall' ? ['lampCount', 'mount'] : []),
@@ -276,9 +319,13 @@ export class Lighting {
     if (source !== depth) {
       mat.setFloat('shadowMapSize', this.profile.shadowSize)
       mat.setVector4('weather', this.weather)
+      mat.setVector4('crest', this.crest)
+      mat.setVector4('lunarShadow', lunarShadow(this.scene))
+      mat.setVector2('exposureGain',meterFor(this.scene).gain)
       mat.setVector4('stormAxis', this.stormAxis)
       mat.setTexture('lunarMap', this.moonMap)
       mat.setTexture('lightField', this.transfer)
+      mat.setTexture('skyAccess', this.aperture)
     }
     this.materials.set(key, mat)
     return mat
@@ -328,7 +375,10 @@ export class Lighting {
     mat.setTexture('ambientMap', this.ao)
     mat.setTexture('skyImage', this.horizon)
     mat.setTexture('lightField', this.transfer)
+    mat.setTexture('skyAccess', this.aperture)
     mat.setVector4('weather', this.weather)
+    mat.setVector4('lunarShadow',lunarShadow(this.scene))
+    mat.setVector2('exposureGain',meterFor(this.scene).gain)
     mat.setVector4('stormAxis', this.stormAxis)
     mat.setTexture('lunarMap', this.moonMap)
     mat.setArray4('skyFrame', [...skyFrame])
@@ -343,9 +393,11 @@ export class Lighting {
     const defines = kind === 'banner' ? ['BANNER', 'CLOTH'] : [kind.toUpperCase()]
     const actor = ['cloth', 'cloak', 'leather', 'skin', 'quiver', 'brass', 'iron', 'wood'].includes(kind)
     if (actor && this.coverage) defines.push('SIGHT_COVERAGE')
+    if (finish === 'carvings') defines.push('DOOR')
     if (this.pool) defines.push('PLANAR')
     const mat = this.shader(finish, surface, defines)
     if (finish === 'paving') this.pool?.bind(mat)
+    if (finish === 'paving') mat.setTexture('settRelief', this.texture('setts-relief'))
     if (defines.includes('CLOTH')) mat.setFloat('freeFabric', finish === 'scarf' ? 1 : 0)
     if (actor && this.coverage) this.bindCoverage(mat, this.coverage)
     mat.setTexture('albedo', this.texture(textures[finish]))
@@ -359,6 +411,7 @@ export class Lighting {
       mat.setTexture('oakColor', this.texture('oak'))
       mat.setTexture('oakShape', this.texture('oak-shape'))
     }
+    if (finish === 'carvings') mat.setTexture('doorDetail', this.texture('carvings-shape'))
     if (finish === 'door') mat.setTexture('doorDetail', this.texture('door-detail'))
     mat.setTexture('moonDepth', this.target)
     mat.setTexture('ambientMap', this.ao)
@@ -399,15 +452,38 @@ export class Lighting {
       mat.setFloat('shadowMapSize', quality.shadowSize)
     }
     if (quality.shadowSize !== previousSize) this.resizeTarget(quality.shadowSize)
+    if (this.planar) return
+    if (!this.pool && quality.shaderQuality>=2) {
+      const gl = this.scene.getEngine().getRenderingCanvas()?.getContext('webgl2')
+      if (!gl) return
+      this.pool = PoolMirror.create(this.scene, gl, this.ao, quality.tier!=='ultra')
+      if (!this.pool) return
+      this.pool.drawing.add(() => this.poolPass.notifyObservers())
+      for (const [key, mat] of this.materials) {
+        if (key.startsWith('depth')) continue
+        mat.options.defines!.push('PLANAR')
+        if (key === 'paving') this.pool.bind(mat)
+      }
+      for (const mesh of this.target.renderList ?? []) this.pool.include(mesh as Mesh)
+    }
+    this.pool?.setReduced(quality.tier!=='ultra')
+    this.pool?.setActive(this.scene, quality.shaderQuality>=2)
   }
 
   private resizeTarget(size: number) {
     const old = this.target
     const list = old.renderList?.slice() ?? []
-    const index = this.scene.customRenderTargets.indexOf(old)
-    if (index >= 0) this.scene.customRenderTargets.splice(index, 1)
+    const targets = this.scene.customRenderTargets
+    const index = targets.indexOf(old)
+    if (index >= 0) targets.splice(index, 1)
     old.dispose()
     const target = this.createTarget(size)
+    // Reflections must see the shadow map for this frame, including after
+    // a preset change while the camera is in motion.
+    if (index >= 0) {
+      targets.pop()
+      targets.splice(index, 0, target)
+    }
     target.renderList = list
     this.target = target
     for (const mesh of list) {
@@ -440,6 +516,8 @@ export class Lighting {
     this.flinch.fill(-1)
     this.cutHeight.fill(-1)
     this.poseMask.fill(0)
+    this.casters.reset()
+    meterFor(this.scene).reset()
     this.sizeAtDeath.fill(1)
   }
 
@@ -453,9 +531,9 @@ export class Lighting {
     this.tracks.strike(time, weatherAt(time).wet, point, energy)
   }
 
-  event(e: GameEvent) {
+  event(e: GameEvent,glass=false) {
     if (e.type === 'respawn') this.tracks.reset(e.actor)
-    if (e.type !== 'impact' && e.type !== 'hurt' && e.type !== 'level' && e.type !== 'chime') return
+    if (e.type !== 'impact' && e.type !== 'hurt' && e.type !== 'level' && e.type !== 'chime' && e.type !== 'shatter') return
     const source = e.hit ?? e
     if (distanceSq(source, this.game.actors[0]) > 144) return
     if (e.type === 'impact' && (source.y ?? 1) < .01 && hasLineOfSight(this.game.maze, this.game.actors[0], source)) {
@@ -473,10 +551,10 @@ export class Lighting {
       y: source.y ?? 1.15,
       z: source.z + offset * Math.cos(e.yaw ?? 0),
       born: this.game.time,
-      shield: !!e.armorLost,
+      shield: !!e.armorLost || e.type === 'shatter',
       finisher: e.type === 'hurt' && !!e.lethal && !e.armorLost,
       bronze,
-      energy: bronze ? 1.88 : e.type === 'impact' ? .8 : e.armorBroken ? 3.2 : e.type === 'level' ? 2.5 : 1.48,
+      energy: glass ? 7.6 : bronze ? 1.88 : e.type === 'impact' ? .8 : e.armorBroken ? 3.2 : e.type === 'level' ? 2.5 : 1.48,
     })
   }
 
@@ -521,7 +599,7 @@ export class Lighting {
     const x = target.x - eye.x,
       z = target.z - eye.z
     const t = (x * axis.x + z * axis.z) / (horizontal * horizontal)
-    const y = clamp(eye.y + t * axis.y, target.radius, target.height - target.radius) - eye.y
+    const y = clamp(eye.y + t * axis.y, target.y + target.radius, target.y + target.height - target.radius) - eye.y
     const along = x * axis.x + y * axis.y + z * axis.z
     const miss = Math.sqrt(Math.max(0, x * x + y * y + z * z - along * along))
     const dx = hit.point.x - eye.x,
@@ -550,7 +628,7 @@ export class Lighting {
       // Factor in apparent height and the ray passing over the runner's head.
       // This controls sample coverage, not the radius of the clear aperture.
       if (this.coverage) {
-        const h = eye.y + (depth * axis.y) / horizontal
+        const h = eye.y + (depth * axis.y) / horizontal - a.y
         const height = ease((a.height / depth - 0.48) / 0.56)
         const overlap = Math.min(
           (2 - lateral / a.radius) / 1.48,
@@ -580,7 +658,7 @@ export class Lighting {
       const h = t * axis.y
       const lateral = Math.abs(x * dir.z - z * dir.x)
       const spare = target.radius - Math.hypot(lateral, h - y)
-      const weight = ease(1 - Math.abs((h + eye.y) / scale - 1.36) / 0.39) * ease(1 - lateral / (0.2 * scale))
+      const weight = ease(1 - Math.abs((h + eye.y - target.y) / scale - 1.36) / 0.39) * ease(1 - lateral / (0.2 * scale))
       const inset = clamp(spare / 0.396, 0, scale * weight)
       if (inset > 0) this.sightBody.set(t * axis.x, h, t * axis.z, inset)
     }
@@ -599,13 +677,17 @@ export class Lighting {
       probe.z = p.z + offset * this.right.z
       const t = wallFraction(this.game.maze, probe, this.moon.x * reach, this.moon.z * reach)
       const shade = WALL_HEIGHT * (1 - Math.min(t, 1))
-      visible += ease((1.9 - shade / p.scale) / 1.1)
+      visible += ease((1.9 - (shade - p.y) / p.scale) / 1.1)
     }
     this.handSun = visible / 5
   }
 
-  // The rig has already solved each planted ankle against the wall and
-  // interpolated the neck. Keep those exact positions for this frame only.
+  // The rig has already solved these against stone. Reuse the positions
+  // rather than synthesizing a second pose for the shadow pass.
+  castJoint(id:number, joint:number, position:Vec3) {
+    if(this.profile.shaderQuality>=2)this.casters.joint(id,joint,position)
+  }
+
   reflectStep(id: number, side: number, ankle: Vec3) {
     const i = id * 12 + (side < 0 ? 4 : 8)
     this.reflectedPose[i] = ankle.x
@@ -623,14 +705,27 @@ export class Lighting {
     this.poseMask[id] |= 4
   }
 
-  update(pose: GameSimulation['actors'], tip?: Vec3, firstPerson = true) {
+  update(pose: GameSimulation['actors'], tip?: Vec3, firstPerson = true, sampleTime=this.game.time) {
     const p = this.game.actors[0],
       t = this.game.time
-    if (this.bakedLights !== this.lamps.length) {
-      this.transfer.update(lightField(this.game.maze, this.lamps, this.moon))
-      this.bakedLights = this.lamps.length
+    if (!this.illumination) {
+      const sides = new Uint8Array(fieldSize * fieldSize * 4)
+      this.illumination=lightField(this.game.maze,this.lamps,this.moon,sides)
+      this.transfer.update(this.illumination)
+      this.aperture.update(sides)
+      this.bakedLights=this.lamps.length
+      this.revision=this.lanterns.revision
+    }else if(this.bakedLights!==this.lamps.length || this.revision!==this.lanterns.revision){
+      // Only the amber channel changes. Preserve occlusion, sky, surface
+      // height and the secular motion of clouds across a broken window.
+      relight(this.illumination,this.game.maze,this.lamps)
+      this.transfer.update(this.illumination)
+      this.bakedLights=this.lamps.length
+      this.revision=this.lanterns.revision
     }
     const sky = weatherAt(t), wind = windAt(t)
+    const meter=meterFor(this.scene)
+    meter.update(this.scene,this.game.maze,this.illumination,this.lamps,sampleTime,sky.moon,sky.flash)
     this.weather.set(sky.wet, sky.rain, sky.moon, sky.flash)
     this.wind.set(wind.x, sky.gust, wind.z)
     if (this.clouds.update(t)) this.moonMap.update(this.clouds.data)
@@ -652,7 +747,9 @@ export class Lighting {
     for (const a of pose) {
       const sinceHit = t - this.flinch[a.id]
       const reflex = ease(sinceHit / .04) * (1 - ease((sinceHit - .045) / .13))
-      this.blink[a.id] = a.hp ? Math.max(blinkAt(a.id, t), reflex * .94) : 1
+      const eyeLight=dazzleAt(a,t)
+      this.blink[a.id] = a.hp ? Math.max(blinkAt(a.id, t), reflex * .94, eyeLight?.blink??0) : 1
+      this.dazzle[a.id]=eyeLight?.pupil??0
       if (a.hp) this.sizeAtDeath[a.id] = a.scale
       const age = RESPAWN - a.respawn
       this.cutHeight[a.id] = a.hp || age < 0.43 ? -1 : this.sizeAtDeath[a.id] * ((age - 0.43) * 3.44 - 0.11)
@@ -660,6 +757,7 @@ export class Lighting {
       this.figures[a.id * 4 + 1] = a.hp ? a.scale : 0
       this.figures[a.id * 4 + 2] = a.z
       this.figures[a.id * 4 + 3] = a.yaw
+      this.elevation[a.id] = a.y
       // A fall may continue an existing reflection until the last fold
       // dissolves. Never acquire a new one after death or around a corner.
       // The mask preserves visibility only, never a previous body pose.
@@ -679,6 +777,8 @@ export class Lighting {
       this.poseMask[a.id] = 0
       this.quivers[a.id] = Number(a.hp > 0 && a.role === 'archer')
     }
+    if(this.profile.shaderQuality>=2)this.casters.pack(pose,eye??p)
+    else this.casters.reset()
     if (this.pool) this.pool.actors = reflectedThisFrame
     this.reflectedLastFrame = reflectedThisFrame
     if (firstPerson) {
@@ -777,6 +877,7 @@ export class Lighting {
       if (!this.coverage) mat.setVector4('sightBody', this.sightBody)
       if (key === 'skin') {
         mat.setFloats('blink', this.blink)
+        mat.setFloats('dazzle',this.dazzle)
         mat.setArray4('glance', this.gaze.data)
       }
       if (key === 'paving') {
@@ -786,11 +887,17 @@ export class Lighting {
         mat.setArray4('marks', this.tracks.sites)
         mat.setArray4('markState', this.tracks.state)
       }
+      if(this.profile.shaderQuality>=2&&(key==='paving'||key==='wall'||key==='door')) {
+        mat.setFloats('lightBase',this.casters.starts)
+        mat.setArray4('lightBones',this.casters.packed)
+      }
       if (key === 'cloak') mat.setFloats('quivers', this.quivers)
       mat.setVector3('focusAxis', this.focus)
       mat.setArray3('radiance', this.radiance)
-      if (key === 'paving' || key === 'wall' || key === 'cloak' || key === 'door')
+      if (key === 'paving' || key === 'wall' || key === 'cloak' || key === 'door' || key === 'carvings') {
         mat.setArray4('figures', this.figures)
+        mat.setFloats('elevation', this.elevation)
+      }
     }
   }
 }

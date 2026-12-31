@@ -96,3 +96,16 @@ it('keeps the rival’s hidden steps out of the contact list and resets a dry so
   marks.step(.6, .6, player, 1, rival, 0, 1, 1)
   expect(marks.pack(.7, player)).toBe(1)
 })
+
+it('distinguishes the open hemisphere from the sheltered face of the same stone', () => {
+  const maze=new GameSimulation(3).maze
+  maze.walls.fill(1)
+  for (let i=3;i<17;i++)for(let j=8;j<17;j++)maze.walls[i*SIZE+j]=0
+  const directions=new Uint8Array(fieldSize*fieldSize*4)
+  lightField(maze,[],moonDirection(0),directions)
+  const edge=4*pixelAt(CELL*8+.38,CELL*9.5)
+  expect(directions[edge]).toBeGreaterThan(directions[edge+2]+90)
+  expect(Math.abs(directions[edge+1]-directions[edge+3])).toBeLessThan(2)
+  const sealed=4*pixelAt(CELL*7.5,CELL*9.5)
+  expect(directions.slice(sealed,sealed+4).every(v=>v===0)).toBe(true)
+})

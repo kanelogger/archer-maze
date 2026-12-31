@@ -6,7 +6,7 @@ import { Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
 import { clamp, distanceSq } from '../core/math'
 import type { GameSimulation } from '../core/GameSimulation'
 import type { Actor } from '../core/types'
-import { COOLDOWN } from '../config/balance'
+import { COOLDOWN, MAX_CHARGE } from '../config/balance'
 import { Palette, Skin, perpendicular, type Binding } from './LimbSkin'
 import { Baldric, patterns, type Doublet, type Spine } from './Doublet'
 import { garmentIndices, garmentNormals } from './GarmentNormals'
@@ -83,8 +83,17 @@ class Pattern {
       const first = this.positions.length / 3
       this.seams.push(first, first + sides)
       for (let j = 0; j <= sides; j++) {
-        const t = j / sides,
-          angle = 2 * Math.PI * t
+        const t = j / sides
+        let angle = 2 * Math.PI * t
+        if (sleeveEdge && sides > 16) {
+          // Concentrate a few threads on either side of the outer seam.
+          // The remaining panels keep a wide, smooth light response.
+          const side = Math.sign(crease)
+          const centre = (1 - .5 * side) * Math.PI
+          const delta = angle - centre
+          angle -= .83 * delta * Math.exp(-((delta / .52) ** 2)) +
+            side * .19 * Math.sin(7 * p.y + .71)
+        }
         const sx = Math.sin(angle),
           cz = Math.cos(angle)
         let shade = 1
@@ -129,31 +138,50 @@ class Pattern {
           this.corrections.push(inset, slope, hang)
           crimp -= 0.05 * Math.exp(-(((p.y + sx * 0.076 * crease - 0.162) / 0.021) ** 2)) * (1 - compression)
           if (sleeveEdge) {
-            // A gathered, padded opening follows the tilted edge of the
-            // guard. Leave the layer underneath pinched and in shadow.
+            // Continuous twill over the deltoid. A longitudinal seam runs
+            // down the outside. Only the gusset under the guard gathers
+            // into a roll. Repeating rings read as inflated arm segments.
             const hem = p.y - sleeveEdge + 0.008 * sx * sx - 0.006 * cz
-            const gather = hem + 0.012 * Math.sin(2 * angle + crease)
+            const gather = hem + .019 * Math.sin(2 * angle + crease)
             const tuck = clamp((hem + 0.008) / 0.028, 0, 1)
             const pleat = (v: number, width: number) => Math.exp(-((v / width) ** 2))
-            const roll = pleat(gather + 0.019, 0.012)
-            const welt = pleat(gather + 0.034, 0.009)
-            const bunch = 0.32 + 0.68 * Math.max(0, Math.cos(2 * angle - crease))
-            const diagonal = p.y - 0.087 + 0.058 * sx * crease + 0.022 * Math.sin(2 * angle + 1.1)
-            const fold = pleat(diagonal, 0.016) - 0.82 * pleat(diagonal - 0.023, 0.012)
-            // A bias-cut pair of folds crosses the back of the elbow.
-            // Their lower ends buckle above the tightened bracer.
-            const back = p.y - .031 * sx * crease + .031 * cz + .013 * Math.sin(2 * angle - .63)
-            const creaseA = pleat(back - .016, .015)
-            const creaseB = pleat(back - .115, .013)
-            const returnA = pleat(back + .008, .018)
-            const returnB = pleat(back - .14, .023)
-            const buckle = pleat(p.y + .033 + .02 * sx + .014 * cz, .014)
-            crimp += (0.119 * roll - 0.074 * welt) * bunch - 0.157 * tuck + 0.104 * fold * (1 - 0.39 * bunch)
-              + (0.089 * returnA - .112 * creaseA + .078 * returnB - .094 * creaseB) * (1 - tuck)
-              + .108 * buckle
-            shade = 1 - 0.38 * tuck - 0.19 * pleat(hem, 0.012) - 0.097 * welt * bunch
-              - .14 * creaseA - .12 * creaseB + .046 * buckle
+            const roll = pleat(gather + .018, .013)
+            const welt = pleat(gather + .034, .009)
+            const bunch = .2 + .8 * Math.max(0, Math.cos(2 * angle - crease))
+            const facing = Math.sign(crease)
+            const seam = cz - .19 * Math.sin(7 * p.y + .71)
+            const outer = Math.max(0, facing * sx)
+            const piping = outer * pleat(seam, .043)
+            const ditch = outer * pleat(Math.abs(seam) - .061, .054)
+            // Stresses fan out from the elbow. A long diagonal crosses
+            // the triceps and dies out before reaching the inner crease.
+            const diagonal = p.y - .108 + .117 * sx * crease + .027 * Math.sin(2 * angle + .65)
+            const ridge = pleat(diagonal + .022, .028) - .92 * pleat(diagonal, .013)
+            const elbow = p.y - .017 - .059 * sx * crease + .034 * cz
+            const fold = pleat(elbow - .025, .024) - .97 * pleat(elbow, .013)
+            const tension = clamp(.48 + .44 * cz + .32 * outer, 0, 1)
+            const ridge2 = pleat(diagonal - .085, .019) - .74 * pleat(diagonal - .066, .014)
+            const cloth = (1 - tuck) * ((.107 * ridge + .072 * ridge2) * (.98 - .6 * tension) +
+              .104 * fold * tension)
+            crimp = .62 * crimp - .129 * tuck + (.081 * roll - .05 * welt) * bunch +
+              cloth + .037 * piping - .026 * ditch
+            shade = 1 - .29 * tuck - .132 * pleat(hem, .013) - .052 * welt * bunch +
+              1.21 * cloth - .128 * ditch + (.23 + .08 * Math.cos(p.y * 267)) * piping
           }
+        }
+        if (digit !== undefined && digit < 4) {
+          // A worn strip runs down each pad. The welt turns towards the
+          // nail at the tip, while the two flexion creases retain dye.
+          // This is baked in the skin, so it follows the bending fingers.
+          const station = k / (rows.length - 1)
+          const edge = Math.abs(sx) + .055 * Math.sin(11 * station + digit * .8)
+          const seam = Math.exp(-(((edge - .81) / .066) ** 2))
+          const path = station - .027 * sx - .008 * digit
+          const pinch = Math.exp(-(((path - .26) / .049) ** 2)) +
+            Math.exp(-(((path - .56) / .052) ** 2))
+          const rub = Math.max(0, 1 - 1.7 * edge) * (.67 + .33 * Math.cos(17 * station + digit))
+          crimp += .041 * seam - .037 * pinch
+          shade *= .94 - .174 * pinch + .222 * rub + (.091 + .074 * Math.cos(45 * station)) * seam
         }
         const u = w * (1 + crimp) * Math.sign(sx) * Math.abs(sx) ** square
         const v = d * (1 + crimp) * Math.sign(cz) * Math.abs(cz) ** square
@@ -288,22 +316,33 @@ function sleeve(isArm: boolean, near: boolean, side: number, lowerGuard = false,
     // The upper thigh is gathered under the belt. Without this taper
     // its end cap can emerge above the skirt on a raised or crossed leg.
     const seat = isArm ? 1 - .28 * clamp((y - .323) / .031, 0, 1) : 1 - .49 * clamp((y - .306) / .133, 0, 1) ** 2
-    const radius = width * muscle * taper * (1 + slack) * seat
+    let radius = width * muscle * taper * (1 + slack) * seat
+    let profile = 1.04
+    if (isArm) {
+      // Use a fitted anatomical section instead of a uniform tube. The
+      // biceps, rear triceps and point of the elbow have different peaks.
+      const bell = (at: number, size: number) => Math.exp(-(((y - at) / size) ** 2))
+      const cap = bell(.28, .081), upperArm = bell(.157, .097), elbow = bell(-.023, .05)
+      const bundle = bell(-.05, .024)
+      radius = (.054 + .027 * cap + .0155 * upperArm + .007 * elbow + .005 * bundle) *
+        (1 + .32 * slack) * seat * taper
+      profile = .952 + .109 * upperArm + .046 * elbow
+    }
     const front = isArm ? -0.006 : 0.007
     rows.push([
       side * 0.005 * Math.sin(t * Math.PI),
       y,
       front * Math.sin(t * 4),
       radius,
-      radius * (isArm ? 1 + .049 * Math.sin(t * 4.7) : 1.04),
+      radius * profile,
     ])
   }
   cloth.loft(rows, {
-    sides: near ? isArm ? 22 : 18 : 10,
+    sides: near ? isArm ? 28 : 18 : 10,
     tone: isArm ? cut === 'assassin' ? 0x272e40 : linen
       : cut === 'hunter' ? 0x282f47 : cut === 'scout' ? 0x413b42 : cut === 'assassin' ? 0x282731 : trouser,
     axis: down,
-    gather: near ? isArm ? 0.096 : 0.061 : 0.043,
+    gather: near ? isArm ? .082 : .061 : .043,
     crease: (isArm ? 1 : -1) * (side < 0 ? 0.74 : 1.12),
     sleeveEdge: isArm ? (lowerGuard ? 0.177 : 0.217) : undefined,
   })
@@ -723,7 +762,18 @@ function glove(side: number, near: boolean, blade = false) {
   const draw = side === 1 && !blade
   // Leave a 44 mm bore for the leather-wrapped handle. On the other
   // hand the index and middle fingertips hook the string either side of the nock.
-  const x = side * (draw ? 0.034 : blade ? 0.038 : 0.043)
+  const x = side * (draw ? .032 : blade ? .038 : .043)
+  // Continuous padded heel inside the turned opening of the bracer.
+  // Its long axis follows the palm across both weapon grips.
+  const heel = side * (draw ? .036 : .041)
+  const cuff = blade ? .012 : 0
+  leather.loft([
+    [heel, -.008, cuff - .061, .026, .019, dark],
+    [heel, -.008, cuff - .054, .033, .024, dark],
+    [heel, -.009, cuff - .044, .034, .025, hide],
+    [heel, -.009, cuff - .031, .039, .024, boot],
+    [heel, -.006, cuff - .016, .042, .021, hide],
+  ], { sides: near ? 10 : 6, tone: hide, x: V.Up(), axis: front, square: .87, gather: .016 })
   leather.loft(
     [
       [x, 0.052, 0, 0.01, 0.013],
@@ -742,8 +792,8 @@ function glove(side: number, near: boolean, blade = false) {
   for (let i = 0; i < 4; i++) {
     // Knuckles project past the palm. Each sleeve of the glove narrows
     // at both flexion creases, then widens over the padded fingertip.
-    const y = (draw ? [0.024, -0.013, -0.034, -0.053] : [0.031, 0.008, -0.014, -0.035])[i]
-    const r = [.0099, .0106, .0098, .0088][i]
+    const y = (draw ? [.0225, -.022, -.043, -.061] : [.031, .008, -.014, -.035])[i]
+    const r = (blade ? [.0099, .0106, .0098, .0088] : [.0111, .0116, .0107, .0096])[i]
     const end = (draw ? 0.014 : blade ? .025 : 0.035) * [1, 1.02, .96, .82][i]
     const pad = blade ? 0x52403b : 0x714e38
     const finger: Section[] = [
@@ -765,12 +815,42 @@ function glove(side: number, near: boolean, blade = false) {
       [-side * end * .87, y - .005, -.01, r * .59, .006],
       [-side * end * .81, y - .006, -.012, r * .21, .002],
     ]
-    for (const [k, row] of finger.entries()) {
-      const t = k / (finger.length - 1)
-      row[1] += (1.5 - i) * .0026 * Math.sin(t * Math.PI) - .003 * t * (i === 3 ? 1 : 0)
-      row[1] -= .009 * Math.sin(t * 2.41)
-      row[2] += .0027 * Math.sin(2.18 * t + i * .8)
-      row[2] *= (blade ? .76 : 1) * [1, 1.045, 1, .89][i]
+    if (draw) {
+      // A Mediterranean hook grips a 3 mm string, not the 44 mm bow.
+      // Index above the nock, two fingers below, little finger folded back.
+      // The middle joint carries the string as its angle changes.
+      const seam = [
+        [.044, -.009], [.043, .001], [.041, .008], [.037, .014],
+        [.031, .018], [.025, .021], [.019, .022], [.013, .021],
+        [.007, .0185], [.001, .0155], [-.005, .0125], [-.009, .009],
+        [-.0118, .004], [-.0125, -.002], [-.0115, -.009], [-.009, -.014], [-.007, -.017],
+      ]
+      for (const [k, row] of finger.entries()) {
+        const t = k / (finger.length - 1)
+        const [u, v] = seam[k]
+        row[0] = u + (i === 3 ? .036 * t : -.00065 * i * t)
+        row[1] = y + ((i === 0 ? -.012 : .005) + i * .002) * (1 - t) + .001 * Math.sin(t * Math.PI)
+        row[2] = v * (i === 3 ? .72 : 1)
+        row[4] *= .91
+      }
+    } else {
+      for (const [k, row] of finger.entries()) {
+        const t = k / (finger.length - 1)
+        row[1] += (1.5 - i) * .0026 * Math.sin(t * Math.PI) - .003 * t * (i === 3 ? 1 : 0)
+        row[1] -= .009 * Math.sin(t * 2.41)
+        row[2] += .0027 * Math.sin(2.18 * t + i * .8)
+        row[2] *= (blade ? .76 : 1) * [1, 1.045, 1, .89][i]
+        if (!blade) {
+          // The index wraps further around the grip than the little
+          // finger. The finger roots stay together under the back panel.
+          const angle = (.164 - .127 * i) * t
+          const a = row[0], b = row[2]
+          row[0] = a * Math.cos(angle) + b * Math.sin(angle)
+          row[2] = b * Math.cos(angle) - a * Math.sin(angle)
+          row[1] += (.002 - .006 * t) * (1.52 - i) + .004 * Math.cos(3.2 * t + .55 * i)
+          row[3] *= 1.08 - .106 * t
+        }
+      }
     }
     leather.loft(near ? finger : finger.filter((_, j) => j % 2 === 0), {
       sides: near ? 10 : 6,
@@ -778,7 +858,7 @@ function glove(side: number, near: boolean, blade = false) {
       x: V.Up(),
       square: .75,
       gather: .037,
-      digit: draw ? i : undefined,
+      digit: blade ? undefined : i,
     })
     if (near && i < 3) {
       const ridge = x + side * (Math.abs(y) > 0.022 ? 0.021 : 0.023)
@@ -794,8 +874,19 @@ function glove(side: number, near: boolean, blade = false) {
       )
     }
   }
-  leather.loft(
-    [
+  const thumb: Section[] = draw
+    ? [
+        [x + .004, -.012, -.031, .016, .013],
+        [.036, .004, -.039, .021, .017, boot],
+        [.032, .018, -.039, .018, .017],
+        [.026, .027, -.034, .014, .014, boot],
+        [.022, .032, -.028, .014, .013],
+        [.018, .034, -.019, .013, .013, boot],
+        [.015, .033, -.012, .012, .011],
+        [.015, .03, -.006, .01, .01],
+        [.017, .027, -.002, .004, .004],
+      ]
+    : [
       [x, -0.012, -0.031, 0.013, 0.012],
       [x, 0.004, -0.038, 0.02, 0.018],
       [side * 0.028, 0.019, -0.039, 0.018, 0.017],
@@ -805,9 +896,9 @@ function glove(side: number, near: boolean, blade = false) {
       [-side * 0.012, 0.042, -0.033, 0.013, 0.013],
       [-side * 0.022, 0.042, -0.027, 0.012, 0.012],
       [-side * 0.026, 0.041, -0.021, 0.005, 0.007],
-    ],
-    { sides: near ? 12 : 8, tone: blade ? 0x473435 : hide, x: V.Up(), square: .85, digit: draw ? 4 : undefined },
-  )
+    ]
+  leather.loft(thumb, { sides: near ? 12 : 8, tone: blade ? 0x473435 : hide, x: V.Up(), square: .85,
+    digit: draw ? 4 : undefined })
   // The leather is compressed at the shaft. Leave the inner bore
   // alone while shaping the knuckles and the outer palm.
   const p = leather.positions
@@ -815,6 +906,13 @@ function glove(side: number, near: boolean, blade = false) {
     p[k] -= Math.sign(p[k]) * Math.max(0, Math.abs(p[k]) - .028) * .18
     p[k + 1] *= .91
     p[k + 2] -= Math.sign(p[k + 2]) * Math.max(0, Math.abs(p[k + 2]) - .026) * .115
+    if (!draw && !blade) {
+      const d = Math.hypot(p[k], p[k + 2])
+      if (d < .022 && d > .001) {
+        p[k] *= .022 / d
+        p[k + 2] *= .022 / d
+      }
+    }
   }
   return leather.finish('hand')
 }
@@ -1233,15 +1331,16 @@ export class Limbs {
     this.leather.append(gear.boot, this.pose, actor.id)
   }
 
-  arm(actor: Actor, side: number, shoulder: V, elbow: V, hand: V, axis: V, scale: number, lowerGuard = false): void {
+  arm(actor: Actor, side: number, shoulder: V, elbow: V, hand: V, axis: V, scale: number,
+    lowerGuard = false, forward?: V, wristGoal?: V, easeGrip = 0): void {
     const gear = this.outfit(actor, side)
     const right = new V(Math.cos(actor.yaw), 0, -Math.sin(actor.yaw))
     // The knife can point straight ahead. Roll its knuckles down so the
     // wrist frame remains well defined as the blade crosses that axis.
-    const fwd = new V(-right.z, actor.role === 'assassin' ? -0.8 : 0, right.x)
+    const fwd = forward ?? new V(-right.z, actor.role === 'assassin' ? -0.8 : 0, right.x)
     const x = V.Cross(axis, fwd).normalize()
     const z = V.Cross(x, axis).normalize()
-    const wrist = hand.add(x.scale(side * 0.041 * scale)).subtractInPlace(z.scale(0.025 * scale))
+    const wrist = wristGoal ?? hand.add(x.scale(side * 0.041 * scale)).subtractInPlace(z.scale(0.025 * scale))
     this.pose.bend(shoulder, elbow, wrist, right, scale, 0.328, 0.342, z.negate())
     const sleeve = actor.role === 'assassin' ? gear.knifeArm : lowerGuard ? gear.guardedArm
       : patterns[actor.id].scout ? gear.scoutArm : gear.arm
@@ -1253,7 +1352,8 @@ export class Limbs {
       actor.role !== 'archer' || side < 0 || !actor.cooldown
         ? 0
         : clamp((elapsed + 0.011) / 0.045, 0, 1) * clamp((COOLDOWN - elapsed) / 0.15, 0, 1)
-    this.pose.hand(hand, x, axis, z, scale, release)
+    const pull = side > 0 && actor.role === 'archer' ? actor.charge / MAX_CHARGE : 0
+    this.pose.hand(hand, x, axis, z, scale, release, pull, easeGrip)
     this.leather.append(actor.role === 'assassin' ? gear.knifeGlove : gear.glove, this.pose, actor.id)
   }
 

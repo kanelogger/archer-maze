@@ -1,3 +1,4 @@
+import { meterFor } from './LightMeter'
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
 import { Texture } from '@babylonjs/core/Materials/Textures/texture'
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
@@ -7,6 +8,8 @@ import type { Scene } from '@babylonjs/core/scene'
 import { media } from '../media'
 import { lightning, weatherAt } from '../core/Weather'
 import { highCloud } from './Discharge'
+import reflectedSky from './glsl/reflection.glsl?raw'
+import { eclipseAt, eclipseDisc, lunarShadow, spectrum } from './Eclipse'
 
 const radians = Math.PI / 180
 const elevation = 17 * radians
@@ -17,6 +20,7 @@ const bearing = -17 * radians
 const moonU = 992 / 2172
 const moonV = 405 / 724
 const frontScale = 2.64
+const skySlice = .56
 export const skyFrame = [moonU, moonV, frontScale, elevation] as const
 
 export function moonDirection(yaw: number) {
@@ -32,6 +36,21 @@ export function castleBearing(yaw: number) {
   return yaw + bearing + ((spireU - moonU) * 2 * Math.PI) / frontScale
 }
 
+// Keep the original landmark composition. The tighter central part of
+// the sky survey is shared with the reflected directions in brass, glass,
+// and water. The remapping vanishes before reaching the skyline.
+const lunarDisc = `
+vec2 lunarUV(vec2 uv, vec2 centre) {
+  vec2 delta=uv-centre;
+  float r=length(delta*vec2(1.,.3333333));
+  // The original disk ends at r=.0284. Contract the sampling annulus
+  // before the first horizontal cloud band. Do not distort mountain
+  // contours or drag the cloud field towards the moon.
+  float sampleR=r<.0165 ? r*1.78 : mix(.02937,.0355,clamp((r-.0165)/.019,0.,1.));
+  return r>=.0355 ? uv : centre+delta*(sampleR/max(r,.000001));
+}
+`
+export const reflection = spectrum + lunarDisc + eclipseDisc + reflectedSky
 const vertexSource = `
 precision highp float;
 attribute vec3 position;
@@ -49,7 +68,7 @@ void main() {
   const float front = ${frontScale};
   const float back = 1.43;
   float angle = abs(uv.x - 0.5);
-  float latitude = (1.0 - uv.y) * 0.25;
+  float latitude = 0.25 - uv.y * ${skySlice * .5};
   float rear = uv.x > 0.5 ? uv.x - 1.0 : uv.x;
   panoramaUV = vec4(0.5 + (uv.x - 0.5) * front, horizonV - latitude * 3.0 * front,
                     0.5 + rear * back, 0.839 - latitude * 4.94);
@@ -63,6 +82,7 @@ const fragmentSource = `
 precision highp float;
 uniform sampler2D panorama;
 uniform vec3 cameraPosition;
+uniform vec2 exposureGain;
 uniform vec3 moon;
 uniform vec3 haze;
 uniform float elapsed;
@@ -70,7 +90,9 @@ uniform vec4 weather; // rain, direct lunar transmission, discharge, bearing
 varying vec4 panoramaUV;
 varying float rearMix;
 varying vec3 skyRay;
-
+${spectrum}
+${lunarDisc}
+${eclipseDisc}
 float randomCell(vec2 p) {
   vec3 v = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
   v += dot(v, v.yzx + 33.33);
@@ -87,7 +109,8 @@ float vapor(vec2 p) {
 
 void main() {
   vec3 ray = normalize(skyRay);
-  vec3 color = texture2D(panorama, panoramaUV.xy).rgb;
+  vec2 lunar=lunarUV(panoramaUV.xy,vec2(${moonU},${moonV}));
+  vec3 color = lunarRadiance(lunar,vec2(${moonU},${moonV}),texture2D(panorama, lunar).rgb);
   // Use only unlit mountain ranges on the opposite side. Crossfade the
   // alpine valley over the area containing the moon and castle, so both
   // landmarks appear once. The rear's central longitude is UV-continuous.
@@ -95,7 +118,7 @@ void main() {
   float valley = smoothstep(0.343, 0.402, back.x) * (1.0 - smoothstep(0.706, 0.769, back.x));
   vec2 ridge = vec2(0.359 - (back.x - 0.343) * 0.82, back.y - 0.034);
   vec3 farSide = mix(texture2D(panorama, back).rgb, texture2D(panorama, ridge).rgb, valley);
-  color = mix(color, farSide * vec3(0.73, 0.81, 0.90), rearMix);
+  color = mix(color, farSide * vec3(0.73, 0.81, 0.90)*sqrt(skySpectrum()), rearMix);
   float v = mix(panoramaUV.y, back.y, rearMix);
   float sky = smoothstep(0.0, 0.135, v) * (1.0 - smoothstep(0.84, 0.98, ray.y));
   color = mix(vec3(0.011, 0.031, 0.071), color, sky);
@@ -107,7 +130,8 @@ void main() {
   float density = 0.56 * vapor(p) + 0.29 * vapor(p * 2.5) + 0.15 * vapor(p * 6.5);
   float veil = smoothstep(0.40, 0.82, density) * smoothstep(0.11, 0.34, ray.y);
   float silver = exp2(-25.0 * (1.0 - dot(ray, moon)));
-  color = mix(color, vec3(0.24, 0.36, 0.53) + silver * 0.34, veil * 0.17);
+  vec3 corona=mix(vec3(1.),vec3(1.16,.55,.33),lunarShadow.z);
+  color = mix(color, vec3(0.24, 0.36, 0.53)*sqrt(skySpectrum()) + silver * 0.34*corona, veil * 0.17);
   // Streaks of high cloud partly veil the bright lunar limb. Project onto
   // the same layer so the wisps remain still when the player pans.
   if (silver > .08) {
@@ -115,8 +139,8 @@ void main() {
     float strand = vapor(wisps+vec2(1.82*density,3.16*density));
     float depth = smoothstep(.48,.82,.36*density+.64*strand);
     float veilLight = smoothstep(.08,.95,silver)*depth;
-    vec3 scatter = mix(vec3(.19,.27,.39),vec3(.58,.72,.91),silver*silver);
-    color = mix(color, scatter, veilLight*.34*smoothstep(.14,.25,ray.y));
+    vec3 scatter = mix(vec3(.19,.27,.39),vec3(.58,.72,.91)*corona,silver*silver);
+    color = mix(color, scatter, veilLight*.56*smoothstep(.14,.25,ray.y));
   }
 
   // A lower, faster drifting shelf of ragged cloud. Its edge moves
@@ -129,7 +153,7 @@ void main() {
              + .15 * vapor(6.71 * lower + vec2(cell,density));
   float storm = bank * smoothstep(.61-rain*.34,.84-rain*.27,layer);
   vec3 base = vec3(.056,.105,.184) + vec3(.19,.21,.25) * (1. - layer);
-  vec3 rim = vec3(.37,.49,.62) * silver * (1.-.72*layer);
+  vec3 rim = vec3(.37,.49,.62) * corona * silver * (1.-.72*layer);
   color = mix(color * (.83+.17*weather.y), base+rim, storm * (.20+.68*rain));
   if (weather.z > .0) {
     vec2 toward = vec2(sin(weather.w),cos(weather.w));
@@ -137,9 +161,14 @@ void main() {
     float pulse = weather.z * (.16+.84*bank) * (.16+pow(facing,12.));
     color += pulse*vec3(.48,.57,.83)*(.29+.52*layer+.55*storm);
   }
+  // Blue scattered light is least saturated around the sunlit edge
+  // of the moon. Let the surrounding volume pick up the same cloud veil.
+  float silverLight=exp2(-67.*(1.-dot(ray,moon)));
+  color+=vec3(.054,.063,.069)*corona*silverLight*(1.-.68*storm);
+  color=mix(color,vec3(dot(color,vec3(.22,.67,.11))),.09+.08*rain);
   // Long paths close to the horizon converge on the maze's fog color.
   float air = exp2(-24.0 * max(0.0, ray.y));
-  gl_FragColor = vec4(mix(color, haze, 0.82 * air), 1.0);
+  gl_FragColor = vec4(mix(color, haze, 0.82 * air)*exposureGain.y, 1.0);
 }
 `
 
@@ -156,6 +185,9 @@ export function createSky(scene: Scene, yaw = 0, clock?: () => number) {
   )
   const image = new Texture(media('/art/horizon.webp'), scene, false, false, Texture.TRILINEAR_SAMPLINGMODE)
   image.wrapU = image.wrapV = Texture.CLAMP_ADDRESSMODE
+  const phase=lunarShadow(scene)
+  sky.setVector4('lunarShadow',phase)
+  sky.setVector2('exposureGain',meterFor(scene).gain)
   sky.setTexture('panorama', image)
   sky.setVector3('moon', moonDirection(yaw))
   sky.setColor3('haze', scene.fogColor)
@@ -165,7 +197,7 @@ export function createSky(scene: Scene, yaw = 0, clock?: () => number) {
 
   const dome = CreateSphere(
     'sky',
-    { diameter: 300, slice: 0.5, sideOrientation: Mesh.BACKSIDE, segments: 80 },
+    { diameter: 300, slice: skySlice, sideOrientation: Mesh.BACKSIDE, segments: 80 },
     scene,
   )
   dome.material = sky
@@ -179,6 +211,7 @@ export function createSky(scene: Scene, yaw = 0, clock?: () => number) {
   if (clock) highCloud(scene,clock)
   scene.onBeforeRenderObservable.add(() => {
     elapsed = clock ? clock() : elapsed + Math.min(scene.getEngine().getDeltaTime(), 80) * 0.001
+    eclipseAt(elapsed,phase)
     const air = weatherAt(elapsed)
     const bolt = lightning.find(b => b.time <= elapsed && elapsed < b.time + 1.4)
     sky.setArray4('weather', [air.rain, air.moon, air.flash, bolt?.yaw ?? 0])

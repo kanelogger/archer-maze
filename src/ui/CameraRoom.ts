@@ -3,7 +3,9 @@ import type { SoundEngine } from '../audio/SoundEngine'
 import { STEP } from '../config/balance'
 import { clamp } from '../core/math'
 import type { Reel } from '../core/Reel'
+import { retakePlan, type RetakePlan } from '../core/Retake'
 import { ReplayStage, type Shot } from '../scene/ReplayStage'
+import { CompareTakes, type Reference } from '../scene/CompareTakes'
 import { QUALITY_PROFILES, type QualityProfile } from '../scene/Quality'
 import './camera-room.css'
 
@@ -36,6 +38,10 @@ export class CameraRoom {
   private root=document.createElement('section')
   private readonly recent: Reel
   private stage?: ReplayStage
+  private pair?: CompareTakes
+  private startTogether=false
+  private get player(){return this.pair??this.stage!}
+  private get image(){return this.pair?.canvas??this.canvas}
   private events=new AbortController()
   private rail: HTMLInputElement
   private stamp: HTMLElement
@@ -44,8 +50,10 @@ export class CameraRoom {
   private go: HTMLButtonElement
   private speed: HTMLButtonElement
   private clip: HTMLButtonElement
+  private retake: HTMLButtonElement
   private recorder?: MediaRecorder
   private encoding?: AbortController
+  private priorScale?: number
   private recording=false
   private playing=false
   private end:number
@@ -62,7 +70,10 @@ export class CameraRoom {
 
   constructor(private engine: Engine,private canvas: HTMLCanvasElement,private sound:SoundEngine,
     private reel:Reel,private seed:number,private exit:(resume:boolean)=>void,
-    private quality: QualityProfile = QUALITY_PROFILES.high) {
+    private quality: QualityProfile = QUALITY_PROFILES.high,
+    private retry?: (plan:RetakePlan)=>void, private demonstration = false,
+    private reference?:Reference,startTogether=false) {
+    this.startTogether=startTogether
     this.recent=reel
     this.t=this.end=reel.last
     const root=this.root
@@ -75,6 +86,7 @@ export class CameraRoom {
         <div class="camera-title">${icons.focus}<b>回看摄影</b><small></small></div>
         <div class="camera-tools">
           <button type="button" data-cam="best" hidden>本局高光</button>
+          <button type="button" data-cam="retake" aria-keyshortcuts="R" hidden><span>重打片段</span><kbd>R</kbd></button>
           <button type="button" data-cam="movie">${icons.movie}<span>导出片段</span></button>
           <button type="button" data-cam="take">${icons.camera}<span>保存照片</span></button>
           <button type="button" data-cam="close" aria-label="回到对局">${icons.exit}</button>
@@ -87,6 +99,7 @@ export class CameraRoom {
             <button type="button" data-cam="portrait">人像</button>
             <button type="button" data-cam="arrow">追箭</button>
             <button type="button" data-cam="story">自动运镜</button>
+            <button type="button" data-cam="pair" aria-keyshortcuts="C" hidden>同步对照</button>
           </div>
           <div class="cam-hints">拖动环绕　滚轮变焦　Q / E 升降　H 隐藏</div>
         </div>
@@ -96,6 +109,7 @@ export class CameraRoom {
           <button type="button" data-cam="speed">0.5×</button>
           <div class="cam-rail">
             <input type="range" min="${reel.first}" max="${reel.last}" step="1" value="${reel.last}" aria-label="回看时间">
+            <div class="cam-interval" aria-hidden="true" hidden></div>
             <div class="cam-marks"></div>
           </div>
           <output></output>
@@ -110,6 +124,7 @@ export class CameraRoom {
     this.go=root.querySelector('[data-cam=play]')!
     this.speed=root.querySelector('[data-cam=speed]')!
     this.clip=root.querySelector('[data-cam=movie]')!
+    this.retake=root.querySelector('[data-cam=retake]')!
     this.timeline()
     const options={signal:this.events.signal}
     document.body.append(root)
@@ -139,17 +154,23 @@ export class CameraRoom {
   private timeline() {
     const {root,reel,recent}=this
     const toggle=root.querySelector<HTMLButtonElement>('[data-cam=best]')!
-    toggle.hidden=!recent.best
+    toggle.hidden=!recent.best||!!this.pair
+    const pair=root.querySelector<HTMLButtonElement>('[data-cam=pair]')!
+    pair.hidden=!this.reference || this.reel!==this.recent
+    pair.textContent=this.pair?'退出对照':this.reference?.label==='示范'?'示范对照':'原局对照'
+    pair.ariaPressed=String(!!this.pair)
+    root.classList.toggle('paired',!!this.pair)
     toggle.textContent=reel===recent?'本局高光':'最近片段'
     root.querySelector<HTMLElement>('.camera-title b')!.textContent=
-      reel===recent?'回看摄影':recent.best!.mark.label
-    root.querySelector<HTMLButtonElement>('[data-cam=arrow]')!.hidden=!reel.lastFlight()
-    root.querySelector<HTMLButtonElement>('[data-cam=story]')!.hidden=reel.last-reel.first<8
+      this.pair?'同步对照':this.demonstration?'动作示范':reel===recent?'回看摄影':recent.best!.mark.label
+    root.querySelector<HTMLButtonElement>('[data-cam=arrow]')!.hidden=!!this.pair || !reel.lastFlight()
+    root.querySelector<HTMLButtonElement>('[data-cam=story]')!.hidden=!!this.pair || reel.last-reel.first<8
     this.rail.min=String(reel.first)
     this.rail.max=String(reel.last)
     this.rail.value=String(this.t)
     this.clip.hidden=(!this.canPrint && (!this.canvas.captureStream || typeof MediaRecorder==='undefined')) || reel.last-reel.first<8
     this.rail.disabled=this.go.disabled=this.speed.disabled=reel.first===reel.last
+    this.retake.hidden=!this.retry || reel.last-reel.first<30
     const marks=root.querySelector('.cam-marks')!
     marks.replaceChildren()
     for (const {tick,label} of reel.notes()){
@@ -157,15 +178,59 @@ export class CameraRoom {
       mark.dataset.cam='event'
       mark.dataset.tick=String(tick)
       mark.style.left=100*(tick-reel.first)/Math.max(1,reel.last-reel.first)+'%'
-      mark.title=label+' · '+this.timeCaption(tick)
-      mark.ariaLabel=mark.title
+      mark.dataset.info=label+' · '+this.timeCaption(tick)
+      mark.ariaLabel=mark.dataset.info
+      mark.dataset.moment=label
+      if(tick-reel.first<.14*(reel.last-reel.first))mark.classList.add('first')
+      if(reel.last-tick<.14*(reel.last-reel.first))mark.classList.add('last')
       marks.append(mark)
     }
   }
 
+  private compare() {
+    if(!this.stage||!this.reference||this.recent!==this.reel||this.recording)return
+    this.halt()
+    if(this.pair){
+      this.pair.dispose()
+      this.pair=undefined
+      this.timeline()
+      this.dirty=true
+      return
+    }
+    try{
+      this.pair=new CompareTakes(this.engine,this.stage,this.canvas,this.seed,this.quality,this.reference)
+      this.root.before(this.pair.canvas)
+      this.timeline()
+      this.root.classList.remove('ready')
+      const wait=this.root.querySelector<HTMLElement>('.camera-wait')!
+      wait.textContent='正在对齐两个片段'
+      wait.hidden=false
+      this.rate=.5
+      this.speed.textContent='0.5×'
+      this.entry=performance.now()
+      this.stable=0
+      this.t=this.reel.first
+      this.dirty=true
+    }catch(error){
+      this.leavePair(error)
+    }
+  }
+
+  private leavePair(error:unknown) {
+    console.warn('Could not combine the two views',error)
+    this.pair?.dispose()
+    this.pair=undefined
+    this.root.querySelector<HTMLElement>('.camera-wait')!.hidden=true
+    this.root.classList.add('ready')
+    this.stable=4
+    this.timeline()
+    this.dirty=true
+    this.notice('双画面不可用，已返回单画面')
+  }
+
   private flip(){
     const {best}=this.recent
-    if(!best || !this.stage)return
+    if(!best || !this.stage || this.pair)return
     this.halt()
     const take=this.reel===this.recent
     this.reel=take?best.reel:this.recent
@@ -201,36 +266,60 @@ export class CameraRoom {
       const now=performance.now()
       if (this.playing) {
         const dt=Math.min(.08,(now-this.last)*.001)*this.rate/STEP
-        this.t=this.stage.source(this.stage.elapsed(this.t)+dt)
+        this.t=this.player.source(this.player.elapsed(this.t)+dt)
         this.dirty=true
       }
       this.last=now
       if(!this.dirty && this.stable>=4) return
-      this.stage.render(this.t)
+      this.player.render(this.t)
       this.dirty=false
       if(this.stable<4){
-        this.stable=this.stage.ready ? this.stable+1 : 0
+        this.stable=this.player.ready ? this.stable+1 : 0
         if(now-this.entry>12000&&!this.stable)throw Error('Camera scene not ready')
         if(this.stable===4){
           this.root.querySelector<HTMLElement>('.camera-wait')!.hidden=true
           this.root.classList.add('ready')
+          if(this.startTogether) {
+            this.startTogether=false
+            this.compare()
+            return
+          }
+          if(this.pair) {
+            this.pair.canvas.hidden=false
+            this.start(true)
+          }else if (this.demonstration) this.start(true)
         }
       }
       this.readouts()
       if(this.playing&&this.t>=this.end) this.halt()
     } catch(e) {
       this.halt()
-      this.fail(e)
+      if(this.pair)this.leavePair(e)
+      else this.fail(e)
     }
   }
 
   private readouts() {
     const lens=this.stage!.lens
+    if (!this.retake.hidden) {
+      const plan=retakePlan(this.reel,this.t)
+      this.retake.disabled=!plan
+      const title=plan ? '重打 ' + ((plan.last-plan.first)*STEP).toFixed(1) + ' 秒' : '重打片段'
+      const caption=this.retake.querySelector('span')!
+      if(caption.textContent!==title)caption.textContent=title
+      this.retake.title=plan?'从'+this.timeCaption(plan.first)+'接手到片段结束，原局与排名不变（R）':'片段太短'
+      const interval=this.root.querySelector<HTMLElement>('.cam-interval')!
+      interval.hidden=!plan || this.playing || this.recording
+      if(plan && !interval.hidden){
+        const fraction=(plan.first-this.reel.first)/Math.max(1,this.reel.last-this.reel.first)
+        interval.style.setProperty('--segment',100*fraction+'%')
+      }
+    }
     this.info.textContent=Math.round(this.stage!.focal)+' mm'
     this.stamp.textContent=this.timeCaption(this.t)
     this.rail.value=String(this.t)
     this.rail.style.setProperty('--progress',100*(this.t-this.reel.first)/Math.max(1,this.reel.last-this.reel.first)+'%')
-    for(const b of this.root.querySelectorAll<HTMLButtonElement>('.camera-presets button'))
+    for(const b of this.root.querySelectorAll<HTMLButtonElement>('.camera-presets button:not([data-cam=pair])'))
       b.ariaPressed=String(b.dataset.cam===lens.shot)
   }
 
@@ -238,13 +327,14 @@ export class CameraRoom {
     if (!this.stage||this.recording) return
     this.halt()
     this.t=clamp(t,this.reel.first,this.reel.last)
-    const {first,last}=this.stage.bounds
+    const {first,last}=this.player.bounds
     if(this.t<first || this.t>last)
       this.stage.setShot('pursuit',this.t)
     this.dirty=true
   }
 
   private preset(shot:Shot) {
+    if(this.pair&&(shot==='story'||shot==='arrow'))return
     const stage=this.stage!
     this.halt()
     this.t=stage.setShot(shot,this.t)
@@ -257,7 +347,7 @@ export class CameraRoom {
   }
 
   private start(fromBeginning=false) {
-    const stage=this.stage!
+    const stage=this.player
     if(this.t===this.reel.first && this.reel.first===this.reel.last)return
     this.end=stage.bounds.last
     if(fromBeginning||this.t>=this.end)this.t=stage.bounds.first
@@ -273,13 +363,14 @@ export class CameraRoom {
   private halt=()=>{
     if(this.playing)this.stage?.audio()
     this.playing=false
+    this.dirty=true
     this.go.innerHTML=icons.play
     this.go.ariaLabel='播放'
     if(this.recorder?.state==='recording') this.recorder.stop()
   }
 
   private async take() {
-    const stage=this.stage!
+    const stage=this.player
     this.halt()
     const scaling=this.engine.getHardwareScalingLevel()
     this.engine.setHardwareScalingLevel(1)
@@ -292,7 +383,7 @@ export class CameraRoom {
       try{
         this.engine.setSize(Math.round(w*scale),Math.round(h*scale))
         stage.render(this.t)
-        this.canvas.toBlob(resolve,'image/png')
+        this.image.toBlob(resolve,'image/png')
       }catch(e){reject(e)}
       finally{
         this.engine.setHardwareScalingLevel(scaling)
@@ -309,11 +400,19 @@ export class CameraRoom {
     }catch{this.notice('保存失败，请使用浏览器截图')}
   }
 
-  private name(ext:string){return 'ArcherMaze-'+this.seed+'-'+Math.round(this.t)+'.'+ext}
+  private name(ext:string){return 'ArcherMaze-'+this.seed+'-'+Math.round(this.t)+(this.pair?'-pair':'')+'.'+ext}
 
   private get canPrint(){
     return typeof VideoEncoder!=='undefined' && typeof AudioEncoder!=='undefined' &&
       typeof OfflineAudioContext!=='undefined' && !!OfflineAudioContext.prototype.suspend
+  }
+
+  private restoreSize() {
+    if (this.priorScale===undefined) return
+    const scale=this.priorScale
+    this.priorScale=undefined
+    this.engine.setHardwareScalingLevel(scale)
+    this.engine.resize()
   }
 
   private async film() {
@@ -322,8 +421,8 @@ export class CameraRoom {
     this.halt()
     if (!this.canPrint) return this.liveClip()
     const job=this.encoding=new AbortController()
-    const stage=this.stage!, label=this.clip.querySelector('span')!
-    const scaling=this.engine.getHardwareScalingLevel()
+    const stage=this.player, label=this.clip.querySelector('span')!
+    this.priorScale=this.engine.getHardwareScalingLevel()
     this.engine.setHardwareScalingLevel(1)
     this.engine.resize()
     const w=this.engine.getRenderWidth(),h=this.engine.getRenderHeight()
@@ -340,7 +439,7 @@ export class CameraRoom {
       job.signal.throwIfAborted()
       if(!codec) { fallback=true;return }
       this.engine.setSize(width,height)
-      const result=await printFilm(stage,this.canvas,this.sound,this.rate,codec,job.signal,(t,p)=>{
+      const result=await printFilm(stage,this.image,this.sound,this.rate,codec,job.signal,(t,p)=>{
         this.t=t
         this.readouts()
         label.textContent='取消 · '+p+'%'
@@ -360,8 +459,7 @@ export class CameraRoom {
       label.textContent='导出片段'
       if(!this.events.signal.aborted){
         this.t=position
-        this.engine.setHardwareScalingLevel(scaling)
-        this.engine.resize()
+        this.restoreSize()
         this.dirty=true
         if(fallback) this.liveClip()
       }
@@ -376,7 +474,7 @@ export class CameraRoom {
     const type=['video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus','video/mp4','video/webm']
       .find(format=>MediaRecorder.isTypeSupported(format))
     if(!type){this.notice('浏览器不支持导出录像');return}
-    const stream=this.canvas.captureStream(60)
+    const stream=this.image.captureStream(60)
     const bus=this.sound.capture()
     if(bus)stream.addTrack(bus.track)
     const cleanup=()=>{
@@ -426,6 +524,14 @@ export class CameraRoom {
     this.quality = quality
   }
 
+  private branch() {
+    if (!this.retry || this.recording || this.encoding) return
+    const plan=retakePlan(this.reel,this.t)
+    if (!plan) return
+    this.dispose()
+    this.retry(plan)
+  }
+
   private close(resume:boolean) {
     this.dispose()
     this.exit(resume)
@@ -447,6 +553,18 @@ export class CameraRoom {
       case 'Space': if(!e.repeat) this.playing ? this.halt() : this.start();break
       case 'ArrowLeft': this.seek(Math.round(this.t)-1);break
       case 'ArrowRight': this.seek(Math.round(this.t)+1);break
+      case 'BracketLeft': case 'BracketRight': {
+        const next=e.code==='BracketRight'
+        const marks=this.reel.notes()
+        const mark=next ? marks.find(m=>m.tick>this.t+.1) : marks.reverse().find(m=>m.tick<this.t-.1)
+        if(mark){
+          this.seek(mark.tick)
+          this.notice(mark.label+' · '+this.timeCaption(mark.tick))
+        }else this.seek(next?this.reel.last:this.reel.first)
+        break
+      }
+      case 'KeyR':if(!e.repeat)this.branch();break
+      case 'KeyC':if(!e.repeat)this.compare();break
       case 'KeyQ':this.stage.manual();lens.lift=clamp(lens.lift-.08,-1.1,1.5);break
       case 'KeyE':this.stage.manual();lens.lift=clamp(lens.lift+.08,-1.1,1.5);break
       case 'KeyH':if(!e.repeat)this.root.classList.toggle('clean');break
@@ -472,8 +590,10 @@ export class CameraRoom {
       case 'play':this.playing ? this.halt(): this.start();break
       case 'back':this.seek(this.stage.bounds.first);break
       case 'best':this.flip();break
-      case 'event':this.seek(Number(button.dataset.tick));this.notice(button.title);break
+      case 'pair':this.compare();break
+      case 'event':this.seek(Number(button.dataset.tick));this.notice(button.dataset.info!);break
       case 'speed':this.rate=this.rate===1?.125:2*this.rate;this.speed.textContent=this.rate+'×';break
+      case 'retake':this.branch();break
       case 'take':void this.take();break
       case 'movie':void this.film();break
     }
@@ -516,9 +636,12 @@ export class CameraRoom {
   dispose(){
     this.events.abort()
     this.encoding?.abort()
+    this.restoreSize()
     this.halt()
     cancelAnimationFrame(this.mount)
     this.engine.stopRenderLoop(this.frame)
+    this.pair?.dispose()
+    this.pair=undefined
     this.stage?.dispose()
     window.clearTimeout(this.hintTimer)
     this.root.remove()

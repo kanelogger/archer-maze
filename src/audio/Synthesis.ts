@@ -350,6 +350,44 @@ const effects = {
     ['noise', 4160, 2380, 0.179, 0.05, 0, 0.001],
     ['noise', 2950, 1110, 0.218, 0.062, 0.008, 0.001],
   ],
+  // The first eddy is broadband. The lower pressure pulse arrives as the
+  // cloth streams out, followed by a falling high band behind the runner.
+  // The sole and harness are separate so an air step has no stone contact.
+  rush: [
+    ['noise', 3110, 1220, .138, .087, 0, .006],
+    ['noise', 332, 880, .32, .168, 0, .034],
+    ['noise', 1010, 192, .38, .294, .011, .074],
+    ['noise', 1460, 4260, .181, .143, .016, .052],
+    ['noise', 4310, 870, .121, .212, .036, .061],
+    ['noise', 379, 122, .51, .267, .062, .043],
+    ['noise', 1750, 343, .214, .211, .083, .071],
+    ['noise', 668, 132, .37, .204, .134, .064],
+    ['tone', 116, 52, .073, .147, .014, .016],
+  ],
+  // First the chimney, then the little inharmonic clicks of glass
+  // fragments. The ring of the cage and ground contacts play separately.
+  glass: [
+    ['noise', 7060, 3170, .57, .039, 0, .0005],
+    ['tone', 1134, 1070, .19, .073, 0, .001],
+    ['noise', 2380, 5450, .31, .174, .006, .004],
+    ['tone', 3419, 3398, .148, .252, .011, .001],
+    ['tone', 5813, 5720, .094, .121, .027, .001],
+    ['noise', 6620, 2820, .14, .131, .036, .009],
+    ['tone', 2739, 2692, .097, .181, .051, .001],
+    ['tone', 4312, 4260, .064, .168, .081, .002],
+    ['noise', 2700, 5500, .087, .154, .105, .014],
+  ],
+  // Separate brittle contacts beneath the weight of the boot.
+  crunch: [
+    ['noise', 2950, 1000, .27, .067, 0, .001],
+    ['noise', 6650, 2850, .51, .023, .002, .0005],
+    ['tone', 4516, 4311, .113, .062, .005, .001],
+    ['tone', 2952, 2933, .13, .059, .033, .001],
+    ['noise', 7240, 3480, .39, .017, .036, .001],
+    ['noise', 5560, 1650, .42, .044, .043, .001],
+    ['tone', 2536, 2308, .109, .052, .083, .001],
+    ['noise', 6350, 3850, .17, .09, .094, .003],
+  ],
 } satisfies Record<string, Layer[]>
 export type Cue = keyof typeof effects
 export const cues = Object.keys(effects) as Cue[]

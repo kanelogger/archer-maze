@@ -219,11 +219,16 @@ export function sweep(
   return raycast(maze, from, to, actors, owner, radius)
 }
 
+// A jumping archer can see over the parapet but cannot shoot through
+// its top. Keep a shaft's clearance for the tallest archer's full jump.
+// The sight, actual launch, computer aim and solo verifier use this origin.
+export const launchCeiling = WALL_HEIGHT - .012
+
 export function muzzle(actor: Actor): Vec3 {
   const offset = MUZZLE_OFFSET * actor.scale
   return {
     x: actor.x + Math.sin(actor.yaw) * offset,
-    y: actor.y + MUZZLE_HEIGHT * actor.scale,
+    y: Math.min(actor.y + MUZZLE_HEIGHT * actor.scale, launchCeiling),
     z: actor.z + Math.cos(actor.yaw) * offset,
   }
 }
@@ -301,8 +306,11 @@ export function aim(maze: Maze, actor: Actor, actors: Actor[], charge: number, c
       }
     }
     // Avoid reporting the intended impact face itself as an obstruction.
+    // The camera may clear a wall during a jump. Above the trajectory
+    // limit even the flattest legal shot cannot climb to that sight line.
+    const course = from.y >= MAX_APEX && target.y > from.y ? { ...target, y: from.y } : target
     const obstruction = wallEntry(maze, from, target, 0)
-    const padded = wallEntry(maze, from, target, ARROW_RADIUS)
+    const padded = wallEntry(maze, from, course, ARROW_RADIUS)
     blocked = obstruction < 1 - 1e-6 || padded * distance(from, target) < 1.5 || (!!hit?.actor && padded < 1)
     yaw = Math.atan2(target.x - from.x, target.z - from.z)
     pitch = requiredPitch(from, target, speed)

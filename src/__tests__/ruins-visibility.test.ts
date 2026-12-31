@@ -5,6 +5,7 @@ import { Scene } from '@babylonjs/core/scene'
 import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder'
 import { Frustum } from '@babylonjs/core/Maths/math.frustum'
 import { Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
+import { Observable } from '@babylonjs/core/Misc/observable'
 import { rng } from '../core/math'
 import { center, createMaze } from '../core/maze'
 import { sweep } from '../core/collision'
@@ -17,7 +18,7 @@ import { moonDirection } from '../scene/Sky'
 let engine: NullEngine
 afterEach(() => engine?.dispose())
 
-function courtyard() {
+function courtyard(hasPool = false) {
   engine = new NullEngine()
   const scene = new Scene(engine)
   const camera = new FreeCamera('test', V.Zero(), scene)
@@ -43,7 +44,8 @@ function courtyard() {
       return [q, q.add(new V(.049, .05, -.049)), q.add(new V(-.049, -.05, .049))]
     }),
   }))
-  cullRuins(scene, maze, { moon, shadowOrigin }, [batch])
+  const poolPass = new Observable<void>()
+  cullRuins(scene, maze, { moon, shadowOrigin, hasPool, poolPass }, [batch])
   const ids = () => {
     const alive = new Set<number>()
     for (let n = 0; n < mesh.thinInstanceCount; n++) {
@@ -59,8 +61,10 @@ function courtyard() {
     camera.update()
     scene.onBeforeRenderObservable.notifyObservers(scene)
     const shadow = ids()
+    if (hasPool) poolPass.notifyObservers()
+    const reflected = hasPool ? ids() : shadow
     scene.onBeforeCameraRenderObservable.notifyObservers(camera)
-    return { shadow, camera: ids() }
+    return { shadow, reflected, camera: ids() }
   }
   return { scene, camera, maze, moon, shadowOrigin, mesh, source, render }
 }
@@ -115,6 +119,41 @@ it('reuses stable instance ranges, restores lost buffers, and detaches on scene 
   expect(restored.observers.length).toBeLessThan(n)
 })
 
+it('retains reflected geometry through a cached turn, tilt and zoom at the edge of a lane', () => {
+  const { camera, maze, shadowOrigin, source, render } = courtyard(true)
+  const reflectedEye = V.Zero(), reflectedPoint = V.Zero()
+  let checked = 0
+  camera.updateUpVectorFromRotation = true
+  for (let stop = 0; stop < 14; stop++) {
+    const p = center(maze.open[stop * 29 % maze.open.length])
+    for (const s of [0, 1, -1]) {
+      camera.position.set(p.x + s * .547, .61 + stop * .37 + s * .253, p.z + s * .051)
+      camera.rotation.set(.23 + .46 * Math.sin(stop * 1.19) + s * .011, stop * 2.61 + s * .104, .12 * Math.cos(stop))
+      camera.fov = (stop % 2 ? .47 : 1.31) + s * .002
+      shadowOrigin.set(p.x + s * 1.46, .84 + s * .44, p.z + s * 1.1)
+      const { reflected, camera: direct } = render()
+      const planes = Frustum.GetPlanes(camera.getTransformationMatrix())
+      const eye = camera.position
+      reflectedEye.set(eye.x, -eye.y, eye.z)
+      for (const { id, samples } of source) {
+        if (direct.has(id) && !reflected.has(id)) throw Error('Mirror lost the opaque prefix')
+        if (reflected.has(id)) continue
+        for (const v of samples) {
+          if (v.y <= 0) continue
+          reflectedPoint.set(v.x, -v.y, v.z)
+          if (!Frustum.IsPointInFrustum(reflectedPoint, planes)) continue
+          checked++
+          // Reflect the eye, then the target. Only the above-ground
+          // leg of each segment can cross solid stone.
+          if (!sweep(maze, eye, reflectedPoint, [], -1, 0) && !sweep(maze, reflectedEye, v, [], -1, 0))
+            throw Error('Lost puddle reflection at ' + stop + '/' + id)
+        }
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(1000)
+})
+
 it('orders the opaque foreground ahead of wet paving, with distant pines over the sky', () => {
   engine = new NullEngine()
   const scene = new Scene(engine)
@@ -156,6 +195,66 @@ it('retains a high arch reflected below the lens without redrawing it in the pri
   expect(counts()).toEqual([1, 2])
   scene.onBeforeCameraRenderObservable.notifyObservers(camera)
   expect(counts()).toEqual([1, 1])
+})
+
+it('culls the narrow side of a pier outside the camera while preserving its moon shadow', () => {
+  engine = new NullEngine({
+    renderWidth: 1920, renderHeight: 1080, textureSize: 512, deterministicLockstep: false, lockstepMaxSteps: 4,
+  })
+  const maze = createMaze(rng(3))
+  maze.walls.fill(0)
+  const scene = new Scene(engine)
+  const camera = new FreeCamera('pier', new V(12, 1.3, 12), scene)
+  camera.fov = .5
+  const batch = new Batch(CreateBox('tall stones', {}, scene), material(scene, 'limestone'))
+  for (const x of [12, 19.5]) batch.add(new V(x, 2.6, 20), .081, 5.2, .081, 0x9399a3)
+  batch.flush()
+  cullRuins(scene, maze, { moon: new V(0, .29, .96).normalize(), shadowOrigin: camera.position }, [batch])
+  for (const yaw of [0, .098, .49, 0]) {
+    camera.rotation.y = yaw
+    camera.update()
+    scene.onBeforeRenderObservable.notifyObservers(scene)
+    expect(batch.mesh.thinInstanceCount).toBe(2)
+    scene.onBeforeCameraRenderObservable.notifyObservers(camera)
+    expect(batch.mesh.thinInstanceCount).toBe(yaw > .4 ? 2 : 1)
+  }
+})
+
+it('restricts water to reflected geometry and handles changes of tier while the camera is still', () => {
+  engine = new NullEngine()
+  const maze = createMaze(rng(11))
+  maze.walls.fill(0)
+  const scene = new Scene(engine)
+  const camera = new FreeCamera('low', new V(9, 1.3, 12), scene)
+  camera.rotation.set(.38, Math.PI / 2, 0)
+  camera.fov = .44
+  camera.update()
+  const light = {
+    moon: new V(0, .29, .96).normalize(), shadowOrigin: camera.position,
+    hasPool: false, poolPass: new Observable<void>(),
+  }
+  const batch = new Batch(CreateBox('test stones', {}, scene), material(scene, 'basalt'))
+  for (const p of [new V(12, .1, 12), new V(37, 10, 12), new V(3, .4, 12)])
+    batch.add(p, .1, .1, .1, 0xffffff)
+  batch.flush()
+  cullRuins(scene, maze, light, [batch])
+  const stations = () => {
+    const { matrices } = batch.staticInstances()
+    return Array.from({ length: batch.mesh.thinInstanceCount }, (_, i) => matrices[16 * i + 12])
+  }
+  for (const active of [false, true, false, true]) {
+    light.hasPool = active
+    scene.onBeforeRenderObservable.notifyObservers(scene)
+    expect(stations()).toEqual(active ? [12, 37, 3] : [12, 3])
+    if (active) {
+      light.poolPass.notifyObservers()
+      expect(stations()).toEqual([12, 37])
+    }
+    scene.onBeforeCameraRenderObservable.notifyObservers(camera)
+    expect(stations()).toEqual([12])
+  }
+  scene.dispose()
+  expect(light.poolPass.observers).toHaveLength(0)
 })
 
 it('skips only distant, fully occluded rigs outside the entire lunar projection', () => {

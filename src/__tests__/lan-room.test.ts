@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { MATCH_TIME, STEP } from '../config/balance'
+import { stepLength, stepTicks } from '../core/Footing'
 import type { Command, Role } from '../core/types'
 import { Room } from '../lan/Room'
 import { MAX_PLAYERS, type ClientMessage, type ServerMessage } from '../lan/protocol'
@@ -264,13 +265,12 @@ it('relays one evasive step per physical press, never repeats on the held moveme
   expect(frame.events.flatMap(v => v.events).filter(e => e.type === 'evade')).toHaveLength(1)
   expect(frame.actors[0].stepCooldown).toBeGreaterThan(3)
   expect(frame.actors[0].charging).toBe(true)
-  for (let i = 0; i < 6; i++) {
+  for (let i = 2; i < stepTicks; i += 2) {
     advance(2)
     expect(a.get('frame').snapshot.events.flatMap(v => v.events).some(e => e.type === 'evade')).toBe(false)
   }
   const end = a.get('frame').snapshot.actors[0]
-  expect(end.x - first.x).toBeGreaterThan(2.8)
-  expect(end.x - first.x).toBeLessThan(3.1)
+  expect(end.x - first.x).toBeCloseTo(stepLength, 6)
 })
 
 it('relays a jump edge and keeps vertical state authoritative', () => {
@@ -282,4 +282,40 @@ it('relays a jump edge and keeps vertical state authoritative', () => {
   const actor = a.get('frame').snapshot.actors[0]
   expect(actor.y).toBeGreaterThan(0)
   expect(actor.vy).toBeGreaterThan(0)
+})
+
+it('sends the intermediate pose and airborne arrow with the next update, before the second tick',async()=>{
+  const { DuelView }=await import('../lan/DuelView')
+  const { Presentation }=await import('../scene/Presentation')
+  const { a,b,play,advance }=pair()
+  play()
+  advance(2)
+  const initial=a.get('frame').snapshot
+  const view=new DuelView(7,1,initial)
+  view.receive(initial,()=>{})
+  const motion=new Presentation(view.actors)
+  const origin={...view.actors[0]}
+  motion.save()
+  b.input({move:{x:1,z:0},evade:true,draw:true,release:true,pressed:true})
+  advance(2)
+  const end=a.get('frame').snapshot
+  expect(end.tick).toBe(4)
+  const intermediate=end.between!
+  expect(intermediate.actors).toHaveLength(8)
+  expect(intermediate.actors[1].x).not.toBe(end.actors[1].x)
+  expect(JSON.stringify(intermediate.actors).length).toBeLessThan(JSON.stringify(end.actors).length)
+  const updates:number[]=[]
+  view.receive(end,()=>{
+    if(view.tick===3) {
+      expect(view.actors[0].x).toBe(intermediate.actors[1].x)
+      expect(view.arrows.find(p=>p.owner===0)).toMatchObject({age:STEP,owner:0})
+      motion.saveMiddle()
+    }
+    updates.push(view.actors[0].x)
+  })
+  expect(updates).toEqual([intermediate.actors[1].x,end.actors[1].x])
+  expect(motion.sample(.25)[0].x).toBeCloseTo((origin.x+updates[0])/2,7)
+  expect(motion.sample(.75)[0].x).toBeCloseTo((updates[1]+updates[0])/2,7)
+  expect(view.actors[0].x).toBe(end.actors[1].x)
+  expect(end.actors[1].id).toBe(1)
 })

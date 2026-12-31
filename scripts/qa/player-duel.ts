@@ -1,4 +1,4 @@
-// bun scripts/qa/player-duel.ts [--seeds=20] [--detail]
+// bun scripts/qa/player-duel.ts [--first-seed=1] [--seeds=20] [--advanced] [--detail]
 // Two complete matches per seed. Only player inputs differ. This checks an
 // imperfect controller's opportunities to attack, not human win rates.
 import { GameSimulation } from '../../src/core/GameSimulation'
@@ -8,7 +8,9 @@ import { PlayerPolicy, policy } from './player-policy'
 
 const count = Number(process.argv.find(a => a.startsWith('--seeds='))?.slice(8) ?? 20)
 if (!Number.isInteger(count) || count < 1) throw Error('Expected a positive seed count')
-const seeds = Array.from({ length: count }, (_, i) => i + 1)
+const first = Number(process.argv.find(a => a.startsWith('--first-seed='))?.slice(13) ?? 1)
+if (!Number.isInteger(first) || first < 1 || first + count - 1 > 0xffffffff) throw Error('Invalid seed range')
+const seeds = Array.from({ length: count }, (_, i) => first + i)
 const advanced = process.argv.includes('--advanced')
 
 function run(seed: number, role: Role) {
@@ -69,5 +71,5 @@ function series(role: Role) {
   }
 }
 console.log(JSON.stringify({
-  seeds: [1, count], seconds: MATCH_TIME, policy, advanced, archer: series('archer'), assassin: series('assassin'),
+  seeds: [first, first + count - 1], seconds: MATCH_TIME, policy, advanced, archer: series('archer'), assassin: series('assassin'),
 }, null, 2))

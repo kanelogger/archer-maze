@@ -40,7 +40,7 @@ function corridor() {
     const active = game.actors.filter((a) => centres[a.id * 4 + 3] > 0)
     // No hidden or stale slot can contribute to overlap exposure.
     expect(active.length).toBe(count)
-    return { contacts, active, count }
+    return { contacts, active, count, centres }
   }
 
   return { game, camera, front, rear, tile, render, wards, wind }
@@ -93,6 +93,21 @@ it('submits both visible overlapping shields with independent contact channels',
   const { active, contacts } = render()
   expect(active).toEqual([rear, front])
   expect(contacts.every((hit) => hit[3] < 0)).toBe(true)
+})
+
+it('carries the shield, strike point and speed rings through a jump', () => {
+  const { game, front, wards, wind, render } = corridor()
+  Object.assign(front, { armor: 2, speedTime: 5, y: .7 })
+  const hit = { x: front.x, y: front.y + 1.15, z: front.z - .5 }
+  game.tick = 60
+  wards.event({ type: 'hurt', actor: front.id, x: front.x, z: front.z, armorLost: 1, hit })
+  front.y = 2.01
+  game.tick += 6
+  const { centres, contacts } = render()
+  expect(centres[front.id * 4 + 1]).toBeCloseTo(front.y + .96)
+  expect(contacts[0][1]).toBeCloseTo(front.y + 1.15)
+  const world = wind.getVertexBuffer('world0')!.getData() as Float32Array
+  expect(world[13]).toBeCloseTo(front.y + .14)
 })
 
 it('isolates a front hit across reordered instances, movement and a broken shield', () => {

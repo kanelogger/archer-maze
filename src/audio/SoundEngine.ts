@@ -1,6 +1,7 @@
 import { MATCH_TIME, MAX_CHARGE, SPEEDS, STEP, TAP_SPEED, FULL_SPEED, VISION } from '../config/balance'
 import { hasLineOfSight, wallFraction } from '../core/collision'
 import { cadence } from '../core/gait'
+import { stepIndex, stepLength, stepTicks } from '../core/Footing'
 import { media } from '../media'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
@@ -8,7 +9,7 @@ import { cell, neighbors } from '../core/maze'
 import { contactDelay, cutEnd, cutStart, strokeFraction } from '../core/slashTiming'
 import type { Actor, Arrow, GameEvent, Maze, Vec2, Vec3 } from '../core/types'
 import { matchRelease } from './BowBody'
-import { directCutoff, ListenerMotion } from './ListenerMotion'
+import { directCutoff, earHeight, ListenerMotion } from './ListenerMotion'
 import { NEAR_RANGE, RoomBranches, soundscape, stoneRoom } from './StoneRoom'
 import { acceptsBank, cues, synthesizeBank, type Cue, type SampleBank } from './Synthesis'
 import { Exertion, loadField, thunderAt, water, woodHits, type FieldCue } from './FieldRecordings'
@@ -21,7 +22,7 @@ export { cues, synthesize, reflections } from './Synthesis'
 export function acoustics(maze: Maze, listener: Actor, at: Vec2 & { y?: number; velocity?: Vec3 }) {
   const dx = at.x - listener.x,
     dz = at.z - listener.z
-  const y = (at.y ?? 1.15) - listener.height * 0.84
+  const y = (at.y ?? 1.15) - earHeight(listener)
   const range = Math.hypot(dx, y, dz)
   if (range >= VISION) return
   const blocked = !hasLineOfSight(maze, listener, at)
@@ -43,7 +44,7 @@ export function acoustics(maze: Maze, listener: Actor, at: Vec2 & { y?: number; 
     near,
     origin: near && !v ? { x: at.x, z: at.z } : undefined,
     presence: blocked ? 0 : clamp((13 - range) / 7, 0, 1),
-    velocity: v && !blocked ? { x: cs * vx - sn * vz, y: v.y, z: -sn * vx - cs * vz } : undefined,
+    velocity: v && !blocked ? { x: cs * vx - sn * vz, y: v.y - listener.vy, z: -sn * vx - cs * vz } : undefined,
     gain: 0.84 * (1 - range / VISION) ** 1.5 * (blocked ? 0.19 : 1),
     cutoff: blocked ? 770 : directCutoff(range, -ahead),
   }
@@ -70,6 +71,7 @@ type Room = {
   wet: GainNode
   air: Voice
   rain?: Voice
+  spout?: { position: Vec3; voice: Voice; blocked: boolean }
   stone: ReturnType<typeof stoneRoom>
   echoes: ConvolverNode
   branches: RoomBranches
@@ -107,6 +109,15 @@ function passPitch(param: AudioParam, rate: number, space: NonNullable<Spatial>,
 // without using the current location of a possibly unseen shooter.
 function localPan(ctx: BaseAudioContext, ear: Actor, event: GameEvent, now: number) {
   if (typeof ctx.createStereoPanner !== 'function') return
+  if (event.type === 'evade') {
+    const air = ctx.createStereoPanner()
+    const side = Math.sin((event.yaw ?? ear.yaw) - ear.yaw)
+    const duration = stepTicks * STEP
+    air.pan.setValueAtTime(.48 * side, now)
+    air.pan.linearRampToValueAtTime(-.52 * side, now + duration * .68)
+    air.pan.linearRampToValueAtTime(0, now + duration * 1.17)
+    return air
+  }
   if (event.type === 'slash') {
     const blade = ctx.createStereoPanner()
     const side = 0.44 * (event.side ?? 1)
@@ -205,6 +216,8 @@ export class SoundEngine {
   private readonly insects = rng(1361)
   private readonly passed = new WeakSet<Arrow>()
   private readonly strides = new WeakMap<GameSimulation, Float64Array>()
+  private readonly inFlight = new Uint8Array(8)
+  private readonly rushes = new Map<number, Voice>()
   private readonly lastStep = new Int8Array(8)
   private readonly armors = new Uint8Array(8)
   private readonly absorbed = new Uint8Array(8)
@@ -347,7 +360,7 @@ export class SoundEngine {
       void this.contacts(ctx, 'steps')
       void this.contacts(ctx, 'tension')
       void this.contacts(ctx, 'blades')
-      for (const bank of ['valley', 'shower', 'movement', 'fall'] as const) {
+      for (const bank of ['valley', 'shower', 'movement', 'fall', 'cistern'] as const) {
         void loadField(ctx, bank, (name, sample) => {
           if (this.ctx === ctx) this.buffers.set(name, sample)
         })
@@ -488,7 +501,10 @@ export class SoundEngine {
     this.narrowWin = false
     if (!this.strides.has(game)) this.strides.set(game, new Float64Array(game.actors.length))
     if (!this.exertion.has(game)) this.exertion.set(game, new Exertion())
-    for (const a of game.actors) this.armors[a.id] = a.armor
+    for (const a of game.actors) {
+      this.armors[a.id] = a.armor
+      this.inFlight[a.id] = Number(a.y > 0)
+    }
     this.lastStep.fill(-1)
     this.steps = this.occluded = 0
     this.nextChirp = game.time + 3.2
@@ -574,6 +590,7 @@ export class SoundEngine {
       voice.source.stop(now + 0.025)
     }
     this.voices.clear()
+    this.rushes.clear()
     this.volley.length = 0
     this.last.clear()
     this.streaks.clear()
@@ -610,7 +627,7 @@ export class SoundEngine {
     const ctx = this.ctx
     const release = cue === 'shot' && space ? space.presence : 0
     const priority = output !== this.room?.ambience && (space?.near || release > 0.5)
-    const ownHit = event?.type === 'hurt' && event.source === 0 && !space?.blocked
+    const ownHit = (event?.type === 'hurt' || event?.type === 'shatter') && event.source === 0 && !space?.blocked
     const budget = !space || ownHit ? MAX_VOICES : priority ? MAX_VOICES - 6 : MAX_VOICES - 11
     if (!ctx || !this.audible || this.voices.size >= budget || !this.buffers.has(cue)) return
     const source = ctx.createBufferSource()
@@ -619,7 +636,7 @@ export class SoundEngine {
     const blade = cue === 'slash' && event ? this.blade(event, space) : undefined
     source.buffer = bow ?? blade ?? this.buffers.get(cue)!
     source.playbackRate.value = rate
-    source.loop = cue === 'wind' || cue === 'shower'
+    source.loop = cue === 'wind' || cue === 'shower' || cue === 'spout'
     const level = ctx.createGain()
     level.gain.value = gain * (space?.gain ?? 1)
     source.connect(level)
@@ -802,14 +819,14 @@ export class SoundEngine {
     return count
   }
 
-  private footfall(a: Actor, speed: number, room: Room, space?: Spatial, right = false) {
+  private footfall(a: Actor, speed: number, room: Room, space?: Spatial, right = false, impact = 0, sole?: Vec3) {
     const channel = !space ? 'self' : space.near ? 'near' : 'far'
     if (!this.ready('step/' + channel, !space || space.near ? 0.095 : 0.24)) return
     const previous = this.lastStep[a.id]
     const choices = footsteps.length - Number(previous >= 0)
     const sample = (previous + 1 + Math.floor(this.random() * choices)) % footsteps.length
-    const level = (0.44 + 0.48 * speed) * FOOTSTEP_GAIN * (0.74 + 0.34 * this.random())
-    const rate = (0.83 + this.random() * 0.32) / Math.sqrt(a.scale)
+    const level = (0.44 + 0.48 * speed + .52 * impact) * FOOTSTEP_GAIN * (0.74 + 0.34 * this.random())
+    const rate = (0.83 + this.random() * 0.32) * (1 - .15 * impact) / Math.sqrt(a.scale)
     const dry = !space && room.stone ? room.stone.boot(right) : room.input
     const foot = this.voice(footsteps[sample], dry, level, rate, space)
     if (!foot) return
@@ -820,7 +837,7 @@ export class SoundEngine {
         foot.direct,
         this.game.maze,
         this.game.actors[0],
-        { x: a.x, y: 0.09, z: a.z },
+        sole ?? { x: a.x, y: 0.09, z: a.z },
         !space,
         foot.nodes,
         foot.motion?.walls,
@@ -852,19 +869,56 @@ export class SoundEngine {
   }
 
   /** The contact is sampled after foot IK, not at the hip or camera. */
-  landing(a: Actor, p: Vec3, depth: number, pivot: boolean) {
+  landing(a: Actor, p: Vec3, depth: number, pivot: boolean, impact = 0, right = false) {
     const room = this.room, game = this.game
-    if (!game || !room || this.voices.size >= 11 || !this.buffers.has('wet0')) return
+    if (!game || !room || !a.hp || a.y > 0) return
+    if (!impact && stepIndex(a) >= 0 && !pivot) return
+    if (!impact && (this.voices.size >= 11 || !this.buffers.has('wet0'))) return
     const space = a.id ? acoustics(game.maze, game.actors[0], p) : undefined
     if (a.id && (!space?.near || space.blocked)) return
+    const speed = clamp(Math.hypot(a.vx,a.vz) / SPEEDS[0], 0, 1)
+    const load = Math.min(1.26, impact * Math.sqrt(a.scale))
+    if (load > 0) {
+      // The sole strikes first, the body's weight follows as the knee
+      // bends. The low contact survives if the optional recordings failed.
+      this.footfall(a, speed, room, space, right, load, p)
+      const pitch = (.78 + .09 * this.movement()) / Math.sqrt(a.scale)
+      this.voice('floor', room.input, .28 * load * (1 - .33 * depth), pitch, space, undefined, .029)
+      if (!a.id && this.voices.size < 12)
+        this.voice('wool2', room.incidental, .15 * load, .89 + .19 * this.movement(), undefined, undefined, .054)
+    }
     if (depth < .54 && !pivot) return
     if (!this.ready(a.id ? 'wet/near' : 'wet/local', a.id ? .26 : .11)) return
-    const speed = clamp(Math.hypot(a.vx,a.vz) / SPEEDS[0], 0, 1)
-    const energy = (.48 + .52 * speed) * clamp((depth - .4) * 1.7, 0, 1) * (.41 + .59 * depth ** 4)
+    const energy = (.48 + .52 * speed + .94 * load) * clamp((depth - .4) * 1.7, 0, 1) * (.41 + .59 * depth ** 4)
     const pick = Math.floor(this.movement() * water.length)
     const cue = depth < .54 ? 'scuff' : water[pick]
     this.voice(cue, room.incidental, depth < .54 ? .124 : .24 * energy,
       (.82 + .27 * this.movement()) / Math.sqrt(a.scale), space)
+  }
+
+  /** The end is tied to actual displacement. A wall may stop the step
+   * many ticks before the end of the nominal swoosh. Never schedule a
+   * phantom heel at a point behind the wall or when still in the air. */
+  private checkStep(a: Actor, tick: number, grounded: boolean, room: Room, game: GameSimulation) {
+    const rush = this.rushes.get(a.id)
+    if (!rush) return
+    const speed = Math.hypot(a.vx, a.vz)
+    if (a.hp && tick >= 0 && tick < stepTicks - 1 && speed > 1.3) return
+    this.rushes.delete(a.id)
+    const stopped = tick !== stepTicks - 1
+    rush.level.gain.setTargetAtTime(0, this.ctx!.currentTime, stopped ? .009 : .035)
+    if (!a.hp || !grounded) return
+    const p = { x: a.x, y: .09, z: a.z }
+    const space = a.id ? acoustics(game.maze, game.actors[0], p) : undefined
+    if (a.id && (!space?.near || space.blocked)) return
+    const depth = wetnessAt(p.x, p.z, weatherAt(game.time).wet)
+    const cue = depth > .48 && this.buffers.has('wet0') ?
+      water[Math.floor(this.movement() * water.length)] : 'scuff'
+    const mass = Math.sqrt(a.scale)
+    const level = (stopped ? .38 : .29) * mass
+    const pitch = (a.role === 'assassin' ? 1.04 : .95) / mass
+    this.voice(cue, room.input, level, (.83 + .18 * this.movement()) * pitch, space)
+    this.voice('floor', room.input, .7 * level * (1 - .47 * depth), .85 * pitch, space, undefined, .016)
   }
 
   private field(game: GameSimulation, player: Actor, room: Room) {
@@ -920,6 +974,10 @@ export class SoundEngine {
     for (const a of game.actors) {
       this.absorbed[a.id] = Number(a.armor < this.armors[a.id] && a.hp > 0)
       this.armors[a.id] = a.armor
+      const wasAirborne = this.inFlight[a.id]
+      this.inFlight[a.id] = Number(a.y > 0 && a.hp > 0)
+      const step = stepIndex(a)
+      if (room && this.rushes.size) this.checkStep(a, step, !wasAirborne && !a.y, room, game)
       if (a.hp <= 0) {
         phases[a.id] = 0
         continue
@@ -928,7 +986,14 @@ export class SoundEngine {
       const speed = Math.min(1, pace)
       const phase = phases[a.id]
       phases[a.id] += STEP * cadence(pace)
-      if (!room || speed < 0.1) continue
+      if (!room) continue
+      if (!a.id && !wasAirborne && a.y > 0 && a.vy > 0 && this.voices.size < 12) {
+        this.voice(this.buffers.has('wool3') ? 'wool3' : 'scuff',
+          room.incidental, .145, 1.18 + .14 * this.movement())
+      }
+      // Keep the running clock aligned with the rig and reel while aloft.
+      // Touchdown will be voiced once at the solved boot in WorldScene.
+      if (wasAirborne || a.y > 0 || step >= 0 || speed < 0.1) continue
       const approach = Math.cos(phase)
       if (approach * Math.cos(phases[a.id]) > 0) continue
       if (!a.id) {
@@ -994,6 +1059,65 @@ export class SoundEngine {
     }
   }
 
+  /** Only the nearest audible outlet owns a loop. A bend in the lane
+   * replaces its moving HRTF path with a quieter, low-passed spill. */
+  fountain(sources: readonly Vec3[], flow: number) {
+    const game = this.game, room = this.room, ctx = this.ctx
+    if (!room || !game || !ctx || !this.buffers.has('spout') || game.tick % 4) return
+    const listener = game.actors[0]
+    let best = NEAR_RANGE ** 2, point: Vec3 | undefined
+    for (const at of sources) {
+      const d2 = distanceSq(listener,at) + (at.y-earHeight(listener))**2
+      if (d2 < best) {
+        best = d2
+        point = at
+      }
+    }
+    const space = point && acoustics(game.maze,listener,point)
+    const now = ctx.currentTime
+    if (room.spout && (!space || !point || room.spout.position !== point ||
+        room.spout.blocked !== space.blocked || (!space.blocked && !room.spout.voice.motion))) {
+      const prior = room.spout.voice
+      prior.level.gain.setTargetAtTime(0,now,.022)
+      prior.source.stop(now+.13)
+      room.spout = undefined
+    }
+    if (!space || !point) return
+    const amount = Math.max(0,1-Math.sqrt(best)/NEAR_RANGE)
+    if (!room.spout && amount > .025) {
+      const voice = this.voice('spout',room.ambience,.0001,.9+.1*Math.sin(point.x*2.94),space)
+      if (voice) room.spout = {position:point,voice,blocked:space.blocked}
+    }
+    if (!room.spout) return
+    const gain = (.061+.255*flow)*amount*amount*space.gain
+    room.spout.voice.level.gain.setTargetAtTime(gain,now,.064)
+  }
+
+  resonance(at: Vec2) {
+    if (!this.game || !this.room) return
+    const site = acoustics(this.game.maze,this.game.actors[0],{ ...at, y:.25 })
+    if (!site || site.blocked) return
+    this.voice('waterRush',this.room.input,.66,.81,site)
+    this.voice('ward',this.room.incidental,.26,.68,site,undefined,.032)
+  }
+
+  rend(at:Vec3,length:number,delay:number) {
+    if(!this.game||!this.room||this.voices.size>13)return
+    const space=acoustics(this.game.maze,this.game.actors[0],at)
+    if(!space||space.blocked||space.delay>14/343)return
+    const slice=length>.11
+    this.voice(slice?'wool2':'wool0',this.room.incidental,.42,slice?1.18:1.54,space,undefined,delay)
+    this.voice('wool3',this.room.incidental,slice?.25:.14,.81,space,undefined,delay+.095)
+  }
+
+  crunch(at:Vec3,count:number) {
+    if (!this.room || !this.game || !count)return
+    const here=acoustics(this.game.maze,this.game.actors[0],at)
+    if(!here || here.blocked || !here.near && here.delay>8/343)return
+    const rate=1.04+.19*this.movement()
+    this.voice('crunch',this.room.input,.41+Math.min(3,count)*.086,rate,here)
+  }
+
   shaftDrop(at:Vec3, energy:number, water:number) {
     if (!this.room || !this.game || this.voices.size>10 || !this.ready('shaft landing',.084))return
     const location=acoustics(this.game.maze,this.game.actors[0],at)
@@ -1002,7 +1126,7 @@ export class SoundEngine {
     if(water>.54)this.voice('wet0',this.room.incidental,.094*water*energy,1.46,location)
   }
 
-  play(event: GameEvent, listener: Actor, surface?: 'stone' | 'oak' | 'paving' | 'iron'): void {
+  play(event: GameEvent, listener: Actor, surface?: 'stone' | 'oak' | 'paving' | 'iron' | 'shield' | 'glass'): void {
     if (!this.room || !this.game) return
     const { type, actor, source } = event
     if (type === 'chime') {
@@ -1022,6 +1146,20 @@ export class SoundEngine {
       return
     }
     if (type === 'shot') this.orient(this.game, listener, this.ctx!.currentTime)
+    if (type === 'shatter') {
+      const site = acoustics(this.game.maze, listener, event)
+      if (!site) return
+      const caught=source===listener.id && actor!==listener.id && !site.blocked
+      if(!this.ready(caught ? 'interception' : 'broken arrow', .084))return
+      const force=event.incoming?clamp(Math.hypot(event.incoming.x,event.incoming.y,event.incoming.z)/FULL_SPEED,.25,1):.74
+      // Through a wall only the usual attenuated crack survives. Keep
+      // the direct transient at the actual point of the intercepted hit.
+      const attack=(.71+.33*force)*(caught?1.6:1)
+      const rate=.93+.23*this.movement()-.14*force
+      const snap=this.voice(this.buffers.has('split')?'split':'fracture',this.room.input,attack,rate,site,event)
+      if (snap && !site.blocked) this.voice('deflect', this.room.incidental, caught?.54:.27, 1.18+.13*force, site, undefined, .014)
+      return
+    }
     const local = actor === listener.id && type !== 'impact'
     if (source === listener.id && (type === 'hurt' || type === 'kill') && this.ready('confirm', 0.055)) {
       // The impact is already varied, but the earlier dry confirmation
@@ -1077,11 +1215,39 @@ export class SoundEngine {
       rate = 0.95 + this.random() * 0.1
     if (slash) delay = contactDelay(slash, slash.yaw ?? 0, slash.side ?? 1, event)
     switch (type) {
-      case 'evade':
-        cue=this.buffers.has('wool1')?'wool1':'scuff'
-        rate*=1.26
-        volume=local?.34:.27
+      case 'kick': {
+        const a=this.game.actors[actor]
+        const wood=surface==='oak'||surface==='shield'
+        cue=wood ? woodHits[Math.floor(this.movement()*woodHits.length)] : surface==='iron' ? 'chip' : 'mortar'
+        volume=local?.59:.46
+        rate*=(wood?.91:1.23)/Math.sqrt(a.scale)
+        if(local||space?.near){
+          this.voice('scuff',this.room.incidental,.42,1.42/Math.sqrt(a.scale),space)
+          const wake=this.voice('rush',this.room.input,local?.56:.41,1.38/Math.sqrt(a.scale),space,undefined,.009)
+          if(wake)this.rushes.set(actor,wake)
+        }
         break
+      }
+      case 'evade': {
+        const a = this.game.actors[actor]
+        const travel = Math.hypot(a.vx, a.vz) * STEP * stepTicks / stepLength
+        const airborne = (event.y ?? a.y) > 0
+        cue = 'rush'
+        rate *= (a.role === 'assassin' ? 1.05 : .97) / Math.sqrt(a.scale)
+        volume = (local ? .85 : .67) * clamp(.63 + .4 * travel, .61, 1.08)
+        if ((local || space?.near) && this.voices.size < 12) {
+          const cloth = a.role === 'assassin' ? 'wool1' : 'wool0'
+          this.voice(cloth, this.room.incidental, .186, 1.2 * rate, space, undefined, .032)
+          if (!airborne) {
+            const depth = wetnessAt(event.x, event.z, weatherAt(this.game.time).wet)
+            const heel = depth > .48 && this.buffers.has('wet0') ? 'wet1' : 'grit'
+            this.voice(heel, this.room.input, .31, 1.22 * rate, space)
+            if (depth>.52 && travel>.52)
+              this.voice('waterRush', this.room.incidental, .31*depth, 1.25*rate, space, undefined, .028)
+          }
+        }
+        break
+      }
       case 'deflect':
         cue='parry'
         rate*=1.09
@@ -1105,10 +1271,24 @@ export class SoundEngine {
         }
         const count = this.contact('surface/' + actor, 0.56)
         const exposed = neighbors(this.game.maze, cell(event)).length >= 3
-        if(surface==='iron') {
+        if(surface==='glass'){
+          cue='glass'
+          if(!space?.blocked){
+            this.voice('dropRight',this.room.incidental,.4,1.18,space,undefined,.015)
+            const fall=Math.sqrt(2*height/9.8)
+            const ground=acoustics(this.game.maze,listener,{x:event.x,z:event.z,y:.02})
+            if(ground&&!ground.blocked){
+              this.voice('glass',this.room.incidental,.221,1.46,ground,undefined,fall-.044)
+              this.voice('tap',this.room.incidental,.27,.89,ground,undefined,fall+.027)
+            }
+          }
+        }else if(surface==='iron') {
           cue=this.buffers.has('dropRight')?'dropRight':'parry'
           rate*=1.18
-        } else if (surface==='oak' && this.buffers.has('oak0')) {
+        } else if (surface==='shield' && this.buffers.has('shieldKnock')) {
+          cue = 'shieldKnock'
+          rate *= .84
+        } else if ((surface==='oak'||surface==='shield') && this.buffers.has('oak0')) {
           cue=woodHits[Math.floor(this.movement()*woodHits.length)]
         } else if (height < 0.03) cue = count % 2 ? 'grit' : 'floor'
         else if (space?.blocked || height < 0.37) cue = 'mortar'
@@ -1122,6 +1302,9 @@ export class SoundEngine {
           const force = clamp((Math.hypot(v.x, v.y, v.z) - TAP_SPEED) / (FULL_SPEED - TAP_SPEED), 0, 1)
           volume *= 0.71 + 0.29 * force
           rate *= 1.07 - 0.14 * force
+          if (height > .24 && (surface === 'stone' || surface === 'iron') && force > .63 &&
+            this.voices.size < 11 && this.ready('splintering shaft',.16))
+            this.voice('split', this.room.incidental, .28*force, 1.05*rate, space, undefined, .018)
         }
         break
       }
@@ -1208,9 +1391,10 @@ export class SoundEngine {
     const background =
       space?.near && actor !== listener.id && source !== listener.id && (type === 'impact' || type === 'hurt')
     if (background && type === 'impact') volume *= 0.76
-    const physical = local && (type === 'shot' || type === 'hurt' || type === 'slash')
+    const physical = local && (type === 'shot' || type === 'hurt' || type === 'slash' || type === 'evade' || type === 'kick')
     const dry = physical && this.room.stone ? this.room.stone.direct : this.room.input
     const played = this.voice(cue, background ? this.room.incidental : dry, volume, rate, space, event, delay)
+    if (played && type === 'evade') this.rushes.set(actor, played)
     if (played && directBow) this.placeBow(actor, directBow, played)
     if (played && (physical || directBow || (type === 'slash' && space?.near))) {
       this.room.stone?.reflect(

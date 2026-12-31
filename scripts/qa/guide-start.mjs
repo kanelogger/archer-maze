@@ -9,7 +9,7 @@ export async function guideStart(page, sources) {
     source: `(() => {
       if (!${JSON.stringify(sources)}.includes(location.href)) return
       const trace = window.titleProbe = {
-        errors: [], blockers: [], uploads: 0, drawn: 0, slices: 0, quietFrames: 0
+        errors: [], blockers: [], uploads: 0, drawn: 0, slices: 0, quietFrames: 0, staging: false
       }
       addEventListener('error', e => trace.errors.push(e.message))
       addEventListener('unhandledrejection', e => trace.errors.push(String(e.reason)))
@@ -21,7 +21,11 @@ export async function guideStart(page, sources) {
       const gpu = WebGL2RenderingContext.prototype
       const tex = gpu.texImage2D
       gpu.texImage2D = function(...args) {
-        if(args.some(x=>x instanceof HTMLImageElement)) trace.uploads++
+        if(args.some(x=>x instanceof HTMLImageElement ||
+          (typeof ImageBitmap!=='undefined' && x instanceof ImageBitmap))){
+          trace.uploads++
+          trace.quietFrames=0
+        }
         return tex.apply(this,args)
       }
       for(const key of ['drawArrays','drawElements','drawArraysInstanced','drawElementsInstanced']) {
@@ -34,12 +38,19 @@ export async function guideStart(page, sources) {
       const pending = new Set()
       const idle = window.requestIdleCallback.bind(window)
       const cancel = window.cancelIdleCallback.bind(window)
+      let inSlice=false
       window.requestIdleCallback = (callback, options) => {
+        // WarmArt schedules its next image from the asynchronous load
+        // callback. FirstMatch chains its next slice directly from this
+        // one. Wait for that handoff, not an edition-specific atlas count
+        // or the empty queue while an image is still decoding.
+        if(inSlice && trace.uploads)trace.staging=true
         const id=idle(budget=>{
           pending.delete(id)
           trace.slices++
           trace.quietFrames=0
-          callback(budget)
+          inSlice=true
+          try { callback(budget) } finally { inSlice=false }
         }, options)
         pending.add(id)
         return id
@@ -54,7 +65,7 @@ export async function guideStart(page, sources) {
       },true)
       const frame=()=>{
         if(!trace.click) {
-          if(trace.uploads===12&&!pending.size)trace.quietFrames++
+          if(trace.staging&&!pending.size)trace.quietFrames++
           else trace.quietFrames=0
         } else if(trace.drawn && document.querySelector('.clock b') && document.querySelector('#loading').hidden) {
           trace.firstMs=performance.now()-trace.click

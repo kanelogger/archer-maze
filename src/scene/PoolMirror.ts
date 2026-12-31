@@ -12,13 +12,14 @@ const pixels = limit * 864
 
 // The same memory ceiling applies to square viewports, widescreen monitors
 // and exported photos. RGBA8 + mipmaps + 32-bit depth is at most 12 MiB.
-export function poolSize(width: number, height: number) {
+export function poolSize(width: number, height: number, live = false) {
   const w = Math.max(1, width), h = Math.max(1, height)
-  const ratio = Math.min(.57, limit / Math.max(w, h), Math.sqrt(pixels / (w * h)))
+  const cap = live ? 768 : limit
+  const ratio = Math.min(live ? .35 : .57, cap / Math.max(w, h), Math.sqrt((live ? pixels / 4 : pixels) / (w * h)))
   return { width: Math.max(1, Math.floor(w * ratio)), height: Math.max(1, Math.floor(h * ratio)) }
 }
 
-/** A single planar pass for the replay camera. It reuses the current opaque
+/** One planar pass for photography or the high-quality live camera. It reuses the current opaque
  * skinning, cloth, architecture and light buffers. Nothing in the pass can
  * sample the texture it writes. Transparent effects keep their own shading. */
 export class PoolMirror {
@@ -27,13 +28,37 @@ export class PoolMirror {
   private readonly frame = new Vector4(1, 1, 0, 0)
   private receiver?: ShaderMaterial
   private failed = false
-  get enabled() { return !this.failed }
+  private active = true
+  get enabled() { return this.active && !this.failed }
+  get drawing() { return this.target.onBeforeRenderObservable }
 
-  static create(scene: Scene, gl: Pick<WebGL2RenderingContext, 'isContextLost'>, fallback: Texture) {
+  // Detach the target completely on a lower tier. Keep the shaders, mask and
+  // texture together so a manual return to high cannot reveal stale geometry.
+  setReduced(reduced:boolean) {
+    if(this.live===reduced)return
+    this.live=reduced
+    this.frame.x=0
+  }
+
+  setActive(scene: Scene, active: boolean) {
+    if (this.failed || active === this.active) return
+    this.active = active
+    if (active) {
+      scene.customRenderTargets.push(this.target)
+      this.receiver?.setTexture('poolImage', this.target)
+    } else {
+      const index = scene.customRenderTargets.indexOf(this.target)
+      if (index >= 0) scene.customRenderTargets.splice(index, 1)
+      this.frame.set(1, 1, 0, 0)
+      this.receiver?.setTexture('poolImage', this.fallback)
+    }
+  }
+
+  static create(scene: Scene, gl: Pick<WebGL2RenderingContext, 'isContextLost'>, fallback: Texture, live = false) {
     const engine = scene.getEngine(), caps = engine.getCaps()
-    if (gl.isContextLost() || caps.maxTextureSize < limit || caps.maxRenderTextureSize < limit ||
-        caps.maxTexturesImageUnits < 8) return
-    const size = poolSize(engine.getRenderWidth(true), engine.getRenderHeight(true))
+    if (typeof gl.isContextLost !== 'function' || gl.isContextLost() || caps.maxTextureSize < limit || caps.maxRenderTextureSize < limit ||
+        caps.maxTexturesImageUnits < 10) return
+    const size = poolSize(engine.getRenderWidth(true), engine.getRenderHeight(true), live)
     let target: MirrorTexture | undefined
     try {
       target = new MirrorTexture('paving reflection', size, scene, true, undefined, Texture.TRILINEAR_SAMPLINGMODE)
@@ -41,14 +66,14 @@ export class PoolMirror {
         target.dispose()
         return
       }
-      return new PoolMirror(scene, target, fallback)
+      return new PoolMirror(scene, target, fallback, live)
     } catch (error) {
       target?.dispose()
       console.warn('Using the courtyard reflection probes', error)
     }
   }
 
-  private constructor(scene: Scene, private target: MirrorTexture, private fallback: Texture) {
+  private constructor(scene: Scene, private target: MirrorTexture, private fallback: Texture, private live: boolean) {
     target.mirrorPlane = new Plane(0, -1, 0, 0)
     target.renderList = []
     target.wrapU = target.wrapV = Texture.CLAMP_ADDRESSMODE
@@ -70,12 +95,12 @@ export class PoolMirror {
   }
 
   private update(scene: Scene) {
-    if (this.failed) return
+    if (!this.enabled) return
     const engine = scene.getEngine()
     const w = engine.getRenderWidth(true), h = engine.getRenderHeight(true)
     if (!w || !h) return
     if (w !== this.frame.x || h !== this.frame.y) {
-      const size = poolSize(w, h)
+      const size = poolSize(w, h, this.live)
       try {
         if (size.width !== this.target.getRenderWidth() || size.height !== this.target.getRenderHeight())
           this.target.resize(size)
@@ -97,7 +122,7 @@ export class PoolMirror {
 
   bind(receiver: ShaderMaterial) {
     this.receiver = receiver
-    receiver.setTexture('poolImage', this.target)
+    receiver.setTexture('poolImage', this.enabled ? this.target : this.fallback)
     receiver.setVector4('poolFrame', this.frame)
   }
 

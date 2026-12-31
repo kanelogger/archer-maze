@@ -2,6 +2,8 @@ import { ARROW_RADIUS, ASSASSIN_ARC, ASSASSIN_RANGE, STEP } from '../config/bala
 import { hasLineOfSight } from './collision'
 import { bellCooldown, gongDepth, gongHeight, gongRadius, gongsFor, type Gong } from './Courtyard'
 import { distanceSq } from './math'
+import { center } from './maze'
+import { waveDelay, waveDuration, waveFraction } from './BellWave'
 import type { GameEvent, Maze, Vec3 } from './types'
 
 /**
@@ -12,8 +14,11 @@ import type { GameEvent, Maze, Vec3 } from './types'
 export class Chimes {
   readonly plates: Gong[]
   readonly last = new Int32Array(3).fill(-100000)
+  readonly callers = new Int8Array(3).fill(-1)
+  readonly centres
   constructor(private maze: Maze) {
     this.plates = gongsFor(maze)
+    this.centres = maze.plazas.map(center)
   }
   available(plaza: number, tick: number) {
     return tick - this.last[plaza] >= Math.round(bellCooldown / STEP)
@@ -42,7 +47,25 @@ export class Chimes {
     }
     return best
   }
+  intercept(a: Vec3, b: Vec3, tick: number, stop?: Vec3) {
+    for (let plaza=0;plaza<this.centres.length;plaza++) {
+      const age=(tick-this.last[plaza])*STEP
+      if (age < waveDelay || age > waveDelay + waveDuration + STEP) continue
+      const u=waveFraction(this.centres[plaza],a,b,age)
+      if (!Number.isFinite(u)) continue
+      const point={ x:a.x+(b.x-a.x)*u, y:a.y+(b.y-a.y)*u, z:a.z+(b.z-a.z)*u }
+      // The actor, stone or floor takes priority in a tie. All pulses
+      // stay inside their own non-overlapping three-by-three square.
+      if (stop && distanceSq(a,stop)+(stop.y-a.y)**2 <= distanceSq(a,point)+(point.y-a.y)**2+1e-10) continue
+      if (point.y < 0 || !hasLineOfSight(this.maze,this.centres[plaza],point)) continue
+      return {point,plaza,caller:this.callers[plaza]}
+    }
+  }
+
   hear(e: GameEvent, tick: number) {
-    if (e.type === 'chime' && e.plaza !== undefined) this.last[e.plaza] = tick
+    if (e.type === 'chime' && e.plaza !== undefined) {
+      this.last[e.plaza] = tick
+      this.callers[e.plaza] = e.actor
+    }
   }
 }

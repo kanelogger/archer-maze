@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { CELL, POWER_KINDS, POWERS, SIZE } from '../config/balance'
+import { CELL, POWER_KINDS, POWERS, SIZE, STEP } from '../config/balance'
+import { pulseRadius, waveDelay, waveDuration } from '../core/BellWave'
 import { die, respawn } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
 import { center } from '../core/maze'
@@ -74,8 +75,29 @@ function setup() {
       enemyFills: fills.filter((v) => v.r === 1.7 || v.r === 1.3),
     }
   }
-  return { game, ctx, floor, draw, symbols }
+  return { game, ctx, floor, draw, symbols, map }
 }
+
+it('remembers travelled cells while H is active without painting a hidden map, then restores on M', () => {
+  const { game, ctx, map } = setup()
+  const p = game.actors[0], start = SIZE + 1
+  Object.assign(p, center(start))
+  map.render(game.rankings()[0], false, false)
+  game.tick++
+  Object.assign(p, center(17 * SIZE + 17))
+  map.render(game.rankings()[0], false, false)
+  expect(ctx.fillRect).not.toHaveBeenCalled()
+  expect(ctx.stroke).not.toHaveBeenCalled()
+  map.render(game.rankings()[0], true)
+  expect(ctx.fillRect).toHaveBeenCalledWith(CELL, CELL, CELL, CELL)
+  expect(ctx.fillRect).toHaveBeenCalledWith(17 * CELL, 17 * CELL, CELL, CELL)
+  const count = ctx.fillRect.mock.calls.length
+  map.render(game.rankings()[0], true)
+  expect(ctx.fillRect).toHaveBeenCalledTimes(count)
+  map.render(game.rankings()[0], false, false)
+  map.render(game.rankings()[0])
+  expect(ctx.fillRect.mock.calls.length).toBeGreaterThan(count)
+})
 
 it('renders all 361 cells and all three landmarks with +Z up, including unseen routes', () => {
   const { game, ctx, floor, draw } = setup()
@@ -90,6 +112,23 @@ it('renders all 361 cells and all three landmarks with +Z up, including unseen r
   for (const i of game.maze.plazas) {
     const { x, z } = center(i)
     expect(ctx.arc.mock.calls.some((v) => v[0] === x && v[1] === z)).toBe(true)
+  }
+})
+
+it('paints a single real bell wave in metres and retires it once the front passes', () => {
+  const { game, ctx, draw } = setup()
+  const plaza = 2
+  const site = game.chimes.centres[plaza]
+  game.chimes.last[plaza] = 0
+  for (const expanded of [false, true]) {
+    game.tick = Math.round((waveDelay + waveDuration * .78) / STEP)
+    const radius = pulseRadius(game.tick * STEP)
+    draw(expanded)
+    const ring = ([x, z, r]: number[]) => x === site.x && z === site.z && r === radius
+    expect(ctx.arc.mock.calls.filter(ring)).toHaveLength(1)
+    game.tick = Math.ceil((waveDelay + waveDuration + .01) / STEP)
+    draw(expanded)
+    expect(ctx.arc.mock.calls.filter(ring)).toHaveLength(0)
   }
 })
 

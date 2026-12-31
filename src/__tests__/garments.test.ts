@@ -7,6 +7,9 @@ import { Matrix, Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vec
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { CELL, MAX_CHARGE, STEP } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
+import { waveDelay, waveDuration, waveHeight, waveRadius } from '../core/BellWave'
+import { bellPressure, bellWind } from '../scene/BellWind'
+import { cell } from '../core/maze'
 import { statsFor } from '../core/progression'
 import { atelier } from '../scene/Atelier'
 import { Coattails } from '../scene/Coattails'
@@ -32,6 +35,57 @@ function wardrobe() {
   const coat = new Coattails(scene, light, glow)
   return { scene, game, light, glow, coat }
 }
+
+it('applies a passing pressure front at the height of each cloth fold, then releases it', () => {
+  const { game } = wardrobe()
+  const { chimes } = game
+  chimes.last[0] = 120
+  const centre = chimes.centres[0]
+  const at = { x: centre.x + .5 * waveRadius, z: centre.z }
+  const start = 120 * STEP + waveDelay
+  expect(bellWind(game, at, start - STEP)).toBeUndefined()
+  const first = bellWind(game, at, start + .5 * waveDuration + .04)!
+  expect(bellPressure(first, at, 0)).toBeCloseTo(1)
+  expect(bellPressure(first, at, .5 * waveHeight)).toBe(0)
+  const next = bellWind(game, at, start + Math.SQRT1_2 * waveDuration + .04)!
+  expect(bellPressure(next, at, .5 * waveHeight)).toBeCloseTo(1)
+  expect(bellPressure(next, at, 0)).toBeLessThan(0)
+  expect(bellPressure(next, at, waveHeight + .1)).toBe(0)
+  expect(bellWind(game, at, start + waveDuration + .3)).toBeUndefined()
+  game.maze.walls[cell(at)] = 1
+  expect(bellWind(game, at, start + .5 * waveDuration + .04)).toBeUndefined()
+})
+
+it('lifts the free cloth as the bell passes while leaving the knot and the actor fixed', () => {
+  const { scene, game, light } = wardrobe()
+  const scarf = new Scarf(scene, light, game)
+  const a = game.actors[0]
+  const centre = game.chimes.centres[0]
+  Object.assign(a, { x: centre.x + 2, z: centre.z, yaw: 0 })
+  const state = { ...a }
+  const root = new V(a.x - .1, 1.52, a.z - .1)
+  const body = { hip: new V(a.x, .95, a.z), chest: new V(a.x, 1.45, a.z),
+    head: new V(a.x, 1.68, a.z) }
+  const simulate = (bell: boolean) => {
+    game.chimes.last[0] = bell ? 0 : -100000
+    scarf.resetFilm()
+    const samples: number[][] = []
+    for (let step = 32; step < 120; step++) {
+      game.tick = step
+      const wave = scarf.front(a, game.time)
+      scarf.update(a, root, 0xc32148, STEP, true, 1, 0, { ...body, wave })
+      scarf.flush()
+      const p = scarf.mesh.getVerticesData('position')!
+      samples.push([p[1], p[(24 * 30 + 7) * 3 + 1]])
+    }
+    return samples
+  }
+  const idle = simulate(false), wave = simulate(true)
+  expect(wave.map(([height]) => height)).toEqual(idle.map(([height]) => height))
+  expect(wave.slice(0, 18)).toEqual(idle.slice(0, 18))
+  expect(Math.max(...wave.map((p, i) => p[1] - idle[i][1]))).toBeGreaterThan(.053)
+  expect(a).toEqual(state)
+})
 
 it('preserves moving hems through a slow frame without rescanning garment bounds', () => {
   const { scene, game, coat, light } = wardrobe()
@@ -98,6 +152,42 @@ it('changes the actual shoulder span and coat hem by role while keeping combat c
       expect(game.actors[hunter].radius).toBe(game.actors[scout].radius)
       expect(game.actors[hunter].height).toBe(game.actors[scout].height)
     }
+})
+
+it.each([1, 14])('eases the little finger first while keeping the bow grip clear at %i m', range => {
+  const { scene, game, light, glow } = wardrobe()
+  const limbs = new Limbs(scene, light, glow, game)
+  const leather = scene.getMeshByName('archer leather')!
+  const upload = vi.spyOn(leather.geometry!, 'updateVerticesDataDirectly')
+  const a = game.actors[1]
+  Object.assign(a, { x: game.actors[0].x + range, z: game.actors[0].z, yaw: 0 })
+  const fingers = (amount: number) => {
+    upload.mockClear()
+    limbs.begin()
+    limbs.arm(a, -1, new V(-.18, .25, -.46), new V(-.18, 0, -.32),
+      V.Zero(), V.Up(), 1, false, V.Forward(), undefined, amount)
+    limbs.flush()
+    return (upload.mock.calls.find(([key]) => key === 'position')![1] as Float32Array).slice()
+  }
+  const rest = fingers(0)
+  const updates = vi.spyOn(leather, 'updateIndices')
+  for (const openness of [.5, 1]) {
+    const held = fingers(openness)
+    let index = 0, little = 0, gap = Infinity
+    for (let i = 0; i < held.length; i += 3) {
+      const step = Math.hypot(held[i] - rest[i], held[i+2] - rest[i+2])
+      if (step < .00001) continue
+      gap = Math.min(gap, Math.hypot(held[i], held[i+2]))
+      if (held[i+1] > .016) index = Math.max(index, step)
+      if (held[i+1] < -.034) little = Math.max(little, step)
+    }
+    expect(gap).toBeGreaterThan(.0218)
+    expect(index).toBeGreaterThan(.0004)
+    expect(little).toBeGreaterThan(.007 * openness)
+    expect(little).toBeGreaterThan(3 * index)
+  }
+  expect(fingers(0)).toEqual(rest)
+  expect(updates).not.toHaveBeenCalled()
 })
 
 it('pinches the sleeve under the second guard and folds only the inside of a bending arm', () => {

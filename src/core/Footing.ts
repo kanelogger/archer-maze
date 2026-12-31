@@ -4,10 +4,10 @@ import { clamp, forward } from './math'
 import type { Actor, Arrow, Command, Maze, Vec2, Vec3 } from './types'
 
 export const stepCooldown = 3.2
-export const stepTicks = 13
+export const stepTicks = 16
 export const pushTicks = 10
 const parryTicks = 7
-export const stepLength = 2.83
+export const stepLength = 5.6
 export const jumpSpeed = Math.sqrt(2 * JUMP_GRAVITY * JUMP_HEIGHT)
 
 // Space launches the actor vertically only. Horizontal collision still runs
@@ -33,8 +33,20 @@ export function airborne(p: Actor) {
 // Position, gameplay velocity, cloth and the LAN prediction share the same
 // curve. A burst has no invincibility frames and consumes no weapon input.
 function impulse(u: number) {
-  return u - .43*Math.sin(2*Math.PI*u)/(2*Math.PI) + .10*u*(1-u)
+  // The push starts immediately, peaks before mid-stride, and finishes
+  // close to running pace. This is an integral: every frame partition
+  // covers the same 5.6 m. Peak travel remains below one body radius
+  // plus 2 cm per tick, and below the 50 cm interpolation cut-off.
+  return u * (.9 + u * (.9 - .8 * u))
 }
+export function stepAge(p: Pick<Actor, 'stepCooldown'>) {
+  return Math.round((stepCooldown - (p.stepCooldown ?? 0)) / STEP)
+}
+export function stepIndex(p: Pick<Actor, 'stepCooldown' | 'stepDelay'>) {
+  const k = stepAge(p) - (p.stepDelay ?? 0)
+  return k >= 0 && k < stepTicks ? k : -1
+}
+
 export function strideAt(tick: number) {
   if(tick<0 || tick>=stepTicks)return 0
   return stepLength*(impulse((tick+1)/stepTicks)-impulse(tick/stepTicks))
@@ -54,13 +66,13 @@ export function plant(maze:Maze,p: Actor,cmd:Command) {
   const test=moveCircle(maze,p,{x:dir.x*.44,z:dir.z*.44},p.radius)
   if(Math.hypot(test.x-p.x,test.z-p.z)<.14)return false
   p.stepCooldown=stepCooldown
+  p.stepDelay=0
   p.stepYaw=yaw
   return true
 }
 
 export function displacement(p:Actor,move:Vec2,speed:number,seconds=STEP) {
-  const k=Math.round((stepCooldown-(p.stepCooldown||0))/STEP)
-  const surge=strideAt(k)
+  const surge = strideAt(stepIndex(p))
   const factor=seconds/STEP
   const d=speed*seconds/Math.max(1,Math.hypot(move.x,move.z))
   let x=surge ? Math.sin(p.stepYaw!)*surge*factor : d*move.x
@@ -75,11 +87,32 @@ export function displacement(p:Actor,move:Vec2,speed:number,seconds=STEP) {
   return {x,z}
 }
 
+// Projecting off a convex stone corner can add a few millimetres to
+// a chord. Re-sweep just this rare case. Clamping the final coordinates
+// directly would let the actor sink into the rounded corner.
+export function stepDestination(maze: Maze, p: Vec2, delta: Vec2, radius: number) {
+  const pos = moveCircle(maze, p, delta, radius)
+  const max = delta.x * delta.x + delta.z * delta.z + 1e-12
+  if ((pos.x - p.x) ** 2 + (pos.z - p.z) ** 2 <= max) return pos
+  let lo = 0, hi = 1, safe = {x: p.x, z: p.z}
+  for (let i = 0; i < 16; i++) {
+    const q = (lo + hi) * .5
+    const trial = moveCircle(maze, p, {x: q * delta.x, z: q * delta.z}, radius)
+    if ((trial.x-p.x) ** 2 + (trial.z-p.z) ** 2 > max) hi = q
+    else {
+      safe = trial
+      lo = q
+    }
+  }
+  return safe
+}
+
 export function checkCharge(p:Actor,armourLost:number,dealt:number,velocity:Vec3) {
   if (!p.hp || armourLost>=dealt || p.stagger)return
   // Timers advance before the next movement step.
   p.stagger=STEP*(pushTicks+1)
   p.staggerYaw=Math.atan2(velocity.x,velocity.z)
+  p.stepDelay=0
   if (p.stepCooldown) p.stepCooldown=Math.min(p.stepCooldown,stepCooldown-stepTicks*STEP)
 }
 

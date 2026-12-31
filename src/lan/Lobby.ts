@@ -10,6 +10,7 @@ import './lobby.css'
 interface Actions {
   send: (msg: ClientMessage) => void
   resume: () => void
+  review: () => void
   leave: () => void
   mute: () => boolean
 }
@@ -45,6 +46,9 @@ export class Lobby {
     document.title = '局域网对决 · 迷宫弓箭手'
     this.home.classList.add('lan-home')
     this.home.querySelector('footer div:last-child')!.innerHTML = '<kbd>ESC</kbd>菜单'
+    for(const key of this.home.querySelectorAll('footer kbd')) {
+      if(key.textContent==='P')key.parentElement!.innerHTML='<kbd>P</kbd>结算后回看'
+    }
     const random = rng(94)
     this.home.querySelector('.atmosphere')!.innerHTML = Array.from({ length: 28 }, () =>
       `<i style="left:${random()*100}%;top:${random()*100}%;animation-delay:-${random()*10}s"></i>`,
@@ -120,6 +124,7 @@ export class Lobby {
       this.name.value = name
       actions.send({ type: 'ready', name, role: this.role })
     }
+    this.selectRole(this.role)
     this.counter.id = 'lan-countdown'
     this.counter.hidden = true
     this.counter.setAttribute('role', 'status')
@@ -133,6 +138,7 @@ export class Lobby {
     this.panel.onclick = (event) => {
       switch ((event.target as Element).closest('button')?.dataset.action) {
         case 'resume': actions.resume(); break
+        case 'review': actions.review(); break
         case 'sound': this.toggleMute(); break
         case 'exit': actions.leave(); break
         case 'rematch': actions.send({ type: 'rematch' }); break
@@ -182,8 +188,13 @@ export class Lobby {
     }
   }
 
-  setAddresses(urls: string[]) {
+  setAddresses(urls: string[], localOnly=false) {
     let index = 0
+    if(localOnly){
+      this.address.placeholder='仅本机可加入'
+      this.address.closest<HTMLElement>('.lan-invite')!.hidden=true
+      return
+    }
     this.address.value = urls[0] ?? ''
     this.address.placeholder = urls.length ? '' : '未找到局域网地址'
     this.form.querySelector<HTMLButtonElement>('#lan-copy')!.disabled = !urls.length
@@ -373,7 +384,7 @@ export class Lobby {
 
   pause() {
     this.dialog('对战菜单', `
-      <p>对局仍在继续，退出将结束本局。</p>
+      <p>对局仍在继续。退出后，电脑将接手你的位置。</p>
       <button class="action" data-action="resume"><span>继续游戏</span></button>
       <div class="menu-links">
         <button class="link" data-action="sound"></button>
@@ -390,7 +401,10 @@ export class Lobby {
       <p id="lan-rematch-state"></p>
       <table><thead><tr><th>排名</th><th>选手</th><th>职业</th><th>经验</th><th>击杀</th><th>阵亡</th></tr></thead><tbody></tbody></table>
       <button class="action" data-action="rematch"><span>再来一局</span></button>
-      <button class="link" data-action="exit">退出房间</button>`)
+      <div class="menu-links">
+        <button class="link" data-action="review">回看摄影 <kbd>P</kbd></button>
+        <button class="link" data-action="exit">退出房间</button>
+      </div>`)
     const table = this.panel.querySelector('tbody')!
     ranks.forEach((a, i) => {
       const row = table.insertRow()

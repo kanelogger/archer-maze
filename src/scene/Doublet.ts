@@ -6,7 +6,7 @@ import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { clamp } from '../core/math'
 import type { Role } from '../core/types'
 import { actorSlot } from './Batch'
-import { garmentIndices, garmentNormals } from './GarmentNormals'
+import { garmentIndices, garmentNormals, GarmentSlices } from './GarmentNormals'
 import type { Lighting } from './Lighting'
 
 /** Pelvis and thorax share a spine. Preserve girth during axial twist by
@@ -133,6 +133,7 @@ export const patterns = cuts.map((cut, id) => {
 })
 
 export class Doublet {
+  private readonly active = new Uint8Array(8)
   readonly mesh: Mesh
   private readonly xyz = new Float32Array(8 * stride * 3)
   private readonly normals = new Float32Array(this.xyz.length)
@@ -140,6 +141,7 @@ export class Doublet {
   // Precomputed diagonal ridges for axial twist, side compression and
   // buckling at the waist. The live pose only weights these three fields.
   private readonly folds = new Float32Array(this.xyz.length)
+  private readonly subsets: GarmentSlices
   private readonly indices: Uint16Array
   constructor(scene: Scene, light: Lighting, glow: GlowLayer) {
     const triangles: number[] = [],
@@ -177,12 +179,22 @@ export class Doublet {
             // Turn the upper front of the mantle in under the scarf. Fade
             // out below the neckline and before reaching the shoulder seam.
             const tuck = outer ? clamp((h - 0.466) / 0.049, 0, 1) * clamp(cs * 2.4, 0, 1) : 0
-            this.pattern[3 * index] = rx * sn * cut * flare * (1 + fold) * (1 - 0.18 * tuck)
+            // Cut back the front of the mantle at the armhole. Leave
+            // the rear panel long, but keep the bias tape under the
+            // shoulder plate as the sleeve reaches across the chest.
+            const armhole = outer ? clamp((Math.abs(sn) - .68) * 4, 0, 1) *
+              clamp((cs + .36) * 3.8, 0, 1) * clamp((h - .27) / .131, 0, 1) : 0
+            // The leading edge of the short mantle turns under the
+            // placket and baldric. A free lip here crosses the strap as
+            // the near shoulder rises and the cloth breathes.
+            const facingTuck = outer && !id ? clamp((h - .228) / .102, 0, 1) *
+              clamp((cs + .16) * 2.48, 0, 1) : 0
+            this.pattern[3 * index] = rx * sn * cut * flare * (1 + fold) * (1 - 0.18 * tuck - .16 * armhole - .19 * facingTuck)
             this.pattern[3 * index + 1] = off - 0.013 * tuck
             // The back is cut long behind the quiver. Roll the lapels
             // forward over the chest rather than burying them in the shirt.
             const roll = outer ? .081 * clamp(cs * 1.7, 0, 1) * clamp((.5 - h) / .15, 0, 1) : 0
-            this.pattern[3 * index + 2] = rz * cs * (1 + fold) * (1 - .135 * tuck) + dz + roll
+            this.pattern[3 * index + 2] = rz * cs * (1 + fold) * (1 - .135 * tuck) + dz + roll - .047 * armhole - .084 * facingTuck
             // Keep cuffs, belt and shoulder sockets fixed. Leave room
             // for the player's crossed sheaths under the back panel.
             const free = clamp((h - .105) / .08, 0, 1) * clamp((.49 - h) / .11, 0, 1) *
@@ -219,7 +231,8 @@ export class Doublet {
     const data = new VertexData()
     data.positions = this.xyz
     data.normals = this.normals
-    data.indices = this.indices
+    this.subsets = new GarmentSlices(this.indices, this.active.length)
+    data.indices = this.subsets.draw
     data.uvs = uv
     data.colors = dyes
     this.mesh = new Mesh('tailored torso', scene)
@@ -234,6 +247,7 @@ export class Doublet {
 
   begin() {
     this.xyz.fill(0)
+    this.active.fill(0)
   }
   fitStrap(band: Baldric, id: number, pose: Spine, knife: boolean) {
     band.fit(id, pose, this.xyz, knife)
@@ -250,6 +264,7 @@ export class Doublet {
 
   skin(id: number, pose: Spine, breath: number, tension: number, impact: number, role: Role = 'archer') {
     const s = pose.scale
+    this.active[id] = 1
     const runner = role === 'assassin'
     const twist = clamp((pose.thorax - pose.pelvis) * 1.52 + .24 * tension, -1, 1)
     const lean = clamp(-pose.roll * 4, -1, 1)
@@ -278,7 +293,8 @@ export class Doublet {
     }
   }
   flush() {
-    garmentNormals(this.xyz, this.indices, this.normals)
+    garmentNormals(this.xyz, this.indices, this.normals, this.active)
+    this.subsets.sync(this.mesh, this.active)
     this.mesh.updateVerticesData('position', this.xyz)
     this.mesh.updateVerticesData('normal', this.normals)
   }
@@ -309,10 +325,14 @@ export class Baldric {
     for (let row = 0; row < strapRows; row++) {
       const h = body[strapFirst + row][0]
       const v = clamp((h - .076) / .42, 0, 1)
-      const centre = 2.04 * (v - .5) + .061 * Math.sin(v * Math.PI)
+      // Turn the top of the baldric towards the collar. It passes under
+      // the scarf inside the plate instead of crossing the turned lip.
+      const roll = clamp((v - .55) / .34, 0, 1)
+      const bend = roll * roll * (3 - 2 * roll)
+      const centre = 2.04 * (v - .5) + .061 * Math.sin(v * Math.PI) - .234 * bend
       for (let col = 0; col < strapWidth; col++) {
         const [offset, , tint] = crossSection[col]
-        const a = centre + offset * .219
+        const a = centre + offset * (.219 - .046 * bend)
         const sample = (1 + a / (2 * Math.PI)) % 1 * samples
         const index = row * strapWidth + col
         const k = index * 4

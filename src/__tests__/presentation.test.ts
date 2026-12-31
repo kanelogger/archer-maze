@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest'
-import { createActor } from '../core/combat'
+import { advanceTimers, createActor, die, respawn } from '../core/combat'
+import { PROTECTION, STEP } from '../config/balance'
 import { Presentation } from '../scene/Presentation'
 it('smooths half ticks without changing a release ray or the authoritative positions', () => {
   const a = createActor(0, 'A', { x: 10, z: 4 }, 0)
@@ -28,4 +29,26 @@ it('never flies across a wall on respawn or after a teleport', () => {
   track.save()
   a.x = 43
   expect(track.sample(0.75)[0].x).toBe(43)
+})
+
+it('keeps the exact countdowns when joining mid-draw and on the first fractional step after a respawn', () => {
+  const actor = createActor(0, 'A', { x: 12, z: 3 }, 0)
+  Object.assign(actor, { charging: true, charge: .45, speedTime: 7.5, armorTime: 2.25, armor: 2 })
+  const track = new Presentation([actor])
+  expect(track.actors[0]).toEqual(actor)
+  expect(track.actors[0]).not.toBe(actor)
+  track.save()
+  die(actor, 8.1)
+  expect(track.sample(.25)[0]).toEqual(actor)
+  track.save()
+  respawn(actor, { x: 17, z: 4 }, .21)
+  expect(track.sample(.8)[0].invulnerable).toBe(PROTECTION)
+  track.save()
+  advanceTimers(actor)
+  const expected = { ...actor }
+  for (const alpha of [0, .44, 1]) {
+    expect(track.sample(alpha)[0]).toEqual(expected)
+    expect(actor).toEqual(expected)
+  }
+  expect(actor.invulnerable).toBeCloseTo(PROTECTION - STEP, 10)
 })

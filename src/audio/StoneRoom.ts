@@ -1,9 +1,9 @@
-import { CELL, SIZE } from '../config/balance'
+import { CELL, SIZE, WALL_HEIGHT } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { clamp } from '../core/math'
 import { cell } from '../core/maze'
 import type { Actor, Maze, Vec2 } from '../core/types'
-import type { WallPan } from './ListenerMotion'
+import { earHeight, type WallPan } from './ListenerMotion'
 
 /** One ledger per room. A source's ended event precedes the end of filtering
  * and wall reflections. The shared sweep only checks the audio clock, so a
@@ -121,7 +121,8 @@ export function soundscape(maze: Maze, ear: Vec2) {
 export function firstReturns(maze: Maze, ear: Actor, source: Source, local: boolean) {
   const dx = source.x - ear.x,
     dz = source.z - ear.z
-  const dy = (source.y ?? 1.15) - 0.84 * ear.height
+  const y = earHeight(ear)
+  const dy = (source.y ?? 1.15) - y
   const direct = Math.hypot(dx, dy, dz)
   if (direct > NEAR_RANGE || !hasLineOfSight(maze, ear, source)) return []
   const paths = []
@@ -133,6 +134,7 @@ export function firstReturns(maze: Maze, ear: Actor, source: Source, local: bool
     const length = Math.hypot(x, dy, z)
     if (length >= 2 * reach) continue
     const fraction = wall.distance / (wall.distance + d)
+    if (y + dy * fraction > WALL_HEIGHT) continue
     const px = ear.x + x * fraction,
       pz = ear.z + z * fraction
     const stone = { x: px + wall.x * 0.001, z: pz + wall.z * 0.001 }

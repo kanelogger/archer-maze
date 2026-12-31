@@ -1,3 +1,4 @@
+import { meterFor } from './LightMeter'
 import { Constants } from '@babylonjs/core/Engines/constants'
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
 import { CreateSphere } from '@babylonjs/core/Meshes/Builders/sphereBuilder'
@@ -13,7 +14,8 @@ import type { Vec2, Vec3 } from '../core/types'
 import { Batch } from './Batch'
 import type { Lighting } from './Lighting'
 
-export const lampMount = { width: 0.168, height: 0.87, rise: 0.07, emitterDepth: 0.42 }
+import { afterglow } from './Lanterns'
+export { lampMount } from './Lanterns'
 
 // The wick sits inside the cylindrical glass. Find the ray's nearest point
 // to its axis so the flame moves behind the cage when viewed from the side.
@@ -40,6 +42,7 @@ export function lampGlass(scene: Scene) {
   const fragmentSource = `
     precision highp float;
     uniform float seconds;
+    uniform vec2 exposureGain;
     uniform vec3 haze;
     varying vec3 offset, sight;
     varying float seed;
@@ -82,6 +85,7 @@ export function lampGlass(scene: Scene) {
         vec3 cold=vec3(.24,.37,.55)*reflection+vec3(.13,.22,.34)*strip*clear;
         color=mix(color,color*(.86+.14*clear-residue-.096*dust)+cold,near);
       }
+      color*=exposureGain.y;
       vec3 high=max(vec3(0.),color-.77);
       color=min(color,vec3(.77))+.22*(1.-exp(-high/.22));
       // The small luminous wick remains visible through a longer column
@@ -97,6 +101,7 @@ export function lampGlass(scene: Scene) {
     { attributes: ['position'], uniforms: ['world', 'viewProjection', 'cameraPosition', 'seconds', 'haze'] },
   )
   mat.setColor3('haze', scene.fogColor)
+  mat.setVector2('exposureGain',meterFor(scene).gain)
   return mat
 }
 
@@ -213,6 +218,7 @@ function amber(light: number, green: number, blue: number) {
 }
 
 interface Lamp extends Vec3 {
+  index: number
   nx: number
   nz: number
   phase: number
@@ -236,17 +242,17 @@ export class Air {
   constructor(
     private scene: Scene,
     private game: GameSimulation,
-    light: Lighting,
+    private light: Lighting,
   ) {
     this.glass = lampGlass(scene)
     this.haze = volumes(scene, true)
     this.motes = volumes(scene, false)
     const random = rng(0x45112)
-    this.lamps = light.lamps.map((p) => {
+    this.lamps = light.lamps.map((p,index) => {
       const c = center(cell(p))
       const nx = Math.abs(c.x - p.x) > CELL / 3 ? Math.sign(c.x - p.x) : 0
       const nz = nx ? 0 : Math.sign(c.z - p.z)
-      return { ...p, nx, nz, phase: random() * 30 }
+      return { ...p, index, nx, nz, phase: random() * 30 }
     })
     const { maze } = game
     for (const i of maze.open) {
@@ -278,10 +284,30 @@ export class Air {
       if (distanceSq(p, eye) > (VISION + 2) ** 2) continue
       this.haze.add(p, p.rx, p.ry * (1 + 0.18 * Math.sin(0.66 * t + p.phase)), p.rz, p.tint)
     }
+    const outages=this.light.lanterns
     for (const a of this.lamps) {
+      if(outages&&!outages.litAt(a.index))continue
       const dist = distanceSq(a, eye)
       if (dist > 46 ** 2 || !hasLineOfSight(this.game.maze, eye, a)) continue
       this.lantern(a, t, dist <= VISION ** 2)
+    }
+    if(outages)for(let i=outages.fallen.length-1;i>=0;i--){
+      const loss=outages.fallen[i], age=t-loss.at
+      if(age>=1.4)break
+      if(age<0||distanceSq(loss.site,eye)>22**2)continue
+      const heat=afterglow(age),p=loss.site
+      this.motes.add({...p,y:p.y-.119},.18,.24,.18,amber(heat,123,38))
+      for(let j=0;j<12;j++){
+        const a=j*4.117+loss.id
+        const lift=.52+Math.sin(a)*.72
+        const h=p.y+age*(lift-4.9*age)
+        if(h<.02)continue
+        const n=loss.normal
+        const v=.18+.72*Math.sin(19*a)**2, u=1.21*Math.sin(7*a)
+        const q={x:p.x+age*(v*n.x+u*n.z),y:h,z:p.z+age*(v*n.z-u*n.x)}
+        const size=.028+.033*Math.cos(a)**2
+        this.motes.add(q,size,size*1.49,size,amber((.64+.35*Math.sin(16*age+a))*Math.sqrt(heat),102,28))
+      }
     }
     for (const f of this.flies) {
       if (distanceSq(f, eye) > VISION ** 2) continue

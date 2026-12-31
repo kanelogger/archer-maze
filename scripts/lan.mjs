@@ -8,7 +8,9 @@ import { Room } from '../src/lan/Room'
 const port = Number(process.argv.find(arg => arg.startsWith('--port='))?.slice(7) ?? 5189)
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error('端口范围为 1024–65535')
 const local = 'http://127.0.0.1:' + port
-const interfaces = Object.entries(networkInterfaces())
+// Local QA can exercise the room without exposing a network interface.
+const localOnly = process.argv.includes('--local-only')
+const interfaces = (localOnly ? [] : Object.entries(networkInterfaces()))
   .filter(([name]) => !/^(utun|tun|tap|awdl|llw|docker|veth|tailscale)/.test(name))
   .flatMap(([, list]) => list ?? [])
   .filter(entry => !entry.internal && entry.family === 'IPv4'
@@ -27,7 +29,7 @@ function onLan(address) {
 
 const room = new Room(() => crypto.getRandomValues(new Uint32Array(1))[0])
 const server = Bun.serve({
-  hostname: '0.0.0.0',
+  hostname: localOnly ? '127.0.0.1' : '0.0.0.0',
   port,
   fetch(request, server) {
     const url = new URL(request.url)
@@ -41,7 +43,7 @@ const server = Bun.serve({
           'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
           'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
         } })
-      if (url.pathname === '/room.json') return Response.json({ urls })
+      if (url.pathname === '/room.json') return Response.json({ urls, localOnly })
       if (url.pathname === '/play' && origin === url.origin && server.upgrade(request)) return
     }
     return new Response('Not found', { status: 404 })
@@ -78,7 +80,8 @@ setInterval(() => {
 console.log('\n迷宫弓箭手 · 局域网对战（1–8 人）\n')
 console.log('本机打开  ' + local)
 for (const url of urls) console.log('邀请好友  ' + url)
-if (!urls.length) console.log('没有找到局域网地址。请连接同一 Wi-Fi 或有线网络后重启。')
+if (localOnly) console.log('仅允许本机连接。')
+else if (!urls.length) console.log('没有找到局域网地址。请连接同一 Wi-Fi 或有线网络后重启。')
 console.log('\n对战时请保持此窗口开启。按 Ctrl+C 关闭房间。\n')
 if (process.platform === 'darwin' && !process.argv.includes('--no-open'))
   Bun.spawn(['open', local])

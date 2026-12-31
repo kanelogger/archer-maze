@@ -1,7 +1,14 @@
 // The alpha channel of lightField is a world-locked survey of the paving.
 // Keep this threshold curve in sync with wetnessAt() in core/StoneSurface.
+uniform vec4 basins[3];
 float waterDepth(float bed) {
-  return smoothstep(.55,.87,bed+.32*weather.x)*smoothstep(0.,.4,weather.x);
+  float depth=smoothstep(.55,.87,bed+.32*weather.x)*smoothstep(0.,.4,weather.x);
+  for(int i=0;i<3;i++){
+    if(basins[i].w<.5)break;
+    vec2 delta=pos.xz-basins[i].xy;
+    depth=max(depth,1.-dot(delta,delta)/.64);
+  }
+  return depth;
 }
 
 uniform int markCount;
@@ -42,11 +49,21 @@ float heelPrint(vec2 q,float side,float grit,float pixel) {
 
 // XY are the change in the free surface's slope. Z is water transferred
 // onto a stone. W is the momentary trough beneath a planted foot.
-vec4 disturbances(float pool,float range,float grit) {
+vec4 disturbances(float pool,float range,float grit,out float froth) {
+  froth=.0;
   vec4 contact=vec4(0.);
   float near=1.-smoothstep(7.5,12.,range);
   if(near<=0.)return contact;
   float detail=1.-smoothstep(3.,10.,range);
+  if(crest.w>.5 && pool>.11) {
+    vec2 delta=pos.xz-crest.xy;
+    float d=length(delta);
+    float travel=6.1*crest.z;
+    float life=smoothstep(.0,.33,travel)*(1.-smoothstep(5.97,6.95,travel));
+    float wake=waveSlope(d,travel,.151)+.32*waveSlope(d,travel-.48,.083);
+    contact.xy+=delta*(life*wake*.51*pool/max(d,.07));
+    contact.w+=life*pool*.72*exp2(-32.*sq(d-travel+.11));
+  }
   if(pool>.13 && weather.y>.008 && detail>0.){
     vec2 p=pos.xz*2.13;
     vec2 rings=rainRings(p,range*.014,weather.y);
@@ -54,6 +71,37 @@ vec4 disturbances(float pool,float range,float grit) {
       if(weather.y>.31)rings+=rainRings(p.yx*1.41+7.,range*.025,weather.y-.31).yx;
     #endif
     contact.xy+=.169*detail*rings;
+  }
+  for(int i=0;i<3;i++){
+    if(basins[i].w<.5)break;
+    vec2 delta=pos.xz-basins[i].xy;
+    float d2=dot(delta,delta);
+    if(d2>.82)continue;
+    float d=sqrt(d2);
+    float flow=basins[i].z;
+    float radius=d+.014*(grit-.5);
+    float rings=sin(51.*radius-22.*seconds)+.36*cos(87.*radius-27.*seconds);
+    float mass=(.61+flow)*(1.-smoothstep(.08,.79,d));
+    contact.xy+=delta*(rings*.055*mass/max(.002,d));
+    float jet=1.-smoothstep(.011,.096+.043*flow,d);
+    contact.w+=.68*jet;
+    if(d<.28){
+      // Air pockets are dragged outward from the impact.
+      vec2 run=vec2(.813*delta.x-.581*delta.y,.581*delta.x+.813*delta.y);
+      vec2 foam=run*(61.+3.2*sin(radius*27.3-seconds*5.));
+      foam+=vec2(.38*sin(foam.y*1.72+radius*14.),.41*cos(foam.x*1.31+radius*18.));
+      vec2 tile=floor(foam);
+      float seed=fract(sin(dot(tile,vec2(11.53,47.39)))*2532.1);
+      float phase=fract(seconds*(1.49+1.24*seed)+seed*17.);
+      float beat=sin(phase*3.14159);
+      vec2 jitter=fract(seed*vec2(41.29,23.131))-.5;
+      vec2 speck=fract(foam)-.5-.46*jitter-run*((phase-.5)/max(.08,d))*.17;
+      float rim=length(speck);
+      float churn=exp2(-sq((d-.073-.025*flow)/.064));
+      float bubble=exp2(-sq((rim-.15*beat)/(.064+.018*range)))*(.58+.42*seed);
+      float mist=.37+.16*rings+.15*sin(radius*73.-4.76*seconds+4.*seed);
+      froth=max(froth,(.27*mist+.63*bubble*beat)*(.39+.61*flow)*churn);
+    }
   }
   #if QUALITY >= 2
     const int markLimit=16;

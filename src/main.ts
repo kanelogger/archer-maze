@@ -8,11 +8,15 @@ import { primeGloves } from './scene/ViewBow'
 import type { Role } from './core/types'
 import { Screens, type Settings } from './ui/Screens'
 import { Reel } from './core/Reel'
+import { ReplayRecorder } from './core/soloReplay'
+import { prepareDrill, drills, type Drill } from './core/Drills'
+import { Practice } from './ui/Practice'
 import { CameraRoom } from './ui/CameraRoom'
 import {
   QUALITY_PROFILES,
   detectTier,
-  lowerTier,
+  fitQuality,
+  FramePacing,
   type QualityMode,
   type QualityProfile,
   type QualityTier,
@@ -39,7 +43,7 @@ function loadSettings(): Settings {
           ? Math.min(1, Math.max(0, data.volume))
           : fallback.volume,
       quality:
-        quality === 'auto' || quality === 'high' || quality === 'balanced' || quality === 'performance'
+        quality === 'auto' || quality === 'ultra' || quality === 'high' || quality === 'balanced' || quality === 'performance'
           ? (quality as QualityMode)
           : fallback.quality,
     }
@@ -61,13 +65,14 @@ void primeGloves()
 void sound.prime()
 let engine: Engine | undefined
 let match: MatchSession | undefined
-let state: 'home' | 'playing' | 'paused' | 'results' | 'camera' = 'home'
+let state: 'home' | 'playing' | 'paused' | 'results' | 'camera' | 'practice' = 'home'
 let photographer: CameraRoom | undefined
+let practice: Practice | undefined
+const completed = new Set<Drill>()
 let previous = 0
 let activeProfile: QualityProfile = QUALITY_PROFILES.high
 let autoTier: QualityTier | undefined
-let qualityCheck = 0
-let slowSeconds = 0
+const pacing = new FramePacing()
 const graphics = () => (engine ??= new Engine(canvas, true, { stencil: true, audioEngine: false }))
 
 function saveSettings() {
@@ -79,7 +84,11 @@ function saveSettings() {
 }
 
 function resolveProfile(): QualityProfile {
-  if (settings.quality !== 'auto') return QUALITY_PROFILES[settings.quality]
+  if (settings.quality !== 'auto') {
+    const caps=engine?.getCaps()
+    const limit=caps?Math.min(caps.maxTextureSize,caps.maxRenderTextureSize):4096
+    return fitQuality(QUALITY_PROFILES[settings.quality],canvas.clientWidth,canvas.clientHeight,limit)
+  }
   return QUALITY_PROFILES[autoTier ?? detectTier(engine?.getGlInfo().renderer ?? '')]
 }
 
@@ -129,21 +138,11 @@ function frame() {
   }
   match.frame(Math.min(0.1, (now - previous) / 1000))
   previous = now
-  if (settings.quality === 'auto' && match.ready && now - qualityCheck >= 1000) {
-    qualityCheck = now
-    const fps = match.stats().fps
-    if (fps > 0 && fps < 45) {
-      slowSeconds++
-      if (slowSeconds >= 3) {
-        const next = lowerTier(activeProfile.tier)
-        if (next) {
-          autoTier = next
-          applyQuality(QUALITY_PROFILES[next])
-        }
-        slowSeconds = 0
-      }
-    } else {
-      slowSeconds = 0
+  if (settings.quality === 'auto' && !match.game.done) {
+    const next = pacing.sample(now, activeProfile.tier)
+    if (next) {
+      autoTier = next
+      applyQuality(QUALITY_PROFILES[next])
     }
   }
   if (match.game.done) {
@@ -157,6 +156,10 @@ function frame() {
 }
 
 function pause() {
+  if (practice) {
+    practice.interrupt()
+    return
+  }
   if (state !== 'playing' || !match) return
   state = 'paused'
   loading.hidden = true
@@ -170,8 +173,10 @@ function resume() {
   state = 'playing'
   screens.playing()
   loading.hidden = match.ready
+  if(settings.quality==='ultra')applyQuality()
   engine.resize()
   match.start()
+  pacing.reset()
   previous = performance.now()
   engine.runRenderLoop(frame)
 }
@@ -186,6 +191,7 @@ function start(role: Role) {
     match = draft ?? newSession(role)
     if (draft) draft.setPlayerRole(role)
     applyQuality()
+    match.recording = new ReplayRecorder()
     match.reel = new Reel()
     match.reel.record(match.game)
     if (document.hidden) {
@@ -203,7 +209,7 @@ function start(role: Role) {
 }
 
 function rewind() {
-  if (!engine || !match?.ready || !match.reel || state==='home' || state==='camera') return
+  if (!engine || !match?.ready || !match.reel || state==='home' || state==='camera' || practice) return
   const was=state
   if (was==='playing') {
     engine.stopRenderLoop(frame)
@@ -212,22 +218,42 @@ function rewind() {
   const panel=document.querySelector<HTMLDialogElement>('#panel')!
   if (panel.open) panel.close()
   state='camera'
-  photographer=new CameraRoom(engine,canvas,sound,match.reel,match.seed,direct=>{
+  const original=match, device=engine
+  const restore = (direct:boolean) => {
+    practice=undefined
     photographer=undefined
     if (was==='results') {
       state='results'
       panel.showModal()
+      refreshPanel()
     } else if (direct) {
       resume()
     } else {
       state='paused'
       screens.pause()
+      refreshPanel()
     }
-  }, activeProfile)
+  }
+  photographer=new CameraRoom(device,canvas,sound,match.reel,match.seed,restore,activeProfile,plan=>{
+    photographer=undefined
+    state='practice'
+    practice=new Practice(device,canvas,controls,sound,{
+      seed:original.seed,role:original.game.history.role,recording:original.recording!,originalTick:original.game.tick,
+    },plan,activeProfile,restore)
+  })
 }
 
 window.addEventListener('keydown',e=>{
-  if(e.repeat || e.altKey || e.metaKey || e.ctrlKey || state!=='playing')return
+  if(e.repeat || e.isComposing || e.altKey || e.metaKey || e.ctrlKey)return
+  if(state==='paused' && e.code==='KeyP') {
+    const available=document.querySelector('#panel[open] [data-action="camera"]')
+    if(!available || document.querySelector('dialog[open]:not(#panel)'))return
+    if(e.target instanceof HTMLElement && e.target.matches('select,input:not([type=range]),textarea,[contenteditable]'))return
+    e.preventDefault()
+    rewind()
+    return
+  }
+  if(state!=='playing')return
   if(e.code==='KeyP'){
     e.preventDefault()
     rewind()
@@ -239,6 +265,8 @@ window.addEventListener('keydown',e=>{
 })
 
 function exitMatch() {
+  practice?.dispose()
+  practice=undefined
   controls.stop()
   first.dispose()
   state = 'home'
@@ -250,11 +278,43 @@ function exitMatch() {
   screens.showHome()
 }
 
+function train(id:Drill) {
+  if (state!=='home' || practice) return
+  const device=graphics()
+  const release=holdForRematch(device)
+  first.dispose()
+  releaseArt()
+  applyQuality()
+  screens.playing()
+  try {
+    const {plan,...clip}=prepareDrill(id)
+    state='practice'
+    practice=new Practice(device,canvas,controls,sound,clip,plan,activeProfile,()=>{
+      practice=undefined
+      state='home'
+      screens.showHome()
+      screens.drills(completed)
+    },()=>completed.add(id),release)
+  } catch(error) {
+    release()
+    console.error(error)
+    exitMatch()
+    screens.fail()
+  }
+}
+
 function handle(key: string, role?: Role) {
   sound.unlock()
+  if (key.startsWith('drill-') && Object.hasOwn(drills,key.slice(6))) {
+    train(key.slice(6) as Drill)
+    return
+  }
   switch (key) {
     case 'codex':
       screens.showPowers(state === 'paused' ? match?.game.actors[0] : undefined)
+      break
+    case 'drills':
+      screens.drills(completed)
       break
     case 'play':
       screens.selectRole()
@@ -276,9 +336,9 @@ function handle(key: string, role?: Role) {
       break
     case 'quality':
       autoTier = undefined
-      slowSeconds = 0
-      qualityCheck = 0
+      pacing.reset()
       applyQuality()
+      refreshPanel()
       saveSettings()
       break
     case 'sensitivity':
@@ -296,8 +356,27 @@ function handle(key: string, role?: Role) {
   sound.ui()
 }
 
+// Restore a stopped battlefield after camera exit, visibility changes
+// or a resize clears the back buffer. Leave timers and replay input alone.
+let refresh=0
+function refreshPanel() {
+  if((state!=='paused'&&state!=='results')||document.hidden||refresh)return
+  refresh=requestAnimationFrame(()=>{
+    refresh=0
+    if((state!=='paused'&&state!=='results')||document.hidden||!match?.ready)return
+    if(settings.quality==='ultra')applyQuality()
+    engine?.resize()
+    match.render(0,1)
+  })
+}
+
+document.addEventListener('visibilitychange',refreshPanel)
 window.addEventListener('resize', () => {
-  if (state === 'playing') engine?.resize()
+  pacing.reset()
+  if(state==='playing') {
+    if(settings.quality==='ultra')applyQuality()
+    engine?.resize()
+  } else refreshPanel()
 })
 
 if (import.meta.env.DEV) {
@@ -305,12 +384,14 @@ if (import.meta.env.DEV) {
     __debug: {
       stats: () => ({
         state,
+        practice: practice?.debug(),
         preflight: first.status,
         warmedImages: art.count(),
         warmedAudio: match ? [] : sound.stats().preparedRates,
         qualityMode: settings.quality,
         quality: activeProfile.tier,
         renderScale: activeProfile.renderScale,
+        autoFps: settings.quality === 'auto' ? pacing.fps : undefined,
         ...match?.stats(),
       }),
       get game() {
@@ -320,6 +401,7 @@ if (import.meta.env.DEV) {
   })
   import.meta.hot?.dispose(() => {
     photographer?.dispose()
+    practice?.dispose()
     first.dispose()
     releaseArt()
     match?.dispose()

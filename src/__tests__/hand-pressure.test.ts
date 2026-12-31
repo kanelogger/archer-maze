@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import { Ray } from '@babylonjs/core/Culling/ray.core'
 import { Scene } from '@babylonjs/core/scene'
-import { Vector3 as V } from '@babylonjs/core/Maths/math.vector'
+import { Matrix, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
 import type { Lighting } from '../scene/Lighting'
 import { ViewBow, closedGrip } from '../scene/ViewBow'
 import { ViewDaggers } from '../scene/ViewDaggers'
@@ -178,17 +178,82 @@ it('contracts both hands under load with three distinct contact pads and a clear
     for (const age of [.002, .008, .016, .048, .096, .18, .22, .247]) {
       actor.cooldown = COOLDOWN - age
       bow.render(actor, 1 + age, 1)
-      const { floats } = mesh.material!.serialize()
+      const { floats, matrices } = mesh.material!.serialize()
+      const wrist = Matrix.FromArray(matrices.wrist)
       checkClearance(i => {
         const stringHand = flex[4*i+3] >= 20
         const pull = stringHand ? floats.handPull : floats.pull
         const point = V.FromArray(p, 3*i).addInPlace(V.FromArray(flex, 4*i).scale(pull))
         if (stringHand) {
-          const hook = tags[3*i+2]
-          point.addInPlace(new V(.14 - .021*hook, -.21 + .002*hook, -.20 + .027*hook).scale(floats.recoil))
+          const hook = tags[3*i+2] * floats.uncurl
+          point.addInPlace(new V(-.021, .002, .027).scale(floats.recoil * hook))
+          V.TransformCoordinatesToRef(point, wrist, point)
         }
         return point
       }, 'release ' + age)
+    }
+  } finally {
+    scene.dispose()
+    engine.dispose()
+  }
+})
+
+it('lifts a rigid arrow from below the lens and passes it around the support thumb before nocking', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const bow = new ViewBow(scene, { moon: V.Up() } as Lighting)
+    const mesh = scene.getMeshByName('first person recurve')!
+    const p = mesh.getVerticesData('position')!, d = mesh.getVerticesData('flex')!
+    const tags = mesh.getVerticesData('tailoring')!
+    const indices = Array.from({ length: mesh.getTotalVertices() }, (_, i) => i)
+    const shaft = indices.filter(i => d[4 * i + 3] === 12)
+    const arrow = indices.filter(i => d[4 * i + 3] >= 10 && d[4 * i + 3] < 20)
+    const support = indices.filter(i => d[4 * i + 3] === 1 && tags[3 * i + 1])
+    expect(shaft).toHaveLength(26)
+    expect(support.length).toBeGreaterThan(100)
+    const actor = createActor(0, 'Player', { x: 0, z: 0 }, 0)
+    const q = new V()
+    for (const fraction of [0, .5, 1]) {
+      const time = 1 + 2 * fraction
+      Object.assign(actor, { charging: true, charge: fraction * MAX_CHARGE, cooldown: 0 })
+      for (let i = 8; i > 0; i--) bow.render(actor, time - i / 20, 1)
+      Object.assign(actor, { charging: false, charge: 0 })
+      let gap = Infinity, wasVisible = false
+      for (let i = 0; i <= 125; i++) {
+        actor.cooldown = COOLDOWN - i / 500
+        bow.render(actor, time + i / 500, 1)
+        if (i < 55) continue
+        const { matrices, vectors3, floats } = mesh.material!.serialize()
+        if (floats.loaded < .001) continue
+        expect(floats.uncurl).toBe(0) // Fingers have closed around the nock.
+        const wrist = Matrix.FromArray(matrices.wrist)
+        const at = (k: number) => V.TransformCoordinates(
+          V.FromArray(p, k * 3).addInPlace(V.FromArray(d, k * 4).scale(floats.handPull)), wrist,
+        )
+        if (!wasVisible) {
+          const pose = Matrix.FromArray(matrices.pose)
+          pose.setTranslation(V.FromArray(vectors3.grip))
+          for (const k of arrow) {
+            const v = V.TransformCoordinates(at(k), pose)
+            if (v.z > .1 && v.y * (1.34 + .09 * floats.raised) > -v.z) throw Error('Visible arrow at pickup')
+          }
+          wasVisible = true
+        }
+        const base = V.Lerp(at(shaft[0]), at(shaft[6]), .5)
+        const axis = V.Lerp(at(shaft[13]), at(shaft[19]), .5).subtractInPlace(base)
+        expect(axis.length()).toBeCloseTo(.897, 5)
+        axis.normalize()
+        for (const k of support) {
+          const j = k * 3, f = k * 4, pull = floats.gripPressure
+          q.set(p[j] + pull * d[f], p[j + 1] + pull * d[f + 1], p[j + 2] + pull * d[f + 2]).subtractInPlace(base)
+          const depth = V.Dot(q, axis)
+          const along = Math.max(0, Math.min(.897, depth))
+          gap = Math.min(gap, q.lengthSquared() - along * (2 * depth - along))
+        }
+      }
+      expect(wasVisible).toBe(true)
+      expect(Math.sqrt(gap)).toBeGreaterThan(.007)
     }
   } finally {
     scene.dispose()

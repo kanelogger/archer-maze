@@ -7,9 +7,11 @@ import type { GameSimulation } from '../core/GameSimulation'
 import { center } from '../core/maze'
 import { distanceSq } from '../core/math'
 import { chimeFlight } from '../core/Courtyard'
+import { waveRadius, waveDuration } from '../core/BellWave'
 import type { GameEvent } from '../core/types'
 import { media } from '../media'
 import { Batch } from './Batch'
+import street from './glsl/street.glsl?raw'
 
 const vertexSource=`
 precision highp float;
@@ -36,6 +38,7 @@ precision highp float;
 uniform vec3 cameraPosition;
 uniform vec4 peal[3];
 uniform sampler2D granite;
+${street}
 varying vec2 local;
 varying vec3 worldPos;
 varying float site;
@@ -94,25 +97,27 @@ void main(){
     // shards land, a second slower crest crosses the engraved register.
     float t=age/${chimeFlight};
     float front=length(local-note.xy)-length(note.xy)*t;
-    float outwards=r-(age-${chimeFlight})*5.1;
+    float outwards=r-(age-${chimeFlight})*${waveRadius/waveDuration};
     float arrival=exp2(-2.2*sq(front));
     float wake=exp2(-3.5*sq(outwards))*smoothstep(.63,1.12,age);
     wave=(.52*arrival+.62*wake)*(1.-smoothstep(4.45,5.93,r));
     carry=min(1.,arrival+wake+(.48+.52*cos(3.3*age-3.6*r))*exp(-age*.85)*t);
   }
   if(figure+wave<.015)discard;
-  vec2 uv=mat2(.961,.277,-.277,.961)*worldPos.xz/4.6;
-  uv+=.039*sin(worldPos.zx*.53+worldPos.xz*vec2(.47,-.32));
-  float patina=texture2D(granite,uv).g;
-  float edge=smoothstep(.102,.292,patina);
-  float speckle=texture2D(granite,worldPos.xz*.82).g;
-  float worn=edge*(.4+.6*smoothstep(.12,.39,speckle));
-  vec3 lacquer=mix(vec3(.075,.104,.104),vec3(.66,.508,.264),worn);
+  // Engraving survives on raised stones. Gaps in the design follow the
+  // same joints that hold standing water instead of a second texture.
+  vec2 uv=streetChart(worldPos.xz);
+  vec4 tooling=texture2D(granite,uv);
+  float patina=tooling.a*1.25-.25;
+  float edge=smoothstep(.21,.53,patina);
+  float worn=edge*(.46+.54*smoothstep(.23,.46,1.-tooling.b));
+  vec3 lacquer=mix(vec3(.106,.138,.142),vec3(.67,.523,.279),worn);
+  lacquer*=.81+.45*smoothstep(.31,.63,tooling.g);
   vec3 color=vec3(1.,.56,.14);
   if(id==1) color=vec3(.33,.96,.75);
   if(id==2) color=vec3(.78,.57,1.);
   float flare=clamp(wave*edge+carry*figure,0.,1.);
-  float alpha=(.65*figure+.13*wave)*(.43+.57*edge);
+  float alpha=(.61*figure+.13*wave)*(.13+.87*edge);
   alpha=clamp(alpha+.51*flare,0.,1.)*(1.-smoothstep(16.,32.,d));
   gl_FragColor=vec4(mix(lacquer,color+.14,clamp(2.*flare,0.,1.)),alpha);
 }`
@@ -127,7 +132,7 @@ export class Meridian {
       attributes:['position'],uniforms:['world','viewProjection','cameraPosition','peal'],
       samplers:['granite'],needAlphaBlending:true,
     })
-    shader.setTexture('granite',new Texture(media('/art/paving.webp'),scene,false,true,Texture.TRILINEAR_SAMPLINGMODE))
+    shader.setTexture('granite',new Texture(media('/art/setts-relief.webp'),scene,false,true,Texture.TRILINEAR_SAMPLINGMODE))
     shader.disableDepthWrite=true
     this.floors=new Batch(CreateGround('inlaid stone',{},scene),shader,3)
     this.floors.mesh.alphaIndex=-1

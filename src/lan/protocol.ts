@@ -21,6 +21,9 @@ export interface Snapshot {
   crystals: Crystal[]
   orbs: Orb[]
   events: { tick: number; events: GameEvent[] }[]
+  // One 30 Hz packet covers two simulation steps. Recover the intervening
+  // pose and airborne shafts without sending all the scenery twice.
+  between?: { actors:Partial<Actor>[]; arrows:Arrow[] }
 }
 
 export type ClientMessage =

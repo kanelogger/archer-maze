@@ -2,6 +2,7 @@ import { CELL, POWER_KINDS, POWERS, SIZE, VISION } from '../config/balance'
 import { FogOfWar } from '../core/fogOfWar'
 import { STEP } from '../config/balance'
 import { bellCooldown } from '../core/Courtyard'
+import { pulseRadius, waveDelay } from '../core/BellWave'
 import type { GameSimulation } from '../core/GameSimulation'
 import type { Actor, Orb, Power, Vec2 } from '../core/types'
 import { center } from '../core/maze'
@@ -164,19 +165,26 @@ export class MinimapRenderer {
       this.floor.rect((i % SIZE) * CELL, Math.floor(i / SIZE) * CELL, CELL, CELL)
     }
     canvas.width = canvas.height = BUFFER_SIZE
-    this.ctx = canvas.getContext('2d')!
+    this.ctx = canvas.getContext('2d', { alpha: false })!
     // Draw in world coordinates. +Z points north and +X points east.
     const scale = BUFFER_SIZE / WORLD
     this.ctx.setTransform(scale, 0, 0, -scale, 0, BUFFER_SIZE)
     this.ctx.lineJoin = 'round'
   }
 
-  render(leader: Actor, expanded = false) {
+  render(leader: Actor, expanded = false, paint = true) {
+    const player = this.game.actors[0]
+    if (!paint) {
+      // The quiet HUD retains explored ground. Don't submit a hidden
+      // canvas or draw its markers until M or H makes it visible again.
+      this.fog.update(player)
+      this.lastTick = -1
+      return
+    }
     const scale = expanded ? 0.63 : 1
     if (this.lastTick === this.game.tick && scale === this.markerScale) return
     this.lastTick = this.game.tick
     this.markerScale = scale
-    const player = this.game.actors[0]
     this.fog.update(player)
     this.terrain(player)
     this.markers(player, leader)
@@ -186,17 +194,22 @@ export class MinimapRenderer {
     const ctx = this.ctx
     ctx.fillStyle = '#0a1423'
     ctx.fillRect(0, 0, WORLD, WORLD)
-    ctx.fillStyle = '#516781'
+    // Ink the common outer edge first. The open cells then cover all
+    // internal boundaries and retain one continuous walkable shape.
+    ctx.lineWidth = .38
+    ctx.strokeStyle = '#827969'
+    ctx.stroke(this.floor)
+    ctx.fillStyle = '#495a6b'
     ctx.fill(this.floor)
-    ctx.fillStyle = '#7990a8'
+    ctx.fillStyle = '#8194a0'
     for (const i of this.game.maze.open) {
       if (this.fog.explored[i]) ctx.fillRect((i % SIZE) * CELL, Math.floor(i / SIZE) * CELL, CELL, CELL)
     }
 
     const { x, z } = player
     const light = ctx.createRadialGradient(x, z, 0, x, z, VISION)
-    light.addColorStop(0, '#23968c')
-    light.addColorStop(1, '#216a78')
+    light.addColorStop(0, '#27877f')
+    light.addColorStop(1, '#275c68')
     ctx.beginPath()
     for (const p of this.fog.polygon) ctx.lineTo(p.x, p.z)
     ctx.closePath()
@@ -232,22 +245,24 @@ export class MinimapRenderer {
       ctx.fillStyle = '#182942'
       ctx.fill()
       ctx.strokeStyle = color
-      const elapsed=(this.game.tick-this.game.chimes.last[plaza])*STEP
+      const elapsed = (this.game.tick - this.game.chimes.last[plaza]) * STEP
       if (expanded) {
         ctx.lineWidth = 0.39
         ctx.stroke()
       }
-      if(elapsed<bellCooldown && (expanded || elapsed<4)){
+      const pulse = pulseRadius(elapsed)
+      if (elapsed >= 0 && elapsed < bellCooldown && (expanded || pulse || elapsed < waveDelay)) {
         ctx.save()
         ctx.beginPath()
-        if(elapsed<4){
-          const phase=elapsed%1
-          ctx.globalAlpha=1-phase
-          ctx.arc(point.x,point.z,3.9+4.8*phase,0,TURN)
-          ctx.lineWidth=expanded?.46:.9
-        }else{
-          ctx.arc(point.x,point.z,3.89,Math.PI/2,Math.PI/2-TURN*(elapsed/bellCooldown),true)
-          ctx.lineWidth=.38
+        if (pulse || elapsed < waveDelay) {
+          // The pre-strike rim is stationary. Only the live wave advances,
+          // at its actual world radius, beneath all arrows and contacts.
+          ctx.globalAlpha = pulse ? .85 : .35 + .55 * elapsed / waveDelay
+          ctx.arc(point.x, point.z, pulse || 3.89, 0, TURN)
+          ctx.lineWidth = expanded ? .34 : .73
+        } else {
+          ctx.arc(point.x, point.z, 3.89, Math.PI / 2, Math.PI / 2 - TURN * (elapsed / bellCooldown), true)
+          ctx.lineWidth = .38
         }
         ctx.stroke()
         ctx.restore()

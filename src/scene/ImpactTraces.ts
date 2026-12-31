@@ -42,6 +42,19 @@ void main(){
   float px=clamp(fwidth(q.x)+fwidth(q.y),.004,.29);
   float angle=atan(q.y,q.x+.00001);
   float grit=rand(floor(q*33.)+seed);
+  if(kind==3.) {
+    // Dust pressed into a damp heel, a worn waist and the separate ball
+    // of the boot. A shear in the launch direction scuffs the outer welt.
+    vec2 s=vec2(q.x+.21*(mark.b*2.-1.)*q.y,q.y);
+    float toe=length((s-vec2(.013,.32))*vec2(2.61,1.93));
+    float heel=length((s+vec2(0.,.52))*vec2(3.02,3.11));
+    float welt=abs(s.x-.059*sin(3.54*s.y))+.62*abs(s.y+.194);
+    float sole=1.-smoothstep(.69,.98+px,min(min(toe,heel),welt*3.7)+grit*.13);
+    float grooves=sin(s.y*47.+9.*abs(s.x)+seed);
+    float mud=sole*(.75+.24*grooves)*(.4+.6*grit);
+    gl_FragColor=vec4(vec3(.069,.073,.071)*(.82+.75*mark.r+.4*flash),mud*fade);
+    return;
+  }
   float flake=.036*sin(angle*5.+seed)+.042*sin(angle*8.-seed)+.021*sin(angle*13.+seed*2.);
   float r=length(q)+flake;
   float cone=1.-smoothstep(.15,.42+px,r+grit*.095);
@@ -84,6 +97,7 @@ export type Scar={
   surface:StrikeMaterial
   energy:number
   shear:number
+  boot?:number
 }
 
 export class ImpactTraces{
@@ -102,14 +116,18 @@ export class ImpactTraces{
     const eye=this.scene.activeCamera!.position
     const weather=weatherAt(t)
     this.marks.mat.setFloat('flash',weather.flash)
-    for (const {site,normal,time,surface,energy,shear} of scars){
+    for (const {site,normal,time,surface,energy,shear,boot} of scars){
       if(time>t||distanceSq(site,eye)>13*13)continue
       const offset=(eye.x-site.x)*normal.x+(eye.z-site.z)*normal.z
       if(offset<.07)continue
-      const kind=surface==='oak'?1:surface==='iron'?2:0
+      const kind=boot?3:surface==='oak'||surface==='shield'?1:surface==='iron'?2:0
       const yaw=Math.atan2(normal.x,normal.z)
-      const fade=.22+.77*Math.exp((time-t)*(.017+.137*weather.wet))
-      const diameter=(.11+.14*energy)*(kind===2?.59:1)
+      // Use the moisture at contact. A cleared shower must not bring
+      // back a scuff that was washed away several seconds earlier.
+      const fade=boot ? .96*Math.exp((time-t)*(.041+.174*weatherAt(time).rain))
+        : .22+.77*Math.exp((time-t)*(.017+.137*weather.wet))
+      if(fade<.012)continue
+      const diameter=boot?.36*boot:(.11+.14*energy)*(kind===2?.59:1)
       const seed=Math.floor((time*102.9+site.y*248.3)%255)
       let light=0
       for(const lamp of this.lamps){

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { BASE_HP, HEIGHT, JUMP_HEIGHT, MAX_CHARGE, STEP, WALL_HEIGHT } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
-import { displacement, plant, stepCooldown, stepReady, strideAt, stepLength, stepTicks } from '../core/Footing'
+import { displacement, plant, stepCooldown, stepReady, stepIndex, strideAt, stepLength, stepTicks } from '../core/Footing'
 import { createActor } from '../core/combat'
 import { cell, center } from '../core/maze'
 import { visibleFaces } from '../core/Courtyard'
@@ -46,7 +46,9 @@ it('integrates a measured step and keeps the draw, direction, speed budget and v
     expect(a.invulnerable).toBe(0)
     expect(a.z).toBeCloseTo(p.z,7)
     expect(a.charge).toBeCloseTo((i+1)*STEP,6)
-    expect(a.vx).toBeLessThan(20)
+    expect(stepIndex(a)).toBe(i)
+    expect(a.vx).toBeLessThan(26.1)
+    expect(a.vx*STEP).toBeLessThan(.44)
   }
   expect(a.x-p.x).toBeCloseTo(stepLength,6)
   expect(a.yaw).toBe(1.28)
@@ -144,5 +146,34 @@ it('full draw pushes proportional to mass unless armour absorbs all the damage',
     expect(a.z-p.z).toBeCloseTo(armor===3?0:-.67,5)
     expect(a.hp).toBe(BASE_HP-Math.max(0,2-armor))
     expect(a.stagger).toBe(0)
+  }
+})
+
+it('crosses a full lane, with a front-loaded peak and a smooth return to a run', () => {
+  const strides = Array.from({ length: stepTicks }, (_, k) => strideAt(k))
+  expect(strides.reduce((sum, x) => sum + x, 0)).toBeCloseTo(5.6, 8)
+  expect(stepTicks * STEP).toBeCloseTo(4 / 15, 8)
+  expect(strides[0] / STEP).toBeGreaterThan(18)
+  expect(strides.indexOf(Math.max(...strides))).toBeLessThan(stepTicks / 2)
+  expect(Math.max(...strides)).toBeLessThan(.44)
+  expect(strides.at(-1)! / STEP).toBeCloseTo(8.22, 1)
+  expect(stepIndex({})).toBe(-1)
+  expect(stepIndex({stepCooldown: stepCooldown - stepTicks * STEP})).toBe(-1)
+})
+
+it.each(['assassin', 'archer'] as const)('measures the same free step in eight directions, back and in the air for %s', role => {
+  for (let i = -1; i < 8; i++) {
+    const {g, a, b, p} = square(role)
+    b.hp = 0
+    b.respawn = 1
+    const angle = i < 0 ? Math.PI : Math.PI * i / 4
+    for (let tick = 0; tick < stepTicks; tick++) {
+      g.stepDuel([{ ...idle, evade: tick === 0, jump: tick === 0 && i % 2 !== 0,
+        move: i < 0 ? idle.move : {x: Math.sin(angle), z: Math.cos(angle)} }])
+    }
+    expect(a.x - p.x).toBeCloseTo(5.6 * Math.sin(angle), 6)
+    expect(a.z - p.z).toBeCloseTo(5.6 * Math.cos(angle), 6)
+    expect(a.y > 0).toBe(i % 2 !== 0)
+    expect(a.invulnerable).toBe(0)
   }
 })

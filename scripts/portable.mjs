@@ -17,7 +17,7 @@ const bundle = await build({
       handler: html => html
         .replace('/src/main.ts', '/src/lan/client.ts')
         .replace('<main id="home">', '<main id="home" hidden>')
-        .replace('Archer Maze .io', '局域网双人对战'),
+        .replace('Archer Maze .io', '局域网对战'),
     },
   }] : [],
   build: {
@@ -34,6 +34,10 @@ for (const folder of ['art', 'foley']) {
   for (const file of await readdir(resolve(root, 'public', folder))) {
     const path = '/' + folder + '/' + file
     if (!/\.(wav|webp)$/.test(file)) continue
+    // Keep the historical slab source in public/art for comparisons.
+    // The playable paving samples setts and setts-relief. The practice
+    // stills are only read by the solo menu.
+    if(path==='/art/paving.webp'||(lan&&path.startsWith('/art/drill-')))continue
     assets[path] = inline(
       file.endsWith('.wav') ? 'audio/wav' : 'image/webp',
       await readFile(resolve(root, 'public', folder, file)),

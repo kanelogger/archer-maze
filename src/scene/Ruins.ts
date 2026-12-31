@@ -13,11 +13,13 @@ import { visibleFaces, standards as bannerFaces, type Face } from '../core/Court
 import { forward, rng } from '../core/math'
 import type { Maze, Rng, Vec2, Vec3 } from '../core/types'
 import { Batch } from './Batch'
+import { linen } from './Standard'
 import { cullRuins } from './RuinsVisibility'
 import { lampGlass, lampMount } from './Air'
 import { buildLandmarks, type Landmark } from './Landmarks'
 import type { Lighting } from './Lighting'
 import { castleBearing, moonDirection } from './Sky'
+import { copingJoints, windrow } from './Stonework'
 
 type XYZ = [number, number, number]
 const turn = Math.PI * 2
@@ -44,16 +46,18 @@ function geometry(scene: Scene, name: string, positions: number[], indices: numb
 // arrises, so turning a block end-on also changes the silhouette. The bevel
 // varies in depth around the footprint to suggest a chipped upper corner.
 export function masonry(scene: Scene, name = 'masonry') {
-  // x, z, lower and upper shoulder heights, crown inset
+  // x, z, lower and upper shoulder heights, crown inset. The bearing
+  // faces extend almost to the arris. Deep, symmetric bevels on a tall
+  // corner block otherwise read as a stack of floating boulders.
   const outline = [
-    [-0.5, -0.36, -0.32, 0.435, 0.04],
-    [-0.491, 0.394, -0.41, 0.38, 0.061],
-    [-0.403, 0.5, -0.42, 0.458, 0.024],
-    [0.36, 0.491, -0.382, 0.332, 0.082],
-    [0.497, 0.294, -0.446, 0.198, 0.121],
-    [0.5, -0.413, -0.356, 0.386, 0.042],
-    [0.422, -0.5, -0.335, 0.425, 0.067],
-    [-0.371, -0.49, -0.429, 0.418, 0.024],
+    [-0.5, -0.454, -0.418, 0.477, 0.025],
+    [-0.496, 0.425, -0.471, 0.436, 0.037],
+    [-0.461, 0.5, -0.454, 0.481, 0.016],
+    [0.425, 0.494, -0.428, 0.387, 0.072],
+    [0.497, 0.411, -0.478, 0.342, 0.058],
+    [0.5, -0.466, -0.445, 0.461, 0.018],
+    [0.444, -0.5, -0.423, 0.458, 0.029],
+    [-0.435, -0.495, -0.468, 0.442, 0.021],
   ]
   const positions: number[] = [],
     indices: number[] = [],
@@ -71,10 +75,10 @@ export function masonry(scene: Scene, name = 'masonry') {
   const lower = outline.map(([x, z, lo]): XYZ => [x, lo, z])
   const upper = outline.map(([x, z, , hi]): XYZ => [x, hi, z])
   const cap = (height: number) => [0, 2, 4, 6].map((i): XYZ => {
-    const [x, z, lo, , wear] = outline[i]
+    const [, , lo, , wear] = outline[i]
     const [x2, z2] = outline[(i + 7) % 8]
-    const inset = height > 0 ? 0.5 - wear : 0.365 - lo * 0.26
-    return [(x + x2) * inset, height, (z + z2) * inset]
+    const inset = height > 0 ? 0.5 - wear : 0.407 - lo * 0.16
+    return [Math.sign(x2) * inset, height, Math.sign(z2) * inset]
   })
   const base = cap(-0.5)
   const crown = cap(0.5)
@@ -92,6 +96,41 @@ export function masonry(scene: Scene, name = 'masonry') {
   return geometry(scene, name, positions, indices, uvs)
 }
 
+// The many narrow ribs of the arcade are dressed on two faces. Keep
+// the chips at the front and back of each stone, with flat bearing
+// surfaces in between. 28 triangles instead of a rubble block's 44.
+export function dressedStone(scene: Scene) {
+  const positions: number[] = [], indices: number[] = [], uvs: number[] = []
+  const quad = (a: XYZ, b: XYZ, c: XYZ, d: XYZ) => {
+    const k = positions.length / 3
+    for (const p of [a, b, c, d]) {
+      positions.push(...p)
+      uvs.push(p[0] + .5, p[1] + .5)
+    }
+    indices.push(k, k + 1, k + 2, k, k + 2, k + 3)
+  }
+  // Clockwise around the outward-facing cut. Give each corner a
+  // separate loss of width, height and depth on either face.
+  const rings: XYZ[][] = [
+    [[-.441,-.457,-.5],[.462,-.475,-.5],[.426,.413,-.494],[-.471,.476,-.5]],
+    [[-.499,-.5,-.43],[.493,-.498,-.442],[.5,.498,-.37],[-.5,.49,-.45]],
+    [[-.493,-.491,.419],[.5,-.5,.353],[.492,.495,.433],[-.498,.5,.387]],
+    [[-.474,-.441,.5],[.427,-.399,.493],[.466,.474,.499],[-.432,.427,.5]],
+  ]
+  const [a,b,c,d] = rings[0]
+  const [e,f,g,h] = rings[3]
+  quad(a, b, c, d)
+  quad(e, h, g, f)
+  for (let k = 1; k < rings.length; k++) {
+    const lo = rings[k - 1], hi = rings[k]
+    for (let i = 0; i < 4; i++) {
+      const next = (i + 1) % 4
+      quad(lo[i], hi[i], hi[next], lo[next])
+    }
+  }
+  return geometry(scene, 'abbey limestone', positions, indices, uvs)
+}
+
 // Build strips with their fronts facing local +Z, including continuous UVs.
 export function drape(
   scene: Scene,
@@ -99,7 +138,6 @@ export function drape(
   cols: number,
   rows: number,
   sample: (u: number, v: number) => XYZ,
-  detail?: (positions: number[], indices: number[], uvs: number[]) => void,
 ) {
   const positions: number[] = [],
     indices: number[] = [],
@@ -114,7 +152,6 @@ export function drape(
       if (i < cols && j < rows) indices.push(k, k + cols + 1, k + 1, k + 1, k + cols + 1, k + cols + 2)
     }
   }
-  detail?.(positions, indices, uvs)
   return geometry(scene, name, positions, indices, uvs)
 }
 
@@ -126,51 +163,81 @@ export function vineSurface(u: number, v: number): XYZ {
   return [u - 0.5, v - 0.5, drape + ripple]
 }
 
-// A few leaves fold out individually. Trace the actual leaf around its
-// central vein in ivy.webp, sharing its atlas, shadow pass and draw call.
-function ivySprigs(positions: number[], indices: number[], uvs: number[]) {
-  const outline = [
-    [681, 184],
-    [605, 159],
-    [640, 134],
-    [684, 164],
-    [716, 129],
-    [775, 159],
-    [790, 202],
-    [751, 207],
-    [707, 301],
-    [653, 247],
-    [644, 208],
-    [606, 213],
-  ]
-  for (const [baseU, baseV, scale, tilt] of [
-    [0.098, 0.68, 0.86, -0.54],
-    [0.25, 0.62, 0.78, 0.37],
-    [0.48, 0.78, 1.01, -0.35],
-    [0.68, 0.72, 0.91, 0.16],
-    [0.862, 0.53, 0.76, -0.4],
-    [0.918, 0.35, 0.63, 0.63],
-  ]) {
-    const first = positions.length / 3
-    const root = vineSurface(baseU, baseV)[2]
-    for (let i = 0; i < outline.length; i++) {
-      const [x, y] = outline[i]
-      const dx = ((x - 684) / 1774) * scale
-      const dy = ((164 - y) / 1774) * scale
-      const u = baseU + dx * Math.cos(tilt) - dy * Math.sin(tilt)
-      const v = baseV + 2 * (dx * Math.sin(tilt) + dy * Math.cos(tilt))
-      const fold = i === 0 ? 0.043 : 0.008 - dy * 0.56 + dx * tilt
-      positions.push(u - 0.5, v - 0.5, Math.min(0.186, root + fold))
-      uvs.push(x / 1774, 1 - y / 887)
-      if (i) indices.push(first, first + i, first + (i === outline.length - 1 ? 1 : i + 1))
+// A woody runner at the coping feeds two ranks of leaves and three
+// trailing stems. Each leaf uses the full ivy quadrant of botanicals.webp.
+// Its petiole starts exactly at a node on the stem, even after mirroring.
+function climbingIvy(scene: Scene) {
+  const p: number[] = [], indices: number[] = [], uv: number[] = []
+  const grow = rng(0x53d24)
+  const pair = (k: number) => indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3)
+  function blade(node: XYZ, length: number, tilt: number, out: number, folded = true) {
+    const [u, v, z] = node
+    const start = p.length / 3
+    const sn = Math.sin(tilt), cs = Math.cos(tilt)
+    const curl = folded ? .083 + grow() * .119 : 0
+    const roll = (grow() - .5) * .384
+    const width = length * (.648 + .456 * grow())
+    const mirror = grow() < .5 ? -1 : 1
+    for (const x of folded ? [-.5, 0, .5] : [-.5, .5]) {
+      for (const y of [0, 1]) {
+        const across = (x - .025 * mirror) * width
+        const down = (y - .052) * length
+        const lift = down * out + across * roll - length * 4 * curl * x * x
+        p.push(u + cs * across + sn * down, .5 - v - 2 * (cs * down - sn * across), Math.min(.133, z + lift))
+        uv.push(x * mirror + .5, y)
+      }
+    }
+    pair(start)
+    if (folded) pair(start + 2)
+  }
+  function stem(nodes: XYZ[], thick: number) {
+    // A continuous, tapering ribbon. Bisect each bend so the cut ends
+    // of consecutive segments cannot separate above the coping.
+    for (let i = 0; i < nodes.length; i++) {
+      const [x, v, z] = nodes[i]
+      const a = nodes[Math.max(0, i - 1)], b = nodes[Math.min(i + 1, nodes.length - 1)]
+      const dx = b[0] - a[0], dy = (b[1] - a[1]) * .5
+      const r = thick * (1 - .41 * i / nodes.length) / Math.hypot(dx, dy)
+      const k = p.length / 3
+      for (const side of [-1, 1]) {
+        p.push(x + side * dy * r, .5 - v + side * 2 * dx * r, z)
+        // Petiole centre in the original 627 px square, y=1189..1211.
+        uv.push(.528 + side * .005, i % 2 ? .069 : .101)
+      }
+      if (i) pair(k - 2)
     }
   }
-}
-
-// Both linen and embroidery follow the folds of the same hanging standard.
-function linen(u: number, v: number): XYZ {
-  const hem = 0.19 * Math.abs(u * 2 - 1) + 0.026 * Math.sin(47 * u) + 0.012 * Math.sin(99 * u)
-  return [u - 0.5, v - 0.5 + (1 - v) * hem, 0.012 * Math.cos(u * 23 + v * 1.5) + 0.018 * Math.sin(11 * u)]
+  const nodes: XYZ[] = []
+  for (let i = 0; i < 12; i++) {
+    const u = (i + .5 + .42 * (grow() - .5)) / 12 - .5
+    const v = .173 + .054 * Math.sin(i * 1.78) + .066 * (grow() - .5)
+    const node: XYZ = [u, v, .114 + .007 * Math.cos(i * 1.93)]
+    nodes.push(node)
+    const tilt = (grow() < .5 ? -1 : 1) * (.36 + .91 * grow())
+    // Keep the folded profile on exposed blades. The shaded rank lies
+    // flatter against the masonry and needs only a single pair of facets.
+    blade(node, .069 + .042 * grow(), tilt, .24)
+    blade(node, .09 + .046 * grow(), -tilt * .76, -.19, false)
+  }
+  stem(nodes, .00267)
+  for (const [root, dir, count] of [[1, 1, 5], [6, -1, 3], [10, 1, 4]]) {
+    let node = nodes[root]
+    const trail = [node]
+    for (let i = 0; i < count; i++) {
+      const left = i % 2 ? 1 : -1
+      const size = (.074 + .026 * grow()) * (1 - i * .074)
+      const next: XYZ = [
+        node[0] + .029 * Math.sin(2.4 * i + root) + dir * .008,
+        node[1] + .111 + .042 * grow(),
+        node[2] - .008 - .006 * grow(),
+      ]
+      trail.push(next)
+      blade(next, size, left * (.32 + grow() * .75), .21 + .334 * grow())
+      node = next
+    }
+    stem(trail, .00218)
+  }
+  return geometry(scene, 'ivy', p, indices, uv)
 }
 
 // Sample the triangulated cloth rather than the ideal continuous ripple.
@@ -346,7 +413,9 @@ function pebble(scene: Scene, name: string) {
       next = 6 + ((j + 1) % 3)
     indices.push(i, i + 1, top, i + 1, (i + 2) % 6, next, i + 1, next, top)
   }
-  for (let j = 2; j < 6; j++) indices.push(j, j - 1, 0)
+  // The gravel's bottom fan lies below the supporting slab. The moss
+  // can wrap around an exposed arris, so retain its underside.
+  if (name !== 'gravel') for (let j = 2; j < 6; j++) indices.push(j, j - 1, 0)
   return geometry(scene, name, vertices, indices, uvs)
 }
 
@@ -440,19 +509,20 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
     leaf = light.surface('leaf')
   const iron = light.surface('iron'),
     brass = light.surface('brass')
-  const walls = new Batch(CreateBox('walls', {}, scene), light.surface('wall'), 256)
+  const walls = new Batch(CreateBox('walls', {}, scene), light.surface('wall'), 192)
   const wallIndex = new Uint16Array(maze.walls.length)
   const fixtures = new Float32Array((maze.walls.length - maze.open.length) * 4)
-  const stones = new Batch(masonry(scene), edge, 5120)
-  const gravel = new Batch(pebble(scene, 'gravel'), edge, 4352)
-  const green = new Batch(pebble(scene, 'moss'), leaf, 4352)
-  const tufts = new Batch(grass(scene, random), leaf, 2048)
-  const ivy = new Batch(drape(scene, 'ivy', 10, 5, vineSurface, ivySprigs), light.surface('ivy'), 512)
+  const stones = new Batch(masonry(scene), edge, 4864)
+  const gravel = new Batch(pebble(scene, 'gravel'), edge, 4864)
+  const green = new Batch(pebble(scene, 'moss'), leaf, 4256)
+  const tufts = new Batch(grass(scene, random), leaf, 1536)
+  const ivy = new Batch(climbingIvy(scene), light.surface('foliage'), 480)
+  ivy.slot = 4
   const cloth = light.surface('banner')
-  const flags = new Batch(drape(scene, 'flags', 32, 7, linen), cloth)
+  const flags = new Batch(drape(scene, 'flags', 32, 7, linen), cloth, 16)
   const stitching = maze.plazas.map((_, i) => new Batch(embroidery(scene, i), cloth, 4))
-  const oak = new Batch(CreateBox('lantern oak', {}, scene), light.surface('wood'), 256)
-  const cage = new Batch(CreateBox('lantern iron', {}, scene), iron, 3328)
+  const oak = new Batch(CreateBox('lantern oak', {}, scene), light.surface('wood'), 128)
+  const cage = new Batch(CreateBox('lantern iron', {}, scene), iron, 2880)
   const rivets = new Batch(
     CreateCylinder('lantern brass', { height: 1, tessellation: 9 }, scene),
     brass,
@@ -461,17 +531,17 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
   const roofs = new Batch(
     CreateCylinder('lantern hood', { height: 1, diameterTop: 0.26, tessellation: 16 }, scene),
     iron,
-    128,
+    192,
   )
   const rings = new Batch(
     CreateTorus('hangers', { diameter: 0.073, thickness: 0.012, tessellation: 7 }, scene),
     brass,
-    128,
+    96,
   )
   const bulbs = new Batch(
     CreateCylinder('lamps', { height: 1, tessellation: 24 }, scene),
     lampGlass(scene),
-    128,
+    96,
   )
 
   // Every lantern stays within the shoulder camera's safety margin. The
@@ -485,7 +555,9 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
     fixtures[4 * wallIndex[wall] + side] = Math.round((u + CELL / 2) * 1000) * 4096 + Math.round(y * 1000)
     const q = spin(yaw, 0, 0)
     const at = (dy: number, d = 0.119) => point(u, y + dy, d)
-    light.lamps.push(at(0, lampMount.emitterDepth))
+    const probe=at(0,lampMount.emitterDepth)
+    light.lanterns?.register(probe,4*wallIndex[wall]+side)
+    light.lamps.push(probe)
     oak.add(at(lampMount.rise, 0.017), lampMount.width, lampMount.height, 0.053, 0x472d22, q)
     cage.add(at(0.371, 0.095), 0.041, 0.034, 0.19, darkIron, q)
     cage.link(at(0.294, 0.031), at(0.371, 0.112), 0.026, darkIron)
@@ -494,7 +566,7 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
     rivets.add(at(0.302), 0.056, 0.036, 0.056, burnished, q)
     roofs.add(at(-0.224), 0.194, 0.082, 0.194, darkIron, spin(yaw, Math.PI, 0))
     rivets.add(at(-0.271), 0.047, 0.039, 0.047, burnished, q)
-    bulbs.add(at(0), 0.151, 0.329, 0.151, white, q)
+    bulbs.add(at(0,lampMount.glassDepth), 2*lampMount.glassRadius, lampMount.glassHeight, 2*lampMount.glassRadius, white, q)
     rivets.add(at(0.214), 0.179, 0.009, 0.179, burnished, q)
     rivets.add(at(-0.216), 0.149, 0.009, 0.149, burnished, q)
     for (const sign of [-1, 1]) {
@@ -560,9 +632,12 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
       (x * castle.x + z * castle.z > 0 && Math.abs(x * castle.z - z * castle.x - 0.85) < 2.2)
     )
   }
+  let bannerIndex=0
   function monument({ wall, point, plaza, yaw }: Face) {
     const q = spin(yaw, 0, 0)
     const origin = point(0, 2.42, 0.078)
+    // Same stable face order as the simulation's bronze plates.
+    flags.slot=stitching[plaza].slot=2+bannerIndex++
     flags.add(origin, 0.89, 1.84, 1, standards[plaza], q)
     stitching[plaza].add(origin, 0.89, 1.84, 1, 0xc9a36a, q)
     oak.add(point(0, 3.35, 0.08), 1.11, 0.054, 0.06, timber, q)
@@ -606,6 +681,7 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
   const sites = new Set<string>()
   const greens = [0x568148, 0x487246, 0x6f923d, 0x608146, 0x3f6045]
   const ledgeMoss = [0x24392c, 0x32462d, 0x263725, 0x334634, 0x394a2b]
+  const lichen = [0x687957, 0x536947, 0x667854, 0x5c7055, 0x74815a]
   const ivyTints = [0x98af89, 0x97986f, 0x819976, 0xb1ad89]
   const dressing = rng(seed ^ 0xbf57)
   const greenTint = () => greens[Math.floor(random() * greens.length)]
@@ -656,20 +732,22 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
     }
   }
   function quoin({ point, yaw }: Face, side: number, wear: Rng) {
-    const tilt = () => (wear() - 0.5) * 0.043
-    let lower = 0.152
+    const tilt = () => (wear() - 0.5) * 0.025
+    // The low course carries both returns down to the paving. The
+    // coping stones butt into a solid header at the opposite end.
+    let lower = -0.014
     for (let row = 0; row < beds.length; row++) {
       const upper = beds[row] + (wear() - 0.5) * 0.037
       // Alternate header and stretcher. Both exposed faces use the same
       // solid, eliminating the double joint where two veneers would meet.
-      const short = 0.354 + wear() * 0.131,
-        long = 0.643 + wear() * 0.21
+      const short = 0.407 + wear() * 0.139,
+        long = 0.651 + wear() * 0.223
       const width = row % 2 ? long : short,
         depth = row % 2 ? short : long
-      const proud = 0.045 + wear() * 0.024
+      const proud = 0.046 + wear() * 0.018
       const p = point(side * (CELL / 2 - width / 2 + proud), (lower + upper) / 2, proud - depth / 2)
       const q = spin(yaw + (wear() < 0.5 ? Math.PI : 0) + tilt(), tilt(), tilt())
-      stones.add(p, width, upper - lower - 0.009, depth, patina[Math.floor(wear() * patina.length)], q)
+      stones.add(p, width, upper - lower + 0.017, depth, patina[Math.floor(wear() * patina.length)], q)
       // Scatter small cushions along the mortar bed. Use the same two wear
       // samples for spread and seed, keeping the next stone independent.
       if (wear() < 0.4) {
@@ -700,7 +778,7 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
     stones.add(
       point(u, (lower + top) / 2, -corner + depth / 2),
       depth,
-      top - lower,
+      top - lower + 0.015,
       depth,
       0xd7dedb,
       spin(yaw + (Math.floor(wear() * 4) * Math.PI) / 2, tilt(), tilt()),
@@ -788,7 +866,9 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
         const rise = clear ? 0 : 0.092 * wear() + (j === ridge ? 0.043 : 0)
         const h = broken ? 0.138 + wear() * 0.052 : height + rise
         const top = H - 0.202 + h
-        const q = spin(yaw + (wear() < 0.5 ? Math.PI : 0), pitch, roll * (broken ? 4 : 1.85))
+        const reverse = wear() < .5
+        const tilt = roll * (broken ? 4 : 1.85)
+        const q = spin(yaw + (reverse ? Math.PI : 0), pitch, tilt)
         stones.add(
           point(u, top - h / 2, -0.028),
           width - 0.014,
@@ -839,23 +919,40 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
           )
         }
         if (random() < 0.66) {
-          green.add(
-            point(u, Math.max(H, top) + 0.006, 0.016),
-            width * 0.72,
-            0.082 * random() + 0.038,
-            0.17,
-            greenTint(),
-            q,
-          )
+          const height = .017 + .02 * random()
+          const shade = lichen[Math.floor(random() * lichen.length)]
+          // Limit growth to small runs in the chips along the outward
+          // lip. Isolated, broad polygons on flat stone look like holes.
+          const bud = rng(Math.imul(face.wall, 0xa41d3) ^ Math.imul(face.cell, 0x9361) ^ j)
+          if (bud() < .418) {
+            const span = width * (.189 + .164 * bud())
+            const count = bud() < .72 ? 2 : 3
+            const mid = u + (bud() - .5) * width * .53
+            // Intersect the upper face after its pitch and roll. One
+            // broken slab can tilt far enough to leave a clump airborne.
+            const sign = reverse ? -1 : 1
+            const surface = top + .5 * h * (1 / (Math.cos(pitch) * Math.cos(tilt)) - 1)
+            for (let i = 0; i < count; i++) {
+              const x = mid + ((i + .5) / count - .5) * span
+              const d = .034 + .035 * bud()
+              const y = surface + sign * ((x - u) * Math.tan(tilt) / Math.cos(pitch) - (d + .028) * Math.tan(pitch))
+              green.add(point(x, y + .001, d), span / count * (1.04 + .41 * bud()),
+                height * (.71 + .53 * bud()), .037 + .079 * bud(), shade,
+                spin(yaw + .62 * (bud() - .5), -.068, sign * tilt))
+            }
+          }
         }
       }
     }
     const curtains = random() < 0.22 ? 0 : random() < 0.53 ? 1 : 2
     for (let k = 0; k < curtains; k++) {
-      const width = 0.89 + random() * 1.42
+      // Preserve the original reserve around a standard. The actual
+      // shoots occupy less than this plan so a passing lens stays clear.
+      const reserve = 0.89 + random() * 1.42
+      const width = 0.83 + (reserve - .89) * .716
       const h = width * (0.37 + random() * 0.19)
-      const u = (k ? 1 : -1) * (0.5 + (random() * (CELL - width - 1)) / 2)
-      if (banner && Math.abs(u) - width / 2 < 0.38) continue
+      const u = (k ? 1 : -1) * (0.5 + (random() * (CELL - reserve - 1)) / 2)
+      if (banner && Math.abs(u) - reserve / 2 < 0.38) continue
       ivy.add(
         point(u, H + 0.078 - h / 2, random() * 0.019),
         dressing() < 0.5 ? width : -width,
@@ -865,6 +962,7 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
         spin(yaw, 0, (random() - 0.5) * 0.068),
       )
     }
+    const drift = windrow(maze, face, seed)
     for (let j = 0; j < 4; j++) {
       const u = (random() - 0.5) * 4.05
       if (random() < 0.72) {
@@ -876,18 +974,66 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
           greenTint(),
           spin(yaw + random() * turn, 0, 0),
         )
-        green.add(point(u, 0.011, 0.102), 0.14 + 0.25 * random(), 0.05, 0.15, greenTint(), spin(yaw, 0.07, 0))
+        green.add(point(u, 0.011, 0.102), 0.14 + 0.25 * random(), 0.05, 0.15 + 0.149 * baseWear(),
+          greenTint(), spin(yaw, 0.07, 0))
       }
       for (let k = 0; k < 2; k++) {
         const size = 0.034 + random() * 0.108
+        const x = u + 0.18 * random()
+        const q = spin(yaw + turn * random(), random() * 0.22, 0.076)
+        // The larger flakes lie at the heel, finer ones travel further.
+        // Redistribute half of the stones along each accumulated bank.
+        if (drift && k) {
+          const t = (j + baseWear()) / 4
+          const width = (0.18 + 0.146 * baseWear()) * (1 - 0.8 * t)
+          const d = 0.153 + drift.breadth * (0.37 + t) * baseWear()
+          const at = drift.u - drift.side * t * t * drift.length
+          gravel.add(point(at, width * 0.054, d), width, width * 0.411, width * 0.713,
+            patina[Math.floor(baseWear() * patina.length)], q)
+          continue
+        }
         gravel.add(
-          point(u + 0.18 * random(), 0.07 * size, 0.156),
+          point(x, 0.054 * size, 0.126 + 0.412 * baseWear() ** 3),
           size,
           0.46 * size,
           0.68 * size,
-          0xc4ccc6,
-          spin(yaw + random(), random() * 0.46, 0.16),
+          baseWear() < 0.58 ? 0x97a0a3 : 0xb1b5a2,
+          q,
         )
+      }
+    }
+    if (drift) {
+      const { u, side, breadth } = drift
+      green.add(point(u, 0.009, 0.138), 0.38 + breadth, 0.066, 0.38,
+        ledgeMoss[Math.floor(baseWear() * ledgeMoss.length)], spin(yaw - 0.25 * side, 0.018, 0.025))
+      const width = 0.213 + 0.116 * baseWear()
+      gravel.add(point(u + side * 0.167, 0.023, 0.225), width, width * 0.537, width * 0.71,
+        0x878b83, spin(yaw + side * 0.52, 0.079, -0.12))
+    }
+  }
+  for (const { f, key, u, setback, direction, size, worn } of copingJoints(faces, seed)) {
+    const wear = rng(key ^ 0xe8362)
+    const sheltered = wear() < .67
+    const pitch = f.yaw - direction
+    const chips = worn ? 6 : 3
+    for (let j = 0; j < chips; j++) {
+      const x = u + (worn ? .77 : .266) * (wear() - .5)
+      const depth = -setback + size * ((worn ? 1.4 : .89) * ((j + wear()) / chips - .5))
+      const reach = (.063 + wear() * (worn ? .356 : .15)) * size
+      gravel.add(f.point(x, H + .008, depth), reach, reach * .716, reach * .83,
+        patina[Math.floor(wear() * patina.length)], spin(pitch + wear() * turn, .102, wear() * .121))
+    }
+    if (sheltered) {
+      const spread = (worn ? 1.71 : 1.08) * size
+      green.add(f.point(u, H + .009, -setback), .72*spread, .105, 1.07*spread,
+        ledgeMoss[Math.floor(wear()*ledgeMoss.length)], spin(pitch, .025, .046))
+      const roots = worn ? 4 : 2
+      for (let i = 0; i < roots; i++) {
+        const x = u + spread * .42 * (wear() - .5)
+        const z = -setback + spread * ((i + wear()) / roots - .5) * .79
+        const h = (.12 + .253 * wear()) * size
+        tufts.add(f.point(x, H-.009, z), h * 1.72, h, h * 1.12,
+          wear() > .58 ? 0x857553 : 0x526344, spin(pitch + turn * wear(), .234, -.136))
       }
     }
   }
@@ -909,9 +1055,10 @@ export function buildRuins(scene: Scene, maze: Maze, glow: GlowLayer, seed: numb
     ivy,
   ]) {
     batch.flush()
-    if (batch === walls) walls.mesh.thinInstanceSetBuffer('fixtures', fixtures, 4, true)
+    if (batch === walls) walls.mesh.thinInstanceSetBuffer('fixtures', fixtures, 4, false)
     light.cast(batch.mesh)
   }
+  light.lanterns?.bind(walls.mesh,fixtures,bulbs.staticInstances())
   for (const batch of [walls, stones, oak, cage, flags, bulbs]) glow.addIncludedOnlyMesh(batch.mesh)
   cullRuins(scene, maze, light, [stones, gravel, green, tufts, ivy, cage, rivets, roofs, rings])
 }

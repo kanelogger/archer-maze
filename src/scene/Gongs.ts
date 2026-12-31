@@ -1,7 +1,7 @@
 import type { Scene } from '@babylonjs/core/scene'
 import { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
-import { Quaternion } from '@babylonjs/core/Maths/math.vector'
+import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import type { GameSimulation } from '../core/GameSimulation'
@@ -13,7 +13,6 @@ import { Batch, material } from './Batch'
 import type { Lighting } from './Lighting'
 
 const turn = 2 * Math.PI
-const spin = Quaternion.RotationYawPitchRoll
 
 // Revolve the lip, dished brass, raised boss and two chased grooves as
 // one piece. Measured in metres, with the centre boss on the collision face.
@@ -50,6 +49,11 @@ function vessel(scene: Scene) {
 }
 
 export class Gongs {
+  // A batch copies its pose immediately. Preserve the plate rotation
+  // separately while submitting the many individual ticks around it.
+  private readonly body = new Quaternion()
+  private readonly accent = new Quaternion()
+  private readonly point = new Vector3()
   private readonly plates
   private readonly metal
   private readonly inlay
@@ -90,12 +94,14 @@ export class Gongs {
       const wobble = .032 * amp * Math.sin(29.1*age)
       const yaw=g.yaw+wobble
       const nx=Math.sin(yaw),nz=Math.cos(yaw)
-      const point=(u: number,v: number,d: number) => ({
-        x:g.x+u*nz+nx*(d+swing*v), y:g.y+v, z:g.z-u*nx+nz*(d+swing*v),
-      })
+      const point=(u: number,v: number,d: number) => this.point.set(
+        g.x+u*nz+nx*(d+swing*v), g.y+v, g.z-u*nx+nz*(d+swing*v),
+      )
+      const spin=(yaw: number, tilt: number, roll: number) =>
+        Quaternion.RotationYawPitchRollToRef(yaw, tilt, roll, this.accent)
       const available=chimes.available(g.plaza,tick)
       const progress = clamp((t-chimes.last[g.plaza]*STEP)/bellCooldown,0,1)
-      const q=spin(yaw,swing,0)
+      const q=Quaternion.RotationYawPitchRollToRef(yaw,swing,0,this.body)
       this.plates.add(g,1,1,1,available ? 0xc18b48 : 0x705e41,q)
       for(const s of [-1,1]){
         this.metal.add(point(.284*s,.392,-.05),.041,.236,.057,0x66513b,spin(yaw,0,-s*.153))

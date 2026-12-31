@@ -78,11 +78,11 @@ export class ReplayStage {
       this.camera.minZ=.042
       this.camera.maxZ=220
       this.scene.activeCamera=this.camera
-      const p = reel.get(reel.last).actors[0]
+      const actors=reel.get(reel.last).actors,p=actors[0]
       this.model=new Negative(seed,false,p.role)
       this.pose=new Presentation(this.model.actors)
       this.world=new WorldScene(this.scene,this.model,seed,false,true,quality)
-      this.lens=portrait(this.model.maze,p)
+      this.lens=portrait(this.model.maze,p,false,actors)
       this.flight=reel.lastFlight()
     } catch (error) {
       this.scene.dispose()
@@ -125,8 +125,8 @@ export class ReplayStage {
         this.lens=other
       return f.first
     }
-    const p=this.reel.get(Math.round(at)).actors[0]
-    this.lens=portrait(this.model.maze,p,shot==='portrait')
+    const actors=this.reel.get(Math.round(at)).actors
+    this.lens=portrait(this.model.maze,actors[0],shot==='portrait',actors)
     return at
   }
 
@@ -166,7 +166,7 @@ export class ReplayStage {
     const pose=this.pose.sample(alpha), p=pose[0]
     let lens=this.lens
     const height=p.height*(p.hp?.58:.31)
-    this.target.set(p.x,clamp(height+lens.lift,.22,3.18),p.z)
+    this.target.set(p.x,p.y+clamp(height+lens.lift,.22,3.18),p.z)
     let shaft
     if(this.edit){
       const view=this.edit.camera(t,p)

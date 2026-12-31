@@ -20,17 +20,29 @@ uniform int poolActors;
 varying vec4 timber;
 #endif
 uniform vec3 wind; // x,z in m/s, y is gust strength
+#ifdef BANNER
+uniform sampler2D warpGrid;
+varying vec2 clothUV;
+vec3 warp(vec2 p,float slot) {
+  vec2 pt=(vec2(.5,.5+slot*8.)+clamp(p,0.,1.)*vec2(4.,7.))/vec2(10.,96.);
+  vec3 hi=textureLod(warpGrid,pt,0.).rgb;
+  vec3 lo=textureLod(warpGrid,pt+vec2(.5,0.),0.).rgb;
+  return (hi+lo/256.)*(255./256.)-.5;
+}
+#endif
 #ifdef BRASS
 varying float struckBronze;
 #endif
 uniform float cutHeight[8];
 #ifdef WALL
-attribute vec4 fixtures;
+attribute vec4 fixtures, dressing;
+varying vec3 panel;
 uniform vec4 mount;
 varying vec4 fixtureLight;
 #endif
 #ifdef CLOAK
 uniform vec4 figures[8];
+uniform float elevation[8];
 uniform float quivers[8];
 varying vec4 fittings;
 #endif
@@ -39,7 +51,8 @@ uniform float sightFade[8];
 varying float foreground;
 #endif
 #ifdef SKIN
-uniform float blink[8];
+uniform float blink[8], dazzle[8];
+varying float irisResponse;
 uniform vec4 glance[8];
 varying vec4 eyeBasis;
 varying vec4 irisColor;
@@ -88,8 +101,30 @@ void main(){
     seed+=dot(seed,seed.yzx+33.33);
     float cropId=fract((seed.x+seed.y)*seed.z);
     vec4 tile=blocks[int(floor(cropId*16.))]/vec4(1100.,550.,1100.,550.);
-    vec2 localFace=abs(normal.y)>.6?position.xz:vec2(abs(normal.z)>.5?position.x:position.z,position.y);
-    tc=vec2(tile.x,1.-tile.y)+tile.zw*localFace*.92;
+    // Cut a whole block from one oblique stone plane. All three axes have
+    // unit length in that plane. Share the cut at face changes, except
+    // on a chamfer almost parallel to the cut's projection direction.
+    vec3 size=vec3(length(finalWorld[0].xyz),length(finalWorld[1].xyz),length(finalWorld[2].xyz));
+    vec3 p=position*size;
+    float turn=cropId>.5?1.:-1.;
+    p.z*=turn;
+    vec3 local=normalize(normal/max(size,vec3(.0001)));
+    // A 45 degree quoin can otherwise collapse to a single scanline.
+    if(abs(dot(local,vec3(-1.,1.,turn)))<.33){
+      if(abs(local.x)>.55)p.x=-p.x;
+      else if(abs(local.z)>.55)p.z=-p.z;
+      else p.y=-p.y;
+    }
+    vec2 cut=vec2(.8660254*(p.x+p.z),p.y+.5*(p.x-p.z));
+    vec2 extent=vec2(.8660254*(size.x+size.z),size.y+.5*(size.x+size.z));
+    // The scan is twice as wide as it is tall. Rotate tall cuts to use
+    // more of the surveyed stone, preserving metric grain on a thin rib.
+    if((extent.y>extent.x)!=(tile.w>tile.z*2.)){
+      extent=extent.yx;
+      cut=vec2(cut.y,-cut.x);
+    }
+    vec2 fit=tile.zw*vec2(2.,1.)/max(extent,vec2(.0001));
+    tc=vec2(tile.x,1.-tile.y)+cut*vec2(.5,1.)*(.926*min(fit.x,fit.y));
   #endif
   float tag=1.;
   tint = vec3(1.);
@@ -133,7 +168,7 @@ void main(){
         if(abs(normal.y)>.98 && span.y<span.x && span.x<.15)
           forge=vec4(position.xz,span.x,1.);
       #else
-        if(abs(normal.z)>.98 && (span.x>.12 || (span.x>.038 && span.y>.14)))forge=vec4(position.xy,span);
+        if(uv.x<7.9 && abs(normal.z)>.98 && (span.x>.12 || (span.x>.038 && span.y>.14)))forge=vec4(position.xy,span);
       #endif
     }
   #endif
@@ -166,6 +201,7 @@ void main(){
     float side=sign(position.x), x=abs(position.x);
     eyeBasis=vec4((position.xy-vec2(side*.035,.0066))*1000.,gaze.xy);
     irisColor=irises[actor];
+    irisResponse=dazzle[actor];
     if(uv.x>1.5){
       if(uv.x>3.5){
         localPosition.y+=color.a*closed;
@@ -210,6 +246,9 @@ void main(){
     vec2 axis=normal.xz;
     vec2 lamp=finalWorld[3].xz+axis*(2.25+mount.w)+vec2(axis.y,-axis.x)*offset;
     fixtureLight=vec4(lamp.x,mod(code,4096.)*.001,lamp.y,float(code>.5 && abs(normal.y)<.5));
+    float kit=normal.z>.5?dressing.x:(normal.x>.5?dressing.y:(normal.z<-.5?dressing.z:dressing.w));
+    if(abs(normal.y)>.5)kit=0.;
+    panel=vec3(dot(pos.xz-finalWorld[3].xz,vec2(axis.y,-axis.x)),floor(kit/8192.),mod(kit,8192.)*.001-2.25);
   #endif
   #ifdef CLOAK
     // The hood, doublet and riding coat all carry their wearer's slot.
@@ -218,7 +257,7 @@ void main(){
     vec4 body=figures[slot];
     vec2 dp=pos.xz-body.xz;
     vec2 front=vec2(sin(body.w),cos(body.w));
-    vec3 relative=vec3(dot(dp,vec2(front.y,-front.x)),pos.y,dot(dp,front));
+    vec3 relative=vec3(dot(dp,vec2(front.y,-front.x)),pos.y-elevation[slot],dot(dp,front));
     fittings=body.y>.5 && id>=0 && id<8 ? vec4(relative/body.y,quivers[slot]) : vec4(0.);
   #endif
   #ifdef FOLIAGE
@@ -230,6 +269,15 @@ void main(){
       vec2 sweep=wind.xz*(.011+.009*bend)*uv.y*uv.y;
       pos.xz+=sweep;
       pos.y-=dot(sweep,sweep)*2.7;
+    } else if(sheet>1.5 && finalWorld[3].y>1.7 && length(finalWorld[0].xyz)>.52) {
+      // A trailing ivy stem bends as a unit. Its root remains fixed.
+      float reach=clamp(.5-position.y,0.,1.);
+      float gust=sin(seconds*2.17+pos.z*1.34-pos.x*1.17);
+      vec2 sweep=wind.xz*(.006+.004*gust)*reach*reach;
+      vec2 outward=normalize(finalWorld[2].xz);
+      pos.xz+=sweep-outward*max(0.,dot(outward,sweep)-.003);
+      float sprout=sin(11.2*position.x+24.3*position.y+finalWorld[3].x);
+      tint*=vec3(1.137,1.16,1.238)+sprout*vec3(.17,.089,.062);
     } else if(pos.y>3.7 && sheet<1.5) {
       float gust=seconds*1.84-dot(pos.xz,vec2(.93,.37));
       float flutter=sin(5.67*seconds+pos.z*8.3-pos.x*5.2);
@@ -238,18 +286,19 @@ void main(){
     }
   #endif
   #ifdef BANNER
+    float slot=floor(tag+.5)-2.;
+    vec2 cell=vec2(mod(slot,4.),floor(slot*.25));
+    clothUV=(cell+clamp(uv,vec2(.004,.002),vec2(.996,.998)))/vec2(4.,3.);
+    vec3 offset=warp(uv,slot);
+    vec3 along=warp(uv+vec2(.125,0.),slot)-warp(uv-vec2(.125,0.),slot);
+    vec3 vertical=warp(uv+vec2(0.,.07143),slot)-warp(uv-vec2(0.,.07143),slot);
     float freeHem=(1.-uv.y)*(1.-uv.y);
-    float gust=seconds*2.4+uv.y*5.8-finalWorld[3].x*.28-finalWorld[3].z*.37;
-    float across=dot(wind.xz,finalWorld[0].xz);
-    float pressure=dot(wind.xz,finalWorld[2].xz);
-    // The rod is immovable. Wind into a wall presses the cloth against
-    // the stone, whereas an outward gust lifts the split, weighted hem.
-    float wave=gust+uv.x*3.-.36*across;
-    float flutter=.012+.013*wind.y;
-    float depth=.031+flutter*sin(wave)+.014*pressure;
-    float drift=.023*across+flutter*sin(gust)+.009*sin(2.*gust);
-    pos+=freeHem*(finalWorld[2].xyz*depth+finalWorld[0].xyz*drift);
-    localNormal.xy-=freeHem*flutter*cos(wave)*vec2(3.,2.9);
+    float gust=seconds*3.2+uv.y*7.8-finalWorld[3].x*.28-finalWorld[3].z*.37;
+    float wave=gust+uv.x*5.3-.28*dot(wind.xz,finalWorld[0].xz);
+    float flutter=freeHem*(.004+.005*wind.y);
+    offset.z+=flutter*sin(wave);
+    pos+=finalWorld[0].xyz*(offset.x/.89)+vec3(0.,offset.y,0.)+finalWorld[2].xyz*offset.z;
+    localNormal.xy-=localNormal.z*(vec2(along.z*4.,vertical.z*7.)+flutter*cos(wave)*vec2(5.3,7.8));
   #endif
   #ifdef IVY
     float wave=sin(seconds*1.99-pos.z*1.4-pos.x);

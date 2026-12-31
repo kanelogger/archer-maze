@@ -1,5 +1,56 @@
 import { Vector3 as V } from '@babylonjs/core/Maths/math.vector'
 import { clamp } from '../core/math'
+import type { Actor } from '../core/types'
+
+/** The wrist follows a sudden turn with a short, damped lag. Integrate the
+ * impulse from changes in pose, so a duplicate display frame or a paused
+ * clock cannot pump the spring. These offsets are in view-model metres. */
+export class HandInertia {
+  x = 0
+  y = 0
+  z = 0
+  private dx = 0
+  private dy = 0
+  private dz = 0
+  private last = -1
+  private yaw = 0
+  private pitch = 0
+  private vx = 0
+  private vy = 0
+  private vz = 0
+
+  sample(a: Actor, time: number) {
+    const dt = time - this.last
+    if (dt === 0 && a.hp) return
+    if (!a.hp || this.last < 0 || dt < 0 || dt > .16) {
+      this.x = this.y = this.z = this.dx = this.dy = this.dz = 0
+    } else {
+      const turn = a.yaw - this.yaw
+      const sn = Math.sin(a.yaw), cs = Math.cos(a.yaw)
+      const x = a.vx - this.vx, z = a.vz - this.vz
+      this.dx -= .91 * clamp(Math.atan2(Math.sin(turn), Math.cos(turn)), -.48, .48) + .019 * (x * cs - z * sn)
+      this.dy -= .87 * clamp(a.pitch - this.pitch, -.43, .43) + .022 * (a.vy - this.vy)
+      this.dz -= .027 * (x * sn + z * cs)
+      const omega = 19
+      const decay = Math.exp(-omega * dt)
+      const u = (this.dx + omega * this.x) * dt
+      const v = (this.dy + omega * this.y) * dt
+      const w = (this.dz + omega * this.z) * dt
+      this.x = clamp((this.x + u) * decay, -.027, .027)
+      this.y = clamp((this.y + v) * decay, -.021, .021)
+      this.z = clamp((this.z + w) * decay, -.021, .021)
+      this.dx = (this.dx - omega * u) * decay
+      this.dy = (this.dy - omega * v) * decay
+      this.dz = (this.dz - omega * w) * decay
+    }
+    this.last = a.hp ? time : -1
+    this.yaw = a.yaw
+    this.pitch = a.pitch
+    this.vx = a.vx
+    this.vy = a.vy
+    this.vz = a.vz
+  }
+}
 
 export interface Section {
   p: V
@@ -45,8 +96,35 @@ export function linenFold(angle: number, length: number, side: number) {
     0.034 * Math.cos(angle * 5 + length * 19 + side) +
     0.026 * Math.sin(angle * 11 - length * 11 - side) -
     0.041 * Math.pow(Math.max(0, Math.sin(angle * 7 + 0.87 * Math.sin(length * 24))), 5)
-  return clamp(length / 0.026, 0, 1) * (tension + gathering * (0.4 + 0.77 * pressure))
+  const crease = gaussian((along - .238 - .052 * Math.sin(angle + side)) / .018)
+  const fullness = gaussian((along - .269 - .061 * Math.sin(angle + side)) / .034)
+  const fold = 1.15 * tension + gathering * (.72 + .89 * pressure) - .127 * crease + .087 * fullness
+  return clamp(length / .026, 0, 1) * clamp(fold, -.22, .235)
 }
+
+// The two near-weapon shaders share the same tailored sleeve. The angular
+// ridges use the same phase as the geometry above. Small needle holes fade
+// to their area average before becoming narrower than one screen pixel.
+export const sleeveShader = `
+vec2 sleeveFinish(vec2 chart, float side) {
+  float a=6.2831853*chart.x;
+  float t=chart.y+.034*sin(2.*a-.9*side)+.018*cos(5.*a+chart.y*4.9);
+  float seam=abs(t-.187);
+  float dye=texture2D(clothTex,vec2(chart.x,chart.y*.78)+vec2(.082*side,.112)).g;
+  float wick=texture2D(hideTex,vec2(chart.x,.6*t+.31)).g;
+  float weave=clamp(.31+2.97*dye,.56,1.33);
+  float fold=exp2(-sq((seam-.033)*34.))-.91*exp2(-sq(seam*46.));
+  fold-=.71*exp2(-sq((t-.351-.072*sin(a+side))*24.));
+  float line=abs(sin(a-.41*side+.13*sin(chart.y*6.9)));
+  float returnEdge=1.-smoothstep(.016,.088,line);
+  float groove=1.-smoothstep(.018,.055,line);
+  float n=chart.y*113.+.61*cos(a*3.);
+  float stitch=(1.-smoothstep(.008,.022,abs(line-.069)))
+              *(.58+.42*sin(n)*(1.-smoothstep(.38,2.,fwidth(n))));
+  float pigment=weave*(.81+.86*wick+.20*fold+.07*returnEdge-.46*groove+.24*stitch);
+  float height=1.82*dye+.42*fold+.14*returnEdge-.41*groove+.28*stitch;
+  return vec2(pigment,height);
+}`
 
 // Round each joint independently; wrist and fingertips retain their endpoint
 // radii. Control points are in metres, in the local frame of grip or nock.
@@ -411,7 +489,12 @@ export class HandPattern {
       const t = i * 0.0064
       const flare = 1 - Math.exp(-Math.max(0, t - 0.015) * 55)
       const radius = 0.055 + 0.021 * flare + 0.004 * Math.sin(t * 18 + side)
-      sleeve.push(arm(0.228 + t, radius, 0, 0, radius * 0.96))
+      const ring = arm(.228 + t, radius, 0, 0, radius * .96)
+      // Fold back toward the shoulder after the cuff. A straight extension
+      // would expose the open end of the arm at full draw or on wide screens.
+      const elbow = Math.max(0, (t - .082) / .2636) ** 2
+      ring.p.addInPlaceFromFloats(-side * .098 * elbow, -.206 * elbow, -.104 * elbow)
+      sleeve.push(ring)
     }
     this.piece(sleeve, 0x2b3952, 'fabric', 36, V.Up(), 'linen')
     this.piece(

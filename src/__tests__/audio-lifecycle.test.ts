@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { SoundEngine } from '../audio/SoundEngine'
+import { airborne, jumpSpeed, stepCooldown, stepTicks, strideAt } from '../core/Footing'
+import { Footwork } from '../scene/Footwork'
 import { GameSimulation } from '../core/GameSimulation'
 import { cell, center } from '../core/maze'
 import { ASSASSIN_SPEEDS, BOOST, SIZE, STEP } from '../config/balance'
@@ -132,6 +134,84 @@ function setup() {
 }
 
 afterEach(() => vi.unstubAllGlobals())
+
+it.each([0, 7.2])('silences airborne running and sounds the loaded boot once at %s m/s', speed => {
+  const { sound, game, ear, clock, sources } = setup()
+  const walk = new Footwork(ear, game.maze)
+  ear.vz = speed
+  ear.vy = jumpSpeed
+  for (let i = 0; i < 51; i++) {
+    const before = sources.length
+    game.tick++
+    clock.currentTime += STEP
+    ear.z += speed * STEP
+    airborne(ear)
+    sound.update(game)
+    walk.update(1, 0)
+    for (const b of walk.boots)
+      if (b.landed && !b.paired) sound.landing(ear, b.ankle, .85, b.pivoted, b.impact, b.side > 0)
+    if (ear.y > 0) expect(sound.stats().steps).toBe(0)
+    else {
+      expect(sound.stats().steps).toBe(1)
+      // Heel and body still work without decoded water or wool recordings.
+      expect(sources.length - before).toBeGreaterThanOrEqual(2)
+    }
+  }
+  expect(ear.y).toBe(0)
+  sound.dispose()
+})
+
+it('keeps an existing sound at its original elevation when the listener jumps', () => {
+  const { sound, game, ear, clock, fire, connected } = setup()
+  fire(1)
+  const position = connected().find(n => n.kind === 'panner')!
+  const start = position.positionY.sets[0][0]
+  clock.currentTime = .05
+  ear.y = 1.75
+  sound.update(game)
+  expect(position.positionY.ramps.at(-1)![0]).toBeCloseTo(start - ear.y)
+  clock.currentTime += .05
+  ear.y = 0
+  sound.update(game)
+  expect(position.positionY.ramps.at(-1)![0]).toBeCloseTo(start)
+  sound.dispose()
+})
+
+it.each([false, true])('stops the rush on the actual braking frame and respects the ground (airborne %s)', air => {
+  const { sound, game, ear, clock, sources, connected } = setup()
+  const stop = 5
+  ear.y = air ? 1.2 : 0
+  ear.vx = strideAt(0) / STEP
+  ear.stepCooldown = stepCooldown
+  sound.play({ type: 'evade', actor: 0, yaw: Math.PI / 2, x: ear.x, y: ear.y, z: ear.z }, ear)
+  const pan = connected().find(p => p.kind === 'pan' && p.pan.ramps.length === 2)!
+  expect(pan.pan.sets[0][0]).toBeGreaterThan(0)
+  expect(pan.pan.ramps[0][0]).toBeLessThan(0)
+  expect(pan.pan.ramps[1][0]).toBe(0)
+  const gain = [...pan.inputs][0].gain
+  for (let tick = 1; tick <= stop; tick++) {
+    game.tick++
+    ear.stepCooldown = stepCooldown - tick * STEP
+    ear.vx = tick < stop ? strideAt(tick) / STEP : 0
+    clock.currentTime += STEP
+    const before = sources.length
+    sound.update(game)
+    if (tick === stop) {
+      expect(sources.length - before).toBe(air ? 0 : 2)
+      expect(gain.targets.at(-1)).toEqual([0, clock.currentTime, .009])
+    } else expect(gain.targets).toHaveLength(0)
+  }
+  const count = sources.length
+  for (let tick = stop + 1; tick <= stepTicks; tick++) {
+    game.tick++
+    ear.stepCooldown = stepCooldown - tick * STEP
+    clock.currentTime += STEP
+    sound.update(game)
+  }
+  expect(sources).toHaveLength(count)
+  expect(sound.stats().steps).toBe(0)
+  sound.dispose()
+})
 
 it('smooths sheltered wind independently of the dry path without rebuilding the room', () => {
   const { clock, sound, game, connected, count } = setup()
@@ -558,5 +638,30 @@ it('retargets a release in flight before onset and bounds automation during catc
   clock.currentTime += 0.04
   sound.update(game)
   expect(pan.positionX.ramps.at(-1)![0]).toBeCloseTo(-1.9 * Math.cos(ear.yaw))
+  sound.dispose()
+})
+
+it('keeps one moving spout, switches to diffuse spill behind a wall, and retires the loop on pause', () => {
+  const { sound, game, ear, clock, sources }=setup()
+  const source={x:ear.x,y:.06,z:ear.z+2.8}
+  const water=clock.createBuffer(1,512)
+  const bank=(sound as unknown as {buffers: Map<string,unknown>}).buffers
+  bank.set('spout',water)
+  const loops=()=>sources.filter(s=>s.buffer===water&&s.loop)
+  for(let i=0;i<=20;i++) {
+    clock.currentTime=game.time
+    sound.fountain([source],.7)
+    game.tick++
+  }
+  expect(loops()).toHaveLength(1)
+  game.tick=24
+  game.maze.walls[cell(ear)+SIZE]=1
+  sound.fountain([source],.7)
+  expect(loops()).toHaveLength(2)
+  expect(loops()[0].stops).toBeCloseTo(clock.currentTime+.13)
+  sound.fountain([source],.7)
+  expect(loops()).toHaveLength(2)
+  sound.stop()
+  expect(loops()[1].stops).toBeDefined()
   sound.dispose()
 })

@@ -9,17 +9,18 @@ import type { Lighting } from './Lighting'
 
 type Buffers = ReturnType<Batch['staticInstances']>
 type Section = { region: Region; matrices: Float32Array; colors: Float32Array }
-const VISIBLE = 1, OFFSCREEN = 2
+const VISIBLE = 1, REFLECTED = 2, SHADOW = 3
 // Shadow projection in surface.vert is +/-17 m across and +/-52 m deep.
 // The extra distance is a *cache margin*, never a change in shadow range.
 const halfWidth = 17, halfDepth = 52
-const travel = 1.35, lift = .55, angular = .20, track = 2
+const travel = .61, lift = .26, angular = .108, track = 2
 const wind = .06 // includes the vertical and horizontal motion of leaves
 
 class Region {
   readonly min = new Vector3(Infinity, Infinity, Infinity)
   readonly max = new Vector3(-Infinity, -Infinity, -Infinity)
   readonly center = new Vector3()
+  readonly extent = new Vector3()
   radius = 0
   pass = 0
   changed = false
@@ -30,7 +31,15 @@ class Region {
   }
   finish() {
     Vector3.CenterToRef(this.min, this.max, this.center)
-    this.radius = Vector3.Distance(this.min, this.max) * .5 + .01
+    this.max.subtractToRef(this.center, this.extent)
+    this.radius = this.extent.length() + .01
+  }
+
+  // Project the box onto a light axis. A tall tree should not keep
+  // several extra metres of low masonry in the moon map.
+  support(axis: Vector3) {
+    return Math.abs(axis.x) * this.extent.x + Math.abs(axis.y) * this.extent.y +
+      Math.abs(axis.z) * this.extent.z + .01
   }
 }
 
@@ -59,8 +68,9 @@ function partition(buffers: Buffers, regions: Map<number, Region>) {
     const rx = Math.abs(m[k]) * r.x + Math.abs(m[k + 4]) * r.y + Math.abs(m[k + 8]) * r.z
     const ry = Math.abs(m[k + 1]) * r.x + Math.abs(m[k + 5]) * r.y + Math.abs(m[k + 9]) * r.z
     const rz = Math.abs(m[k + 2]) * r.x + Math.abs(m[k + 6]) * r.y + Math.abs(m[k + 10]) * r.z
-    const key = Math.round(x / CELL) + (SIZE + 1) * Math.round(z / CELL) +
-      (y + ry + wind >= WALL_HEIGHT ? (SIZE + 1) ** 2 : 0)
+    const top = y + ry + wind
+    const band = top < WALL_HEIGHT ? 0 : top < WALL_HEIGHT + .83 ? 1 : 2
+    const key = Math.round(x / CELL) + (SIZE + 1) * Math.round(z / CELL) + band * (SIZE + 1) ** 2
     let region = regions.get(key)
     if (!region) regions.set(key, region = new Region())
     region.add(x, y, z, rx, ry, rz)
@@ -70,15 +80,16 @@ function partition(buffers: Buffers, regions: Map<number, Region>) {
     }
   }
   end(count)
-  return { ...buffers, sections, visible: count, total: count }
+  return { ...buffers, sections, visible: count, reflected: count, total: count }
 }
 
 type Group = ReturnType<typeof partition>
 function pack(g: Group) {
-  // The camera sees a prefix. Earlier moon and water passes also need
-  // geometry outside the camera. Let the GPU clip conservative extras.
+  // Pack once into three nested ranges. The moon sees all potential
+  // casters. Water only needs the visible and mirror-only prefixes.
+  // The main camera and glow share the shortest prefix.
   let n = 0
-  for (let pass = VISIBLE; pass <= OFFSCREEN; pass++) {
+  for (let pass = VISIBLE; pass <= SHADOW; pass++) {
     for (const section of g.sections) {
       if (section.region.pass !== pass) continue
       g.matrices.set(section.matrices, n * 16)
@@ -88,6 +99,7 @@ function pack(g: Group) {
     // Zero instances means a *non-instanced* draw in Babylon. Keep one
     // clipped instance when no group intersects, avoiding a shader change.
     if (pass === VISIBLE) g.visible = Math.max(n, 1)
+    if (pass === REFLECTED) g.reflected = Math.max(n, 1)
   }
   g.total = g.mesh.thinInstanceCount = Math.max(1, n)
   g.mesh.thinInstanceBufferUpdated('matrix')
@@ -98,7 +110,7 @@ function pack(g: Group) {
 // A wall can hide a cluster only when every path crosses solid stone below
 // its top. Testing both endpoint extremes retains grazing corner reveals.
 function blocked(maze: Maze, from: number, side: number, height: number, top: number,
-                 lo: number, hi: number, left: number, right: number, step: number) {
+                 lo: number, hi: number, left: number, right: number, step: number, travel: number) {
   const sign = lo > from ? 1 : -1
   const near = sign * ((sign > 0 ? lo : hi) - from)
   const far = sign * ((sign > 0 ? hi : lo) - from)
@@ -120,9 +132,9 @@ function blocked(maze: Maze, from: number, side: number, height: number, top: nu
   return false
 }
 
-function occluded(maze: Maze, eye: Vector3, { min, max }: Region) {
-  return blocked(maze, eye.x, eye.z, eye.y + lift, max.y, min.x, max.x, min.z, max.z, 1) ||
-    blocked(maze, eye.z, eye.x, eye.y + lift, max.y, min.z, max.z, min.x, max.x, SIZE)
+function occluded(maze: Maze, eye: Vector3, { min, max }: Region, pad = travel, rise = lift) {
+  return blocked(maze, eye.x, eye.z, eye.y + rise, max.y, min.x, max.x, min.z, max.z, 1, pad) ||
+    blocked(maze, eye.z, eye.x, eye.y + rise, max.y, min.z, max.z, min.x, max.x, SIZE, pad)
 }
 
 // A rig can be ignored only if a full wall hides *all* of it, and neither
@@ -150,7 +162,8 @@ export function rigVisibility(maze: Maze, moon: Vector3) {
         Math.abs(dx * moon.x + dz * moon.z) <= halfDepth + support + 2) return true
     box.min.set(x - radius, 0, z - radius)
     box.max.set(x + radius, actor.hp ? 3 * actor.scale + .25 : 4.9, z + radius)
-    if (!occluded(maze, eye, box)) return true
+    // Rigs retain a wider margin to let cloth settle before a reveal.
+    if (!occluded(maze, eye, box, 1.2, .55)) return true
     visible[actor.id] = 0
     return false
   }
@@ -177,7 +190,7 @@ export function orderCourtyard(scene: Scene) {
 export function cullRuins(
   scene: Scene,
   maze: Maze,
-  light: Pick<Lighting, 'moon' | 'shadowOrigin'> & { readonly hasPool?: boolean },
+  light: Pick<Lighting, 'moon' | 'shadowOrigin'> & Partial<Pick<Lighting, 'hasPool' | 'poolPass'>>,
   batches: Pick<Batch, 'mesh' | 'staticInstances'>[],
 ) {
   if (!light.shadowOrigin || !light.moon) return
@@ -190,14 +203,21 @@ export function cullRuins(
   const offset = new Vector3()
   const planes = Frustum.GetPlanes(Matrix.Identity())
   const saved = Frustum.GetPlanes(Matrix.Identity())
-  let dirty = true
+  let dirty = true, reflecting = false
   // Rotating a plane normal by delta changes the signed distance by at
   // most |delta| * |point-eye|. This padding also handles zoom, resizing
   // and rotations across the +/-pi yaw discontinuity.
-  function inView(radius: number) {
-    const pad = radius + travel + angular * offset.length()
+  function inView(region: Region) {
+    // Distance to the cached frustum bounds the live one. A rotating
+    // plane can gain at most angular * radius of box support during a
+    // cache hit. A sphere remains tighter for almost cubic regions.
+    const pad = travel + angular * offset.length()
+    const radius = region.radius
     for (let i = 2; i < planes.length; i++) {
-      if (Vector3.Dot(planes[i].normal, offset) < -pad) return false
+      const normal = planes[i].normal
+      const gap = -Vector3.Dot(normal, offset) - pad
+      if (gap > radius) return false
+      if (gap > angular * radius && gap > region.support(normal) + angular * radius) return false
     }
     return true
   }
@@ -207,7 +227,8 @@ export function cullRuins(
     if (!camera) return
     Frustum.GetPlanesToRef(camera.getTransformationMatrix(), planes)
     const current = light.shadowOrigin
-    if (!dirty && Vector3.DistanceSquared(eye, camera.position) < travel * travel &&
+    const reflected = !!light.hasPool
+    if (!dirty && reflected === reflecting && Vector3.DistanceSquared(eye, camera.position) < travel * travel &&
         Math.abs(eye.y - camera.position.y) < lift &&
         Vector3.DistanceSquared(origin, current) < track * track &&
         planes.every((p, i) => Vector3.DistanceSquared(p.normal, saved[i].normal) < angular * angular)) return
@@ -215,24 +236,24 @@ export function cullRuins(
     eye.copyFrom(camera.position)
     for (let i = 0; i < planes.length; i++) saved[i].normal.copyFrom(planes[i].normal)
     let changes = dirty
-    const reflected = light.hasPool
+    reflecting = reflected
     for (const region of regions.values()) {
       region.center.subtractToRef(eye, offset)
-      let pass = inView(region.radius) ? VISIBLE : 0
+      let pass = inView(region) ? VISIBLE : 0
       if (!pass && reflected) {
         // A high arch outside the camera can still fall in a puddle.
         // Reflect its bounds in Y. The actual camera-to-water-to-arch
         // path never rises above the direct segment, so the same solid
         // wall test is conservative for both paths.
         offset.y = -region.center.y - eye.y
-        if (inView(region.radius)) pass = OFFSCREEN
+        if (inView(region)) pass = REFLECTED
       }
       if (!pass || occluded(maze, eye, region)) {
         region.center.subtractToRef(origin, offset)
-        const width = halfWidth + track + region.radius
-        pass = Math.abs(Vector3.Dot(right, offset)) < width &&
-          Math.abs(Vector3.Dot(up, offset)) < width &&
-          Math.abs(Vector3.Dot(light.moon, offset)) < halfDepth + track + region.radius ? OFFSCREEN : 0
+        const width = halfWidth + track
+        pass = Math.abs(Vector3.Dot(right, offset)) < width + region.support(right) &&
+          Math.abs(Vector3.Dot(up, offset)) < width + region.support(up) &&
+          Math.abs(Vector3.Dot(light.moon, offset)) < halfDepth + track + region.support(light.moon) ? SHADOW : 0
       }
       region.changed = dirty || pass !== region.pass
       if (region.changed) changes = true
@@ -252,10 +273,16 @@ export function cullRuins(
     update()
     for (const g of groups) g.mesh.thinInstanceCount = g.total
   })
+  const pool = light.poolPass?.add(() => {
+    for (const g of groups) g.mesh.thinInstanceCount = g.reflected
+  })
   scene.onBeforeCameraRenderObservable.add(() => {
     for (const g of groups) g.mesh.thinInstanceCount = g.visible
   })
   const restored = scene.getEngine().onContextRestoredObservable
   const observer = restored.add(() => { dirty = true })
-  scene.onDisposeObservable.add(() => observer.remove())
+  scene.onDisposeObservable.add(() => {
+    observer.remove()
+    pool?.remove()
+  })
 }

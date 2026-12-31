@@ -5,16 +5,12 @@ import { media } from '../media'
 
 const staticArt = [...surfaceImages, 'horizon']
 
-function reference(engine: Engine, name: string, load?: () => void, error?: () => void) {
-  return new Texture(
-    media('/art/' + name + '.webp'),
-    engine,
-    false,
-    name !== 'horizon',
-    Texture.TRILINEAR_SAMPLINGMODE,
-    load,
-    error,
-  )
+function image(name: string) {
+  return { url: media('/art/' + name + '.webp'), invertY: name !== 'horizon' }
+}
+
+function reference(engine: Engine, art: ReturnType<typeof image>, load?: () => void, error?: () => void) {
+  return new Texture(art.url, engine, false, art.invertY, Texture.TRILINEAR_SAMPLINGMODE, load, error)
 }
 
 /** Acquire a second reference to already loaded, immutable image data
@@ -27,10 +23,16 @@ export function holdForRematch(engine: Engine) {
     held.length = 0
   }
   try {
+    const cache = engine.getLoadedTexturesCache()
     for (const name of staticArt) {
-      const texture = reference(engine, name)
+      // Some atlases are role-specific. Asking Babylon for a missing image
+      // here would trigger an upload while the previous scene is closing.
+      const art = image(name)
+      if (!cache.some(t => t.isReady && t.url === art.url && t.invertY === art.invertY &&
+        t.generateMipMaps && t.samplingMode === Texture.TRILINEAR_SAMPLINGMODE && !t.isCube)) continue
+      const texture = reference(engine, art)
       held.push(texture)
-      // Never depend on the bridge after a cache miss or context loss.
+      // A context loss can still invalidate the image during acquisition.
       if (!texture.isReady()) {
         release()
         break
@@ -67,7 +69,7 @@ export function warmArt(engine: () => Engine, complete?: () => void) {
       idle = undefined
       const name = images.shift()!
       try {
-        const texture = reference(engine(), name, schedule, release)
+        const texture = reference(engine(), image(name), schedule, release)
         if (released) texture.dispose()
         else held.push(texture)
       } catch {

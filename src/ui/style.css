@@ -10,6 +10,16 @@
   --cyan: #6ffbff;
   --glass: #071a32db;
 }
+#home, dialog {
+  --gold: #f3cf8d;
+  --cyan: #98e1ee;
+  --paper: #fff1d3;
+  --steel: #c5d7de;
+  --trim: #b3a58863;
+  --ink: #18160f;
+  --brass: linear-gradient(165deg, #ffebbf, #eac17d 78%, #dfb16a);
+  --display: 'Songti SC', 'STSong', 'Noto Serif CJK SC', SimSun, serif;
+}
 * {
   box-sizing: border-box;
   user-select: none;
@@ -45,20 +55,13 @@ body {
     clamp(18px, 6vw, 110px)
     clamp(84px, 11vh, 108px);
   background:
-    radial-gradient(120% 90% at 78% 36%, transparent 38%, #03132acf 100%),
-    linear-gradient(to top, #010c24eb 4%, transparent 30%),
-    linear-gradient(90deg, #021534d9 0%, #0215348a 36%, transparent 68%),
+    radial-gradient(120% 90% at 78% 36%, transparent 35%, #020c17db 100%),
+    linear-gradient(to top, #030f19dc 2%, transparent 29%),
+    linear-gradient(90deg, #041222ed 0%, #041525a3 32%, transparent 64%),
     url('/art/cover.webp') 62% 50% / cover no-repeat;
   isolation: isolate;
 }
-#home::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(60% 46% at 52% 108%, #57c9ff1a, transparent 72%);
-  z-index: -1;
-}
+
 button {
   font: inherit;
   color: inherit;
@@ -82,9 +85,9 @@ button:hover {
 button:active {
   transform: translateY(2px);
 }
-button:focus-visible {
-  outline: 3px solid var(--cyan);
-  outline-offset: 6px;
+button:focus-visible, select:focus-visible, input[type="range"]:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 4px;
 }
 svg {
   width: 1.3em;
@@ -120,7 +123,7 @@ svg {
   }
   26%,
   70% {
-    opacity: 0.85;
+    opacity: 0.59;
   }
   50% {
     opacity: 0.3;
@@ -138,22 +141,18 @@ svg {
   gap: 12px;
   z-index: 3;
 }
-.tools button,
-.close {
+.tools button, .close {
   width: clamp(40px, 3.5vw, 52px);
   aspect-ratio: 1;
   border-radius: 50%;
-  background: #06172dd6;
-  box-shadow:
-    0 8px 22px #0008,
-    inset 0 1px 0 #ffffff1f;
-  border: 1px solid #aedcff55;
-  backdrop-filter: blur(10px);
+  border: 1px solid var(--trim);
+  background: #061322db;
+  color: var(--paper);
   font-size: clamp(16px, 1.35vw, 20px);
 }
-.tools button:hover {
+.tools button:hover, .close:hover {
   border-color: var(--gold);
-  background: #0d2744e6;
+  background: #152937;
 }
 .menu {
   position: relative;
@@ -161,34 +160,28 @@ svg {
   width: clamp(420px, 38vw, 620px);
   padding: clamp(16px, 2.6vh, 30px) clamp(18px, 2.3vw, 32px) clamp(18px, 2.8vh, 32px);
   text-align: center;
-  border-radius: 26px;
-  background: linear-gradient(158deg, #0a2442d1, #04152cdb 55%, #030f22e3);
-  border: 1px solid #93c6ff2e;
-  box-shadow:
-    0 30px 80px #0009,
-    inset 0 1px 0 #ffffff17;
-  backdrop-filter: blur(12px);
 }
 h1 {
   width: 100%;
-  margin: 0 0 clamp(14px, 2.4vh, 26px);
+  margin: 0 0 clamp(18px, 3.3vh, 38px);
   filter: drop-shadow(0 8px 12px #01091ecc);
 }
 h1 img {
   width: 100%;
   display: block;
 }
+/* Fold the small corners out of the bronze face. The keyboard outline
+   belongs to the button itself, beyond the clipped inner surface. */
 .action {
   position: relative;
-  width: 60%;
-  height: clamp(60px, 9.5vh, 108px);
+  width: 65%;
+  height: clamp(54px, 8.25vh, 86px);
   margin-inline: auto;
-  font-size: clamp(24px, min(2.5vw, 4.2vh), 46px);
-  letter-spacing: 0.08em;
-  color: #311803;
-  font-weight: 1000;
-  filter: drop-shadow(0 6px 0 #8e400b) drop-shadow(0 2px 0 #ffd75a) drop-shadow(0 7px 10px #000b);
-  transform: skewX(-11deg);
+  font-size: clamp(24px, min(2.26vw, 3.84vh), 40px);
+  letter-spacing: .09em;
+  color: var(--ink);
+  font-weight: 800;
+  filter: drop-shadow(0 .19em .3em #01091491);
 }
 .action span {
   width: 100%;
@@ -196,70 +189,43 @@ h1 img {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.45em;
-  background: linear-gradient(172deg, #ffec89 4%, #ffcf3e 43%, #ffbf21 44%, #ff9e14 100%);
-  text-shadow: 0 1px 0 #ffff9db8;
-  border: 3px solid #fff29b;
-  box-shadow:
-    inset 0 -3px 0 #ff8a13,
-    inset 0 2px 0 #fffbc699;
-  border-radius: 8px;
-  overflow: hidden;
+  gap: .46em;
+  background: var(--brass);
   position: relative;
+  --cut: .27em;
+  clip-path: polygon(var(--cut) 0,calc(100% - var(--cut)) 0,100% var(--cut),
+    100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,var(--cut) 100%,
+    0 calc(100% - var(--cut)),0 var(--cut));
 }
-.action span:before {
+.action span::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: -50%;
-  width: 18%;
-  height: 100%;
-  transform: skewX(-25deg);
-  background: #fff8bb66;
-  animation: gleam 5s infinite;
-}
-@keyframes gleam {
-  0%,
-  68% {
-    left: -50%;
-  }
-  93%,
-  100% {
-    left: 140%;
-  }
+  inset: .15em;
+  border-block: 1px solid #7c512459;
+  pointer-events: none;
 }
 .action:hover {
-  transform: skewX(-11deg) translateY(-3px) scale(1.03);
-  filter: brightness(1.1) drop-shadow(0 6px 0 #994403) drop-shadow(0 8px 16px #0006);
-  color: #361801;
+  transform: translateY(-2px);
+  color: #251704;
+  filter: brightness(1.08) drop-shadow(0 .25em .35em #010914a1);
 }
-.action:active {
-  transform: skewX(-11deg) translateY(5px);
-  filter: drop-shadow(0 1px 0 #994403);
-}
+.action:active { transform: translateY(1px) }
 .action svg {
-  width: 0.83em;
-  height: 0.83em;
+  width: .76em;
+  height: .76em;
   stroke: none;
   fill: currentColor;
 }
-.action:before,
-.action:after {
+#home .action::before, #home .action::after {
   content: '';
   position: absolute;
-  transform: rotate(45deg);
-  background: #ffe264;
-  width: 0.25em;
-  height: 0.25em;
+  left: -16%;
+  width: 14%;
+  height: .28em;
+  clip-path: polygon(0 42%,80% 42%,89% 0,100% 50%,89% 100%,80% 58%,0 58%);
+  background: linear-gradient(90deg, transparent, var(--gold));
 }
-.action:before {
-  left: -0.72em;
-  box-shadow: -0.34em 0.34em 0 -0.04em #ffc335aa;
-}
-.action:after {
-  right: -0.72em;
-  box-shadow: 0.34em -0.34em 0 -0.04em #ffc335aa;
-}
+#home .action::after { left: auto; right: -16%; transform: scaleX(-1) }
 .menu-links {
   display: flex;
   flex-wrap: wrap;
@@ -273,29 +239,19 @@ h1 img {
   white-space: nowrap;
 }
 #home .menu-links .link {
-  padding: 0.62em 1em;
-  border-radius: 999px;
-  font-size: clamp(13.5px, 0.95vw + 0.35vh, 16px);
-  letter-spacing: 0.04em;
-  color: #e8f4ff;
-  background: #0a213cb3;
-  border: 1px solid #9bc8ff2e;
-  box-shadow: inset 0 1px 0 #ffffff12;
-  text-shadow: none;
-  transition:
-    transform 0.17s,
-    background 0.17s,
-    border-color 0.17s,
-    color 0.17s;
+  min-height: 38px;
+  padding: .55em .84em;
+  font-size: clamp(14px, .86vw + .35vh, 17px);
+  letter-spacing: .055em;
+  color: #e4eff4;
+  text-shadow: 0 1px 3px #010819;
 }
-#home .menu-links .link:hover {
-  color: var(--gold);
-  background: #123157e3;
-  border-color: #ffdb6573;
-}
+#home .menu-links .link:hover { color: var(--gold) }
 #home .menu-links .link svg {
-  width: 1.15em;
-  height: 1.15em;
+  width: 1.16em;
+  height: 1.16em;
+  color: var(--gold);
+  stroke-width: 1.65;
 }
 dialog .menu-links {
   margin-top: 18px;
@@ -321,13 +277,9 @@ footer {
   flex-wrap: wrap;
   gap: 5px 0;
   padding: 9px 14px;
-  border-radius: 16px;
-  background: #031127bd;
-  border: 1px solid #9bc8ff24;
-  box-shadow:
-    0 12px 36px #0008,
-    inset 0 1px 0 #ffffff10;
-  backdrop-filter: blur(10px);
+  border-block: 1px solid var(--trim);
+  background: #041324c9;
+  border-image: linear-gradient(90deg, transparent, var(--trim) 14% 86%, transparent) 1;
   font-size: clamp(12px, 0.95vw, 15px);
   line-height: 1.5;
   color: #d9e9fa;
@@ -361,44 +313,41 @@ footer svg {
   margin-right: 0.33em;
 }
 kbd {
-  padding: 0.22em 0.36em;
+  padding: .18em .38em;
   min-width: 1.72em;
-  border: 1px solid #f4f9ffbb;
-  border-bottom-width: 2px;
+  border: 1px solid #cfe4ec89;
   text-align: center;
-  border-radius: 5px;
-  font: 800 0.87em/1.18 system-ui;
-  background: #092548a1;
+  border-radius: 3px;
+  font: 700 .9em/1.18 system-ui;
+  background: #071523b3;
 }
-kbd:last-of-type {
-  margin-right: 0.4em;
-}
+kbd:last-of-type { margin-right: .3em }
 dialog {
-  color: inherit;
-  background: linear-gradient(#103050f7, #051328f7);
-  border: 1px solid #5e93bb;
-  outline: 3px solid #020d21;
-  padding: clamp(22px, 4vh, 42px) clamp(24px, 3.1vw, 48px);
-  border-radius: 18px;
-  box-shadow:
-    0 28px 100px #0008,
-    inset 0 2px 0 #9adfff3b;
-  width: min(430px, 90vw);
+  color: #f0f4f4;
+  background: linear-gradient(155deg, #122b3a, #05121efc 60%, #0c1c25);
+  border: 1px solid var(--trim);
+  outline: none;
+  padding: clamp(20px, 3.65vh, 38px) clamp(24px, 3vw, 46px);
+  border-radius: 12px;
+  width: min(470px, 94vw);
   max-height: 94vh;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #597283 transparent;
+  font-variant-numeric: tabular-nums;
 }
 dialog::backdrop {
-  background: #010b1ec4;
-  backdrop-filter: blur(5px);
+  background: #010915b5;
+  backdrop-filter: blur(3px);
 }
 dialog:has(.guide),
 dialog:has(table) {
   width: min(636px, 94vw);
 }
 dialog:has(.role-select) {
-  width: min(926px, 94vw);
+  width: min(1040px, 94vw);
   padding: clamp(16px, 3vh, 34px) clamp(18px, 2.4vw, 34px);
-  background: linear-gradient(#102640ee, #040d1cf7);
+  color: #f0f4f4;
 }
 #role-select-title {
   margin: 0 auto clamp(14px, 2.6vh, 26px);
@@ -411,7 +360,7 @@ dialog:has(.role-select) {
 }
 .role-card {
   --accent: var(--cyan);
-  --accent-soft: #1a587844;
+  --accent-soft: #183847;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -421,23 +370,22 @@ dialog:has(.role-select) {
   padding: 0;
   overflow: hidden;
   --pad: clamp(15px, 1.65vw, 24px);
-  border-radius: 14px;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 42%, #345577);
-  background: linear-gradient(160deg, var(--accent-soft), #071930f2 65%);
-  box-shadow: inset 0 1px 0 #d9f6ff1f, 0 8px 22px #0006;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 37%, #2b4146);
+  background: linear-gradient(168deg, var(--accent-soft), #061522 68%);
   color: #e9f5ff;
   transition: transform 0.16s, border-color 0.16s, box-shadow 0.16s, background 0.16s;
 }
 .role-card.role-assassin {
-  --accent: #ffac80;
-  --accent-soft: #6e242044;
+  --accent: #f3c493;
+  --accent-soft: #493124;
 }
 .role-card:hover,
 .role-card:focus-visible {
   color: #fff;
-  transform: translateY(-3px);
+  transform: none;
   border-color: var(--accent);
-  box-shadow: inset 0 1px 0 #fff3, 0 12px 26px #0008;
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .role-art {
   display: block;
@@ -466,7 +414,7 @@ dialog:has(.role-select) {
   stroke-width: 2.2;
 }
 .role-head strong {
-  font-size: clamp(21px, 2.75vh, 27px);
+  font: 800 clamp(23px, 3vh, 32px)/1.32 var(--display);
   color: #fff;
   letter-spacing: 0.04em;
 }
@@ -486,7 +434,7 @@ dialog:has(.role-select) {
   margin: 12px 0;
   display: grid;
   gap: 5px;
-  font-size: clamp(13px, 1.65vh, 14px);
+  font-size: clamp(13px, 1.73vh, 16px);
   font-weight: 500;
   padding: 10px 0;
   border-block: 1px solid #3c608255;
@@ -497,7 +445,7 @@ dialog:has(.role-select) {
   gap: 8px;
 }
 .role-stats dt {
-  color: #9cb8d6;
+  color: var(--steel);
 }
 .role-stats dd {
   margin: 0;
@@ -509,31 +457,32 @@ dialog:has(.role-select) {
 .role-growth,
 .role-control {
   margin: 0;
-  font-size: clamp(12.5px, 1.55vh, 13.5px);
+  font-size: clamp(13px, 1.66vh, 16px);
   line-height: 1.48;
   font-weight: 500;
   color: #d6e7fa;
 }
 .role-growth {
-  color: #b6cae0;
+  color: var(--steel);
 }
+.role-stats svg { width: 1.08em; height: 1.08em; color: #efa48d; vertical-align: -.13em; fill: #bd473a }
+.role-control {
+  margin-top: .48em;
+  min-height: 1.7em;
+}
+.role-control kbd { margin: 0 .12em }
 .role-cta {
-  margin: 16px var(--pad) 20px;
-  padding: 10px 14px;
-  border-radius: 9px;
+  margin: 18px var(--pad) 20px;
+  padding: .64em 1em;
+  border-radius: 4px;
   text-align: center;
-  font-weight: 800;
-  font-size: 15px;
-  letter-spacing: 0.05em;
-  color: #161004;
-  background: linear-gradient(175deg, #ffe77a, #ffba24);
-  box-shadow: inset 0 -2px 0 #c97b0b;
+  font-weight: 760;
+  font-size: clamp(15px, 1.8vh, 18px);
+  letter-spacing: .07em;
+  color: #061720;
+  background: color-mix(in srgb, var(--accent) 94%, #deebed);
 }
-.role-assassin .role-cta {
-  color: #290c07;
-  background: linear-gradient(175deg, #ffbc88, #ff7553);
-  box-shadow: inset 0 -2px 0 #911d1b;
-}
+.role-card:is(:hover,:focus-visible) .role-cta { filter: brightness(1.08) }
 @media (max-height: 670px) and (min-width: 681px) {
   .role-art {
     aspect-ratio: auto;
@@ -551,30 +500,72 @@ dialog:has(.role-select) {
 @media (max-width: 680px) {
   .role-select {
     grid-template-columns: 1fr;
-    gap: 12px;
+    gap: 10px;
   }
   dialog:has(.role-select) {
     overflow-y: auto;
+    padding: 13px;
   }
+  #role-select-title { margin-bottom: 11px; font-size: 25px }
+  #role-select .close { top: 10px; right: 11px; width: 32px }
+  .role-card { --pad: 12px }
+  .role-art { aspect-ratio: auto; height: clamp(68px,10.4vh,111px); background-size: cover; background-position: center 12% }
+  .role-assassin .role-art { background-position: center 85% }
+  .role-head { margin-block: 6px 2px; gap: 7px }
+  .role-head strong { font-size: 21px }
+  .role-head small { font-size: 12px; letter-spacing: .04em }
+  .role-icon svg { width: 1.38em; height: 1.38em }
+  .role-control, .role-growth, .role-stats { font-size: 13px }
+  .role-control { margin-top: .21em }
+  .role-stats { padding-block: 5px; margin-block: 5px; gap: 1px }
+  .role-cta { margin-block: 8px 10px; padding-block: .48em }
+}
+@media (min-width: 620px) and (max-height: 440px) {
+  dialog:has(.role-select) { padding: 9px 13px }
+  #role-select-title { font-size: 23px; margin-bottom: 7px }
+  #role-select .close { top: 6px; right: 10px; width: 32px }
+  .role-select { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px }
+  .role-card { --pad: 10px }
+  .role-art { height: clamp(48px, 15.3vh, 68px); background-position: center 16% }
+  .role-assassin .role-art { background-position: center 83% }
+  .role-head { margin-block: 5px 2px; gap: 6px }
+  .role-head strong { font-size: 20px; line-height: 1.2 }
+  .role-head small { font-size: 12px; letter-spacing: .02em }
+  .role-icon svg { width: 22px; height: 22px }
+  .role-control, .role-growth, .role-stats { font-size: 13px }
+  .role-control { margin-top: .21em }
+  .role-stats { padding-block: 4px; margin-block: 4px; gap: 0 }
+  .role-cta { margin-block: 7px 9px; padding-block: .41em }
 }
 dialog[open] {
-  animation: pop 0.2s ease-out;
+  animation: pop .18s cubic-bezier(.17,.82,.25,1);
 }
 @keyframes pop {
   from {
-    opacity: 0;
-    transform: translateY(15px);
+    opacity: .56;
+    transform: translateY(8px);
   }
 }
 h2 {
-  margin: 0 auto 3vh;
-  font-size: clamp(26px, 4vh, 46px);
-  font-weight: 1000;
-  letter-spacing: 0.08em;
-  transform: skewX(-9deg);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .56em;
+  margin: 0 auto clamp(14px, 2.55vh, 26px);
+  font: 800 clamp(26px, 3.7vh, 40px)/1.3 var(--display);
+  letter-spacing: .075em;
   text-align: center;
-  color: var(--gold);
+  white-space: nowrap;
+  color: var(--paper);
 }
+h2:has(+ .close) { padding-inline: 35px }
+h2::before, h2::after {
+  content: '';
+  width: clamp(1.16em, 5vw, 2.12em);
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gold));
+}
+h2::after { transform: scaleX(-1) }
 h3 {
   letter-spacing: 0.1em;
   color: var(--gold);
@@ -585,7 +576,7 @@ h3 {
 h3:after {
   content: '';
   height: 1px;
-  background: #345577;
+  background: var(--trim);
   flex: 1;
 }
 .close {
@@ -595,18 +586,32 @@ h3:after {
   right: 20px;
   font-size: 15px;
 }
-.guide {
-  font-size: clamp(14px, 1.85vh, 17px);
-  font-weight: 500;
-  line-height: 1.6;
-  color: #deedff;
+#panel[open]:has(.guide) {
+  display: grid;
+  grid-template-rows: auto minmax(0,1fr) auto;
+  width: min(1180px, 94vw);
 }
+.guide {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #8096a1 transparent;
+  scrollbar-width: thin;
+  padding-inline: .25em .68em;
+  font-size: clamp(14px, 1.78vh, 16px);
+  font-weight: 500;
+  line-height: 1.56;
+  color: #dce8ef;
+}
+.guide:focus-visible { outline: 1px solid var(--cyan); outline-offset: 2px }
+.guide kbd { margin: 0; font-size: .88em }
+.guide h3 { margin-block: .64em .8em }
+.guide + .action { width: min(372px, 64%); margin-block: clamp(12px, 1.8vh, 22px) 0 }
 .guide strong {
   color: var(--cyan);
 }
-.guide p {
-  margin: 1.3vh auto;
-}
+.guide p { margin-block: .66em }
+.guide p:first-child { margin-top: 0 }
 .powers {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -633,7 +638,7 @@ dialog .action {
 }
 dialog .link {
   font-size: 16px;
-  color: #c2e0ff;
+  color: var(--steel);
   margin-top: 21px;
 }
 label,
@@ -647,7 +652,7 @@ output,
   color: var(--cyan);
 }
 input {
-  accent-color: #49e6f8;
+  accent-color: var(--gold);
   width: 100%;
   margin: 22px 0 24px;
 }
@@ -656,11 +661,11 @@ select {
   margin: 10px 0 18px;
   padding: 10px 12px;
   color: #eaf6ff;
-  background: #071930;
-  border: 1px solid #3c6082;
-  border-radius: 8px;
+  background: #081721;
+  border: 1px solid var(--trim);
+  border-radius: 4px;
   font: inherit;
-  accent-color: #49e6f8;
+  accent-color: var(--gold);
 }
 table {
   width: 100%;
@@ -679,40 +684,81 @@ td svg {
   vertical-align: middle;
 }
 th {
-  color: #99b3d2;
+  color: #adbfcc;
   font-size: 0.87em;
-  border-bottom: 1px solid #345577;
+  border-bottom: 1px solid var(--trim);
 }
 .me {
-  color: var(--gold);
-  background: #de9b1d24;
+  color: var(--cyan);
+  background: linear-gradient(90deg, #19607188, #19546955 68%, transparent);
+  box-shadow: inset 1px 0 0 var(--cyan);
 }
+#result-standings tbody tr:first-child:not(.me) { color: var(--gold) }
 .result-actions {
   display: flex;
+  gap: .78em;
+  margin-top: clamp(14px, 2.6vh, 28px);
   align-items: center;
   justify-content: space-between;
 }
-.result-actions .action {
-  width: 50%;
+.result-actions .link { margin: 0; padding: .72em .42em; font-size: clamp(14px, 1.78vh, 16px) }
+.result-actions .link[data-action=camera] { color: var(--paper); border-bottom: 1px solid var(--trim) }
+.result-actions .link svg { color: var(--gold); stroke-width: 1.65 }
+.result-actions .action { width: 42%; margin: 0 }
+#panel:has(#sensitivity) label, #panel .sound-line { color: var(--steel) }
+#panel:has(#sensitivity) output { font: 650 1em/1.3 system-ui; font-variant-numeric: tabular-nums }
+#panel:has(#sensitivity) input { margin-block: clamp(8px, 1.6vh, 19px) clamp(12px, 2.25vh, 26px) }
+#panel .sound-line button { min-height: 34px }
+#panel .sound-line button[aria-pressed=false] { color: var(--steel) }
+#panel .menu-links .link { margin: 0; font-size: 14px; letter-spacing: .035em; padding-inline: .74em }
+#panel .menu-links .link[data-action=exit]:hover { color: #ffad99 }
+@media (max-width: 480px) {
+  dialog { padding-inline: 16px }
+  .result-actions { flex-wrap: wrap; justify-content: center }
+  .result-actions .action { width: 100% }
+  #panel .menu-links { gap: 4px }
+  #panel .menu-links .link { font-size: 13px; padding-inline: .52em }
 }
-@media (min-width: 740px) and (max-height: 720px) {
+@media (max-height: 590px) {
+  #panel:has(#sensitivity) { padding-block: 14px }
+  #panel:has(#sensitivity) h2 { margin-bottom: 10px }
+  #panel:has(#sensitivity) select { margin-block: 6px 9px; padding: 7px 9px }
+  #panel:has(#sensitivity) .action { margin-top: 9px; height: 42px }
+  #panel .menu-links { margin-top: 8px }
+}
+/* Give controls and actions separate columns only when a short window
+   would otherwise scroll the continue/exit choices below the fold. */
+@media (min-width: 620px) and (max-height: 430px) {
+  #panel[open]:has(#sensitivity) {
+    display: grid;
+    width: min(720px, 94vw);
+    align-items: center;
+    padding: 12px 24px;
+    grid-template-columns: minmax(0,1.35fr) minmax(194px,1fr);
+    column-gap: clamp(24px,4vw,48px);
+  }
+  #panel:has(#sensitivity) h2 { grid-column: 1 / -1 }
+  #panel:has(#sensitivity) :is(label,input,select,.sound-line) { grid-column: 1 }
+  #panel:has(#sensitivity) .action { grid-area: 2 / 2 / 5; margin: 0; width: 100% }
+  #panel:has(#sensitivity) .menu-links { grid-area: 5 / 2 / 9; display: grid; gap: 0; margin: 0 }
+  #panel .menu-links .link { min-height: 36px }
+  #panel .menu-links .link::before { display: none }
+}
+@media (min-width: 800px) {
+  .guide { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: clamp(20px, 3vw, 46px) }
+  .guide h3 { margin-top: 0 }
+}
+@media (max-height: 720px) {
   dialog:has(.guide) {
-    width: min(944px, 96vw);
     padding: 2.5vh 3vw;
   }
-  .guide {
-    display: grid;
-    grid-template-columns: 42% 1fr;
-    align-items: center;
-    gap: 3vw;
-    line-height: 1.45;
-  }
-  .guide h3 { margin-top: 0 }
-  .guide p { margin: 1.5vh 0 }
+  .guide { line-height: 1.48 }
+  .guide p { margin-block: .6em }
   .guide .powers > div { gap: 8px }
   .guide .powers svg { flex: 0 0 24px }
-  .guide + .action { width: 46%; margin-top: 2vh }
+  .guide + .action { width: min(284px, 65%); margin-top: 2vh; height: 40px; font-size: 18px }
   dialog:has(.guide) h2 { margin-bottom: 1.5vh }
+  dialog:has(.guide) .close { top: 8px; right: 12px; width: 32px }
 }
 @media (min-width: 681px) and (max-height: 720px) {
   #home {
@@ -771,7 +817,6 @@ th {
     width: min(92vw, 420px);
     margin-top: auto;
     padding: 14px 14px 16px;
-    border-radius: 22px;
   }
   h1 {
     width: min(74%, 300px);
@@ -836,10 +881,9 @@ th {
     padding: 10px 16px 10px 24px;
   }
   #home .menu {
-    width: min(40vw, 62vh, 400px);
+    width: min(42vw, 67vh, 400px);
     margin-top: 0;
     padding: 10px 14px 12px;
-    border-radius: 18px;
   }
   h1 {
     width: 86%;
@@ -884,6 +928,19 @@ th {
   :after {
     animation: none !important;
   }
+  :is(#home,dialog) button { transition: none }
+  :is(#home,dialog) button:is(:hover,:active) { transform: none }
+}
+@media (forced-colors: active) {
+  .action span, .role-cta {
+    background: ButtonFace;
+    border: 1px solid ButtonText;
+    color: ButtonText;
+    clip-path: none;
+  }
+  .action span::before { display: none }
+  .result-tabs [aria-selected=true] { text-decoration: underline; text-underline-offset: .32em }
+  :is(#home,dialog) :focus-visible { outline: 2px solid Highlight }
 }
 
 #loading {

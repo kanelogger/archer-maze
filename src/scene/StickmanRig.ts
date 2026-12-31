@@ -1,15 +1,18 @@
 import { Quaternion, Vector3 } from '@babylonjs/core/Maths/math.vector'
-import { COOLDOWN, JUMP_HEIGHT, MAX_CHARGE, RESPAWN, SPEEDS, STEP } from '../config/balance'
+import { ASSASSIN_COOLDOWN, COOLDOWN, JUMP_GRAVITY, MAX_CHARGE, MUZZLE_HEIGHT, RESPAWN, SPEEDS, STEP } from '../config/balance'
+import { jumpSpeed, stepAge, stepLength, stepTicks, strideAt } from '../core/Footing'
+import { wallGrace } from '../core/WallStep'
 import { clamp } from '../core/math'
 import type { Actor, GameEvent, Maze } from '../core/types'
-import { moveCircle, sweep } from '../core/collision'
+import { launchCeiling, moveCircle, sweep } from '../core/collision'
 import { pauldronRim, rivetSeats, type Parts } from './Atelier'
-import { scarves, type Scarf } from './Scarf'
-import { bowContact, drawBow, feathers } from './Bow'
+import { scarves, type Scarf, type ScarfFit } from './Scarf'
+import { bowContact, bowHands, clearMasonry, drawBow, feathers } from './Bow'
 import { drawCowl } from './Cowl'
-import { jumpSpeed } from '../core/Footing'
-import { Footwork, STILL_HANDS, clearKnees, hinge, reachable } from './Footwork'
+import { Footwork, STILL_HANDS, clearKnees, guardElbow, guardHinge, hinge, reachable } from './Footwork'
+import { WallPlant } from './WallPlant'
 import { Balance } from './Balance'
+import { bellPressure } from './BellWind'
 import type { Limbs } from './Limbs'
 import type { Lighting } from './Lighting'
 import type { Coattails } from './Coattails'
@@ -65,6 +68,14 @@ const ease = (x: number) => {
   return v * v * (3 - 2 * v)
 }
 
+// A slow change of support with unequal dwell times on each leg. The
+// held action samples the same body clock as the idle pose, at any
+// frame rate. Neither changes the facing used by the simulation.
+function sway(t: number, id: number) {
+  const phase = (1.13 + .027 * id) * t + 1.81 * id
+  return Math.sin(phase + .62 * Math.sin(.53 * phase + .43))
+}
+
 export class StickmanRig {
   hurt = -1
   private impulseX = 0
@@ -78,28 +89,35 @@ export class StickmanRig {
   readonly carry = { ...STILL_HANDS }
   shot = -1
   arrowTip?: Vector3
+  arrowNock?: Vector3
   private slashTime = -10
   private bladePath?: BladePath
   private readonly drops: DaggerDrop[] = []
   private slashSide: -1 | 1 = 1
   private resistance = 0
+  private cutPlane = 0
   private contact?: number
   private walk: Footwork
   private readonly balance = new Balance()
+  private wall?: WallPlant
+  private prepareBow = false
+  private readonly jamb = new Vector3()
+  private plane = 0
   private readonly thighs: Vector3[] = []
   private readonly knees: Vector3[] = []
   private readonly ankles: Vector3[] = []
   private vx = 0
   private vz = 0
   private raised = 0
+  private intent = 0
+  private lastPull = 0
   private watch = 0
   private previousWatch = 0
   private scale = 1
   private tuck = 0
-  private airMix = 0
-  private airVy = 0
-  private landAge = -1
-  private wasAirborne = false
+  private lastHeight = 0
+  private lastVy = 0
+  private hiddenFall = false
   constructor(
     private a: Actor,
     private maze?: Maze,
@@ -113,7 +131,17 @@ export class StickmanRig {
   }
 
   restoreStride(phase:number) {
-    this.walk.phase=phase
+    this.walk.restore(phase)
+  }
+
+  wallKick(event: GameEvent, time: number, depth = 0) {
+    if (event.type === 'kick' && event.hit && event.yaw !== undefined &&
+      Math.hypot(event.hit.x - event.x, event.hit.z - event.z) > .01) {
+      this.prepareBow = this.a.role === 'archer'
+      this.wall = new WallPlant(this.a, event, time, depth)
+      this.jamb.copyFrom(this.wall.normal)
+      this.plane = this.jamb.x * event.hit.x + this.jamb.z * event.hit.z
+    }
   }
 
   private reaction(age: number) {
@@ -153,7 +181,7 @@ export class StickmanRig {
     const damage = event.value ?? 1
     const shielded = (event.armorLost ?? 0) >= damage && !event.armorBroken
     this.force = shielded ? 0.43 : Math.min(1.28, 0.76 + 0.16 * damage + (event.charged ? .15 : 0))
-    this.hitHeight = hit ? clamp((hit.y / this.scale - 1.05) / .65, -1, 1) : 0
+    this.hitHeight = hit ? clamp(((hit.y - this.lastHeight) / this.scale - 1.05) / .65, -1, 1) : 0
     const moment = hit ? (hit.z - event.z) * this.impulseX - (hit.x - event.x) * this.impulseZ : 0
     this.torque = .24 * clamp(moment / (.38 * this.scale), -1, 1)
     const across = this.impulseX * Math.cos(this.a.yaw) - this.impulseZ * Math.sin(this.a.yaw)
@@ -161,6 +189,18 @@ export class StickmanRig {
   }
 
   slash(time: number, side: -1 | 1 = 1, resistance = 0, contact?: number) {
+    // The trailing hand starts from its guard. A fast return cut has
+    // to clear the first arm. Steel stopped on a guard leaves less room.
+    // Latch the path on commitment. A turn during contact cannot swap it.
+    const a = this.a
+    const link = 1 - ease((time - this.slashTime - ASSASSIN_COOLDOWN) / .19)
+    const across = this.vx * Math.cos(a.yaw) - this.vz * Math.sin(a.yaw)
+    const lead = this.walk.supportAt(1) + .77 * sway(time, a.id)
+    this.cutPlane = clamp(
+      -.31 * side + .39 * lead + .32 * side * across + .32 * a.vy / jumpSpeed +
+      link * (.37 * (this.slashSide === side ? -1 : 1) - .49 * this.resistance - .29 * this.cutPlane),
+      -1, 1,
+    )
     this.slashTime = time
     this.slashSide = side
     this.resistance = resistance
@@ -172,18 +212,45 @@ export class StickmanRig {
 
   step(alert = false) {
     const a = this.a
+    if (a.hp) {
+      this.hiddenFall = false
+      this.lastHeight = a.y
+      this.lastVy = a.vy
+    }
     if (a.hp && this.drops.length) this.drops.length = 0
     const norm = a.role === 'assassin' ? SPEEDS[0] : a.speed
     this.vx += (a.vx / norm - this.vx) * 0.34
     this.vz += (a.vz / norm - this.vz) * 0.34
-    this.raised +=
-      ((a.role === 'archer' && (a.charging || a.cooldown > 0.135) ? 1 : 0) - this.raised) * 0.245
+    const lifting = a.role === 'archer' && (a.charging || (!a.stagger && a.cooldown > .135))
+    this.intent += (Number(lifting) - this.intent) * .43
+    this.raised += (this.intent - this.raised) * .344
+    if (a.charging) this.lastPull = a.charge / MAX_CHARGE
+    else if (!a.cooldown || !a.hp) this.lastPull = 0
     this.previousWatch = this.watch
     if (!a.hp || a.role !== 'archer') this.watch = 0
     else if (alert || a.charging || a.cooldown) this.watch += (1 - this.watch) * 0.218
     else this.watch *= patterns[a.id].hunter ? 0.962 : 0.934
     if (a.hp) this.scale += 0.15 * (a.scale - this.scale)
     if (a.invulnerable > 2.96) this.scale = a.scale
+    if (!a.hp || a.role !== 'archer' || !a.stepCooldown) this.prepareBow = false
+    else {
+      const age = stepAge(a)
+      if (age === 0 && this.maze && a.stepYaw !== undefined) {
+        // Read the landing lane once. A nearly head-on stop requires
+        // enough room to lift the free knee through the lower bow limb.
+        const x = Math.sin(a.stepYaw), z = Math.cos(a.stepYaw)
+        const left = stepLength - strideAt(0)
+        const end = moveCircle(this.maze, a, { x: left * x, z: left * z }, a.radius)
+        const next = moveCircle(this.maze, end, { x: .32 * x, z: .32 * z }, a.radius)
+        this.prepareBow = Math.hypot(end.x - a.x, end.z - a.z) < left - .008 &&
+          Math.hypot(next.x - end.x, next.z - end.z) < .114
+        if (this.prepareBow) {
+          this.jamb.set(.32 * x + end.x - next.x, 0, .32 * z + end.z - next.z).normalize()
+          this.plane = this.jamb.x * end.x + this.jamb.z * end.z + a.radius
+        }
+      }
+      if (age > stepTicks + wallGrace + 10 && !a.y) this.prepareBow = false
+    }
     this.walk.update(this.scale, this.raised)
     this.balance.update(a, this.walk)
   }
@@ -199,45 +266,58 @@ export class StickmanRig {
     a: Actor,
     alpha: number,
     closeMix: number,
-    lighting?: Pick<Lighting, 'reflectStep' | 'reflectNeck'>,
+    lighting?: Pick<Lighting, 'reflectStep' | 'reflectNeck'> & Partial<Pick<Lighting, 'castJoint'>>,
     visible = true,
   ) {
-    const airborne = a.y > 0.001 && a.hp > 0
-    if (this.wasAirborne && !airborne && a.hp) this.landAge = 0
-    this.wasAirborne = airborne
-    if (!a.hp) {
-      this.airMix = 0
-      this.airVy = 0
-      this.landAge = -1
-      this.wasAirborne = false
-    } else {
-      const rate = airborne ? 30 : 16
-      this.airMix += ((airborne ? 1 : 0) - this.airMix) * (1 - Math.exp(-dt * rate))
-      if (airborne) this.airVy += (clamp(a.vy / jumpSpeed, -1, 1) - this.airVy) * (1 - Math.exp(-dt * 18))
-      else this.airVy *= Math.exp(-dt * 12)
-      if (this.landAge >= 0) {
-        this.landAge += dt
-        if (this.landAge >= .26) this.landAge = -1
-      }
+    // A charged impact can impose a short weapon lock without releasing
+    // the arrow. Lower the string on the loaded bow through that interval.
+    // Never play a shot from a cooldown alone or change the actual input.
+    if (a.hp && a.role === 'archer' && a.cooldown > 0 && (this.shot < 0 || t - this.shot >= COOLDOWN)) {
+      a = { ...a, cooldown: 0, charge: MAX_CHARGE * this.lastPull * ease(a.cooldown / .19) }
     }
-    const jumpPose = this.airMix
-    const landing = this.landAge < 0 ? 0 : ease(this.landAge / .045) * (1 - ease((this.landAge - .06) / .15))
+    const leap = this.walk.leapAt(alpha)
+    const jumpPose = leap.tuck
+    const landing = leap.compression
     const death = a.hp ? 0 : Math.max(0, RESPAWN - a.respawn - STEP * (1 - alpha))
+    // Death clears the simulation capsule immediately. Let an airborne
+    // silhouette keep its vertical momentum until the knees reach stone.
+    let elevation = a.y
+    if (!a.hp && this.lastHeight > 0) {
+      const fallTime = death + STEP
+      const settleAt = Math.min(.41, Math.sqrt(2 * this.lastHeight / JUMP_GRAVITY))
+      const carry = this.lastHeight + this.lastVy * fallTime - .5 * JUMP_GRAVITY * fallTime * fallTime
+      elevation = Math.max(0, carry) * (1 - ease((fallTime - settleAt * .48) / .22))
+    }
     const cs = Math.cos(a.yaw),
       sn = Math.sin(a.yaw)
     const { x, z, turn, wince, buckle, height } = this.reaction(t - this.hurt)
     const lateral = x * cs - z * sn
     const depth = x * sn + z * cs
-    const moving = Math.min(1, Math.hypot(this.vx, this.vz))
+    const balance = this.balance.sample(alpha)
+    const evade = balance.evade
+    const stop = balance.check * (a.y > 0 ? 0 : 1)
+    const forwardStep = balance.dx * sn + balance.dz * cs
+    const acrossStep = balance.dx * cs - balance.dz * sn
+    const drive = evade * (1 - .5 * stop)
+    const pace = Math.min(1, Math.hypot(this.vx, this.vz)) * (1 - .86 * jumpPose)
+    const burden = clamp(Math.max(2.4 * evade, 1.19 * balance.torso, balance.coil), 0, 1)
+    const moving = pace * (1 - .948 * burden)
     const stride = this.walk.phaseAt(alpha)
     if (!a.id) {
       this.carry.stride = stride
-      this.carry.moving = moving
-      this.carry.lateral = lateral
-      this.carry.depth = depth
+      this.carry.shotTime = this.shot
+      this.carry.moving = pace * (1 - .82 * evade)
+      this.carry.evade = evade
+      this.carry.lateral = lateral - .32 * balance.roll - .16 * leap.support
+      this.carry.depth = depth + .24 * leap.drive - .53 * landing
     }
-    this.arrowTip = undefined
-    if (!visible || death > 0.82 || (!a.id && closeMix > 0 && a.hp)) {
+    this.arrowTip = this.arrowNock = undefined
+    // First person ends on the lethal tick. At a wall the resting boom
+    // can be 12 cm long. Never replace the view hands with the inside of
+    // a hood, even as the spectator camera starts to climb away from it.
+    if (!a.id && !a.hp && distance < 1.08 * this.scale) this.hiddenFall = true
+    const inside = !a.id && (a.hp ? closeMix > 0 : this.hiddenFall)
+    if (!visible || death > 0.82 || inside) {
       if (!visible) this.tuck = 0
       scarf.update(a, { x: a.x, y: a.y, z: a.z }, scarves[a.id], dt, false)
       return
@@ -250,35 +330,67 @@ export class StickmanRig {
     const slump = this.collapseSide * fall
     const settle = ease((death - 0.43) / 0.39)
     const assassin = a.role === 'assassin'
+    // Brace the shoulders into the passing air. Feet, position and weapon
+    // controls never receive a hit response for the harmless pressure wave.
+    const wave = scarf.front(a, t)
+    const pressure = wave ? bellPressure(wave, a, elevation + a.height * .66) : 0
+    const waveSide = wave ? ((a.x - wave.x) * cs - (a.z - wave.z) * sn) /
+      Math.max(1, Math.hypot(a.x - wave.x, a.z - wave.z)) : 0
+    const braceWind = pressure * (1 - .8 * this.raised)
     const strokeAge = assassin ? t - this.slashTime : -1
     const stroke = bladeStroke(strokeAge, this.resistance, this.contact)
     // The free wrist gathers for the opposite cut while the first arm
     // recovers. This only changes the guard, never queues another attack.
     const chamber = ease((strokeAge - .1) / .076) * (1 - ease((strokeAge - .179) / .071))
     const s = this.scale
+    const plant = this.wall?.sample(t, a, this.walk.boots, alpha, s, this.maze)
+    // Roll off the wall and lead with the free shoulder. The loaded arm
+    // retains its aim while the hips and knees absorb the turn below it.
+    const brace = plant ? plant.brace * (1 - .65 * this.raised) : 0
+    const padding = plant?.depth ?? 0
+    const wallSide = plant ? (plant.normal.x * cs - plant.normal.z * sn) * brace : 0
+    const wallFront = plant ? (plant.normal.x * sn + plant.normal.z * cs) * brace : 0
+    const redirect = plant ? (plant.exit.x * cs - plant.exit.z * sn) * brace : 0
     for (const part of Object.values(b)) {
       if (part !== b.shadows && part !== b.glints) part.slot = actorSlot(a.id)
     }
     const offset = (x: number, y: number, z: number) => new Vector3(x * cs + z * sn, y, z * cs - x * sn)
     const p = (x: number, y: number, z: number) =>
-      offset(x, y, z).scaleInPlace(s).addInPlaceFromFloats(a.x, a.y, a.z)
+      offset(x, y, z).scaleInPlace(s).addInPlaceFromFloats(a.x, elevation, a.z)
     const rot = (yaw = 0, pitch = 0, roll = 0) => Quaternion.RotationYawPitchRoll(a.yaw + yaw, pitch, roll)
-    const fwd = this.vx * sn + this.vz * cs,
-      side = this.vx * cs - this.vz * sn
-    const balance = this.balance.sample(alpha)
-    const drift = balance.x * cs - balance.z * sn
-    const surge = balance.x * sn + balance.z * cs
-    const support = this.walk.supportAt(alpha)
+    const gait = 1 - .835 * burden
+    const fwd = (this.vx * sn + this.vz * cs) * gait,
+      side = (this.vx * cs - this.vz * sn) * gait
+    const drift = (balance.x * cs - balance.z * sn) * (1 - .53 * burden)
+    const surge = (balance.x * sn + balance.z * cs) * (1 - .53 * burden)
+    const support = this.walk.supportAt(alpha) + leap.support
     const strafe = clamp(side, -1, 1)
     // Rotate the pelvis toward the leading leg. Transfer weight onto the
     // planted foot and let the centre of mass rise during the flight.
-    const swing = Math.sin(stride) * clamp(-fwd + 0.32 * side, -1, 1)
+    const swing = Math.sin(stride) * clamp(-fwd + 0.32 * side, -1, 1) * (1 - jumpPose) * gait
     const weight = Math.sin(stride - 0.53) * moving
     const shoulder = assassin ? 0 : this.raised
+    const reach = balance.swing * (1 - jumpPose) * (1 - shoulder) * (1 - stroke.brace) * (1 - fall) * gait
+    // The braking heel carries the pelvis first. The chest continues
+    // with the burst, the head stabilises, then the wrists catch up.
+    const { torso, skull, glove, coil } = balance
+    const free = 1 - .89 * shoulder
+    const bank = acrossStep * (torso - .32 * stop - .51 * coil) * (1 - .54 * shoulder)
+    const tail = (torso - drive) * free
+    const lookAhead = (skull - torso) * free
     const charge = a.charge / MAX_CHARGE
     const fit = patterns[a.id]
     const watch = this.previousWatch + (this.watch - this.previousWatch) * alpha
-    const breath = Math.sin((a.id ? 2.46 + a.id * 0.073 : 2.68) * t + a.id * 2.39)
+    const supportShift = sway(t, a.id)
+    const respiratory = (a.id ? 2.46 + a.id * .073 : 2.68) * t + a.id * 2.39 + .18 * supportShift
+    const breath = Math.sin(respiratory)
+    const breatheOut = Math.cos(respiratory)
+    // Compression first transfers the weight between the soles. Chest,
+    // head and the unloaded wrists counter-rotate, keeping the gaze stable.
+    const stillness = (1 - .79 * moving) * (1 - .87 * burden) * (1 - jumpPose) *
+      (1 - drop) * (1 - .84 * stroke.brace) * (1 - shoulder)
+    const poise = supportShift * stillness
+    const exhale = breatheOut * stillness
     // Hunters carry high, scavengers cradle the bow while looking for
     // supplies. Give up every idle offset as the string comes under load.
     const sight = a.id && a.charging ? Math.max(shoulder, ease(a.charge / 0.1)) : shoulder
@@ -292,9 +404,11 @@ export class StickmanRig {
     const carriage = fit.hunter ? 1 : fit.scout ? -1 : 0
     const search = Math.sin(t * 1.27 + a.id * 2.12) * (fit.scout ? 0.225 : 0.103) * rest
     const follow = !assassin && a.cooldown ? Math.sin((Math.PI * a.cooldown) / COOLDOWN) : 0
-    const recoil = assassin ? 0 : clamp(1 - (t - this.shot) * 5, 0, 1)
+    const releaseAge = t - this.shot
+    const recoil = assassin ? 0 : ease(releaseAge / .04) *
+      (1 - ease((releaseAge - .04) / .164)) * (.33 + .67 * this.lastPull)
     const lift = 0.042 * (moving - weight * weight) + 0.007 * breath
-      - 0.085 * balance.dip - 0.023 * Math.abs(support)
+      - 0.085 * balance.dip * (1 - jumpPose) - 0.023 * Math.abs(support)
     const forwardGuard = assassin ? (1 - stroke.brace) * (1 - fall) : 0
     const drawTurn = 1.39 * shoulder + .46 * forwardGuard
     // Draw the cutting shoulder back, then drive it across the torso.
@@ -302,8 +416,11 @@ export class StickmanRig {
     const carryTurn = 2.4 * shift + 0.21 * guard + 0.082 * carriage * rest + 0.25 * search - 0.063 * follow
     const twist = 0.65 * drawTurn - 0.155 * swing + 0.165 * lateral + slashTwist + carryTurn + turn - .21 * slump
       + balance.twist * (0.32 - 0.23 * shoulder) * (1 - 0.7 * stroke.arc) + 0.1 * strafe * ready
+      - .049 * reach - .057 * leap.support + .224 * bank - .042 * poise + .014 * exhale
+      + .19 * redirect - .153 * wallSide
     const hipTurn = 0.18 * swing + .268 * shoulder + 0.35 * slashTwist + .23 * turn - .08 * slump
-      + balance.twist * 0.85 + 0.6 * strafe + .15 * forwardGuard
+      + balance.twist * 0.85 + 0.6 * strafe + .15 * forwardGuard + .052 * poise
+      + .236 * wallSide - .066 * redirect
     const crouch = bend + 0.013 * forwardGuard + 0.079 * stroke.brace + 0.019 * chamber + 0.027 * guard + (fit.scout ? 0.04 * rest : 0)
     // Bend the knees on a steep downhill aim so the new crown clears
     // the optical axis without steering the lens or the projectile.
@@ -312,55 +429,83 @@ export class StickmanRig {
     // Keep the hip and eye landmarks inside the 1.84 m capsule.
     // During a sprint the hips settle back over a bent supporting knee.
     let hips = .94 + lift - .106 * moving - .609 * drop - .032 * catchWeight - kneeDip - crouch
-      - .16 * jumpPose - .24 * landing
+      - .113 * leap.drive - .109 * jumpPose - .223 * landing
+      - .055 * (plant?.fold ?? 0)
+      - ((assassin ? .205 : .168) * drive + .101 * stop) * (1 - .48 * shoulder) * (1 - .58 * jumpPose)
     let center = .094 * slump + shift + side * 0.033 + 0.024 * weight + 0.086 * lateral - 0.052 * stroke.arc * this.slashSide
-      + 0.078 * drift + 0.068 * support - .024 * forwardGuard
+      + 0.078 * drift + 0.068 * support - .024 * forwardGuard + .081 * balance.roll * (1 - shoulder) + .122 * bank
+      + .033 * poise - .006 * exhale
+      - (.125 + .62 * padding / s) * wallSide + .048 * redirect
     const impulse =
-      0.74 * bend +
+      0.74 * bend + .009 * exhale - .008 * poise - (.14 + .67 * padding / s) * wallFront +
       fwd * 0.105 +
       surge * 0.115 + .047 * forwardGuard +
       0.04 * shoulder -
       0.08 * recoil +
       (.095 + .027 * height) * depth +
+      (.075 * torso + forwardStep * (.084 * torso - .032 * stop + .025 * coil)) * (1 - .64 * shoulder) +
       0.29 * fall +
       (assassin ? 0.09 * moving + 0.14 * stroke.brace + 0.082 * stroke.lift - 0.061 * stroke.recoil : 0)
     let lean = clamp(impulse, -0.3, 0.336)
     if (assassin && this.maze) ({ center, lean } = fitHarness(a, this.maze, center, lean))
     lean = clamp(
       lean +
-        jumpPose * (.12 + .18 * Math.max(0, this.airVy) + .08 * Math.max(0, -this.airVy)) +
-        .24 * landing,
+        jumpPose * (.105 + .12 * Math.max(0, leap.ascent) + .06 * Math.max(0, -leap.ascent)) +
+        .104 * leap.drive + .215 * landing,
       -0.32,
       0.4,
     )
+    const phase = this.prepareBow ? stepAge(a) - (1 - alpha) : 0
+    const liftOverKnee = this.prepareBow ? ease((phase + 1) / 4) *
+      Math.max(ease(a.y / .5), 1 - ease((phase - stepTicks - wallGrace) / 10)) : 0
+    const beforeCenter = center, beforeLean = lean
+    const loaded = liftOverKnee * sight
+    const wall = this.jamb
+    const outside = loaded ? wall.x * cs - wall.z * sn : 0
+    const front = loaded ? wall.x * sn + wall.z * cs : 0
+    const leftWall = ease((-outside - .78) / .18)
+    const bowLoad = loaded * ease((front + .65) / .55)
+    if (bowLoad > 0) {
+      const shift = (.052 + .216 * Math.max(0, front) + .1 * leftWall +
+        .14 * Math.max(0, -outside * front)) * bowLoad
+      center -= outside * shift
+      lean = clamp(lean - front * shift, -.35, .38)
+    }
+    const pelvis = .46 * center - .062 * acrossStep * tail
     // Let the planted heel pull the pelvis down on a wide cut or stop.
     // A clamped knee alone would leave the shin stretching to the ankle.
     if (!death) {
       const hipX = Math.cos(a.yaw + hipTurn) * 0.108
       const hipZ = -Math.sin(a.yaw + hipTurn) * 0.108
       for (const foot of this.walk.boots) {
-        const ankle = foot.position(alpha)
-        const dx = (ankle.x - a.x) / s - 0.46 * center * cs - foot.side * hipX
-        const dz = (ankle.z - a.z) / s + 0.46 * center * sn - foot.side * hipZ
+        const ankle = plant ? foot.side === plant.side ? plant.ankle : plant.free : foot.position(alpha)
+        const dx = (ankle.x - a.x) / s - pelvis * cs - foot.side * hipX
+        const dz = (ankle.z - a.z) / s + pelvis * sn - foot.side * hipZ
         const rise = Math.sqrt(Math.max(0.25, 0.87 ** 2 - dx * dx - dz * dz))
-        hips = Math.min(hips, ankle.y / s + rise - 0.014 * foot.side * swing)
+        hips = Math.min(hips, (ankle.y - elevation) / s + rise - 0.014 * foot.side * swing)
       }
     }
     const chest = hips + Math.min(.561 - .036 * moving - .241 * fall, Math.sqrt(.566 ** 2 - lean * lean))
+      + .009 * braceWind - .043 * Math.max(-.21, tail) - .021 * coil * free
     const bandColor = !a.id && assassin ? 0x771a2c : scarves[a.id],
       dye = livery[a.id]
 
     const high = chest + 0.068
     const spine = new Spine(
-      p(center * 0.46, hips, 0),
+      p(pelvis, hips, 0),
       p(center, chest, lean),
       s,
       a.yaw + hipTurn,
       a.yaw + twist,
       -.23 * slump - 1.32 * shift - side * 0.042 - 0.041 * swing + 0.053 * shoulder - 0.127 * lateral
-        - 0.065 * support - 0.091 * drift,
+        - 0.065 * support - 0.091 * drift - .082 * balance.roll * (1 - shoulder) - .161 * bank - .038 * poise - .012 * exhale +
+        .034 * waveSide * braceWind + .157 * wallSide - .085 * redirect,
     )
     const belt = spine.at(0, 0.072, 0.01)
+    // Send the posed silhouette to the local light. The left joint
+    // of each pair occupies the odd slot, the right the next slot.
+    lighting?.castJoint?.(a.id, 1, spine.upper)
+    lighting?.castJoint?.(a.id, 2, belt)
     const arm = (j: number) => spine.at(j * fit.shoulder, .48, -j * .025 * shoulder)
     const againstWall = (point: Vector3, radius: number) => {
       const x = point.x - a.x,
@@ -374,7 +519,7 @@ export class StickmanRig {
     }
     const close = !a.id && distance < 0.45 * s
 
-    const shadow = 1 - .38 * jumpPose
+    const shadow = 1 - .55 * ease(elevation / 1.74)
     if (settle < 0.99)
       b.shadows.add(
         new Vector3(a.x, 0.008, a.z),
@@ -387,46 +532,30 @@ export class StickmanRig {
     for (let i = 0; i < 2; i++) {
       const foot = this.walk.boots[i]
       const j = foot.side
-      const ground = foot.position(alpha)
+      const ground = plant ? j === plant.side ? plant.ankle : plant.free : foot.position(alpha)
       let ankle = ground
-      if (a.y > 0) {
-        const localX = (ground.x - a.x) / s
-        const localZ = (ground.z - a.z) / s
-        const localY = ground.y / s
-        const restX = j * (0.154 + 0.029 * this.raised)
-        const restZ = j * (0.082 - 0.235 * this.raised)
-        const airFrac = clamp(a.y / JUMP_HEIGHT, 0, 1)
-        const tuck = this.airMix * (0.5 + 0.5 * ease(airFrac))
-        const stance = offset(
-          restX - j * 0.03 * tuck + 0.014 * this.airVy * tuck,
-          0,
-          restZ + (0.07 - 0.1 * this.airVy) * tuck,
-        )
-        const stanceX = stance.x
-        const stanceZ = stance.z
-        const liftY =
-          0.103 + 0.14 * this.airMix + 0.17 * tuck + (j > 0 ? 0.04 : -0.018) * tuck * this.airVy
-        const blend = this.airMix
-        ankle = new Vector3(
-          a.x + (localX + (stanceX - localX) * blend) * s,
-          a.y + (localY + (liftY - localY) * blend) * s,
-          a.z + (localZ + (stanceZ - localZ) * blend) * s,
-        )
-      } else if (a.y) ankle = ankle.add(new Vector3(0, a.y, 0))
+      if (!a.hp && this.lastHeight) ankle = new Vector3(ground.x, ground.y + elevation - this.lastHeight, ground.z)
       const trail = j !== this.collapseSide
       if (drop > 0) {
         const rest = p(0.142 * j, trail ? 0.193 : 0.103, trail ? -0.275 : 0.245)
         ankle = lerp(ankle, againstWall(rest, 0.2), drop)
       }
       const thigh = spine.at(j * 0.108, j * 0.014 * swing, 0)
-      const knee = hinge(thigh, ankle,
-        offset(side * 0.47 + j * 0.34 + Math.sin(hipTurn), 0.05, Math.cos(hipTurn) + 0.45 * jumpPose), 0.445 * s, 0.429 * s)
+      const pole = offset(side * 0.47 + j * 0.34 + Math.sin(hipTurn), 0.05, Math.cos(hipTurn) + 0.45 * jumpPose)
+      if (plant) {
+        pole.subtractInPlace(plant.normal.scale((j === plant.side ? .69 : .36) * plant.fold))
+        pole.addInPlace(plant.exit.scale((j === plant.side ? -.24 : .39) * plant.fold))
+      }
+      const knee = hinge(thigh, ankle, pole, 0.445 * s, 0.429 * s)
       if (drop > 0) knee.y = Math.max(0.119 * s, knee.y)
       thighs[i] = thigh
       knees[i] = knee
       ankles[i] = ankle
     }
     if (!death) clearKnees(thighs, knees, ankles, s)
+    if (plant && this.maze) {
+      for (let i = 0; i < 2; i++) guardHinge(this.maze, a, thighs[i], knees[i], ankles[i], .113 * s + padding)
+    }
     for (let i = 0; i < 2; i++) {
       const foot = this.walk.boots[i]
       const j = foot.side
@@ -434,8 +563,11 @@ export class StickmanRig {
       const ankle = ankles[i]
       const anklePitch = foot.pitch(alpha) * (1 - drop) + (trail ? 0.7 : 0) * drop
       const heading = foot.heading(alpha)
-      const toe = Quaternion.RotationYawPitchRoll(heading, anklePitch, 0)
+      const toe = plant && j === plant.side ? plant.toe : Quaternion.RotationYawPitchRoll(heading, anklePitch, 0)
       limbs.leg(a, j, thighs[i], knees[i], ankle, toe, s)
+      lighting?.castJoint?.(a.id, 3 + i, thighs[i])
+      lighting?.castJoint?.(a.id, 5 + i, knees[i])
+      lighting?.castJoint?.(a.id, 7 + i, ankle)
       lighting?.reflectStep?.(a.id, j, ankle)
       const contact = (1 - settle) * (1 - ease((ankle.y / s - 0.1) / 0.172))
       if (contact > 0.01)
@@ -448,13 +580,13 @@ export class StickmanRig {
           Quaternion.RotationYawPitchRoll(heading, 0, 0),
         )
     }
-    coat.drape(a, belt, knees, s, hipTurn, t, dt, this.maze)
+    coat.drape(a, belt, knees, s, hipTurn, t, dt, this.maze, thighs)
     coat.doublet.skin(a.id, spine, 0.023 * breath, shoulder, wince, a.role)
 
-    // As the draw shoulder turns inward the knot rides forward on the collar.
-    // This gives the vanes clearance above the quiver without detaching the tails.
-    const neckRoot = assassin ? p(center - .098, high + .026, lean - .103) : spine.at(-.098, .584, -.094)
-    scarf.update(a, neckRoot, bandColor, dt, !close, s, assassin ? 0 : twist)
+    // Tie the two tails into the nape. Using the shoulder frame for
+    // the knot would carry it in front of the eyes during a full draw.
+    const neckRoot = assassin ? p(center - .098, high + .026, lean - .103) :
+      p(center + .026 - .028 * shoulder, high + .014 - .006 * shoulder, lean - .112 - .014 * shoulder)
     limbs.waist(a, belt, hipTurn, s)
     const band = limbs.baldric(a, coat.doublet, spine)
     b.cut.add(spine.at(0.12, 0.089, -0.089), 0.063 * s, 0.057 * s, 0.017 * s, bronze, rot(hipTurn - 0.55))
@@ -528,13 +660,22 @@ export class StickmanRig {
     b.hide.add(atPouch(0, 0.007, -0.008), 0.142 * s, 0.009 * s, 0.108 * s, dark, flap)
     b.rivet.add(atPouch(0, 0.006, -0.063), 0.019 * s, 0.019 * s, 0.009 * s, bronze, flap)
     const nod = ease((death - .206) / .35)
-    const head = p(center + .047 * slump, high + .139 - .043 * nod, lean + .013 + .164 * nod)
-    const look = rot(
-      -.16 * slump + .38 * turn - 0.07 * shoulder + 0.105 * lateral + (a.id ? search : 0),
-      -a.pitch * 0.68 + 0.092 + 0.77 * nod + .094 * buckle + .155 * depth - 0.056 * carriage * rest
-        - .05 * jumpPose * this.airVy + .08 * landing,
-      0.057 * side - 0.11 * lateral - shift - .19 * slump,
+    const head = p(
+      center + .047 * slump + .047 * acrossStep * lookAhead - .012 * poise,
+      high + .139 - .043 * nod - .045 * lookAhead,
+      lean + .013 + .164 * nod + .041 * forwardStep * lookAhead - .005 * exhale,
     )
+    lighting?.castJoint?.(a.id, 0, head)
+    const look = rot(
+      -.16 * slump + .38 * turn - 0.07 * shoulder + 0.105 * lateral + (a.id ? search : 0) +
+        .034 * waveSide * braceWind,
+      -a.pitch * 0.68 + 0.092 + 0.77 * nod + .094 * buckle + .155 * depth - 0.056 * carriage * rest
+        - .05 * jumpPose * leap.ascent + .08 * landing + (.077 * skull + .134 * coil - .061 * stop) * (1 - shoulder) +
+        .045 * braceWind - .013 * exhale,
+      0.057 * side - 0.11 * lateral - shift - .19 * slump + .028 * balance.roll + .057 * bank + .016 * poise,
+    )
+    const fitScarf: ScarfFit = { hip: belt, chest: spine.upper, head, wave }
+    let fasten: ((tilt: Quaternion) => void) | undefined
     if (!close) {
       drawCowl(b, a, head, look, s * (assassin ? .754 : .727), dye, bandColor)
       // Read a rival's play style at range, before their nameplate is legible.
@@ -582,39 +723,47 @@ export class StickmanRig {
           .addInPlace(back.scale(Math.cos(angle) * r * s))
           .addInPlace(across.scale(Math.sin(angle) * r * s))
       const saddle = (angle: number) => onTube(0.5, angle, 0.094)
-      // A 68 mm leather sling rides around the cinch and turns over the
-      // shoulder. Fix both halves to the cinch with a pair of brass studs.
-      const shoulderPos = arm(1)
-      const onCap = (x: number, y: number, z: number) =>
-        new Vector3(x, y, z)
-          .scaleInPlace(s * (scout ? .794 : .852))
-          .applyRotationQuaternionInPlace(rot(twist, 0.1, -0.25))
-          .addInPlace(shoulderPos)
-      const path = [
-        spine.at(-0.15, 0.061, -0.078),
-        spine.at(-0.144, 0.129, -0.137),
-        spine.at(-0.1, 0.172, -0.236),
-        saddle(-0.9),
-        saddle(-0.46),
-        saddle(0),
-        saddle(0.46),
-        saddle(0.9),
-        spine.at(0.124 * fit.chest, 0.374, -0.199 - 0.031 * shoulder),
-        onCap(-0.044, 0.024, hunter ? -0.124 : -0.114),
-        onCap(-0.036, 0.078, -0.067),
-        // The last pair of rivets seats on the crown. Bury the full
-        // width of the cut end inside the shell, including on scouts.
-        onCap(-0.034, 0.094, -0.005),
-        onCap(-0.031, 0.036, 0.044),
-      ]
-      const towardNeck = offset(-Math.cos(twist), 0, Math.sin(twist))
-      const { buckle, tongue, rivets } = limbs.harness(a, path, axis, towardNeck, s)
-      for (let i = 0; i < 4; i++) {
-        b.brass.link(buckle[i], buckle[(i + 1) % 4], 0.009 * s, i % 2 ? kit.trim : gilt)
-        b.rivet.add(buckle[i], 0.011 * s, 0.011 * s, 0.011 * s, bronze)
+      // Attach after solving the right elbow. The shoulder plate and
+      // the tongue of the sling must roll together during a release.
+      fasten = (tilt: Quaternion) => {
+        // A 68 mm leather sling rides around the cinch and turns over the
+        // shoulder. Fix both halves to the cinch with a pair of brass studs.
+        const shoulderPos = arm(1)
+        // The sling stays taut across the back. Only its cut end follows
+        // the moving cap. Rotating the whole saddle with a raised elbow
+        // would pull the leather inside the shoulder blade.
+        const saddleFrame = rot(twist, .1, -.25)
+        const onCap = (x: number, y: number, z: number, frame = saddleFrame) =>
+          new Vector3(x, y, z)
+            .scaleInPlace(s * (scout ? .794 : .852))
+            .applyRotationQuaternionInPlace(frame)
+            .addInPlace(shoulderPos)
+        const path = [
+          spine.at(-0.15, 0.061, -0.078),
+          spine.at(-0.144, 0.129, -0.137),
+          spine.at(-0.1, 0.172, -0.236),
+          saddle(-0.9),
+          saddle(-0.46),
+          saddle(0),
+          saddle(0.46),
+          saddle(0.9),
+          spine.at(.124 * fit.chest, .374, -.212 - .035 * shoulder),
+          onCap(-.044, .024, hunter ? -.14 : -.135),
+          onCap(-.036, .084, -.091),
+          // The last pair of rivets seats on the crown. Bury the full
+          // width of the cut end inside the shell, including on scouts.
+          onCap(-.034, .103, -.027),
+          onCap(-.031, .036, .044, tilt),
+        ]
+        const towardNeck = new Vector3(-1, 0, 0).applyRotationQuaternionInPlace(saddleFrame)
+        const { buckle, tongue, rivets } = limbs.harness(a, path, axis, towardNeck, s)
+        for (let i = 0; i < 4; i++) {
+          b.brass.link(buckle[i], buckle[(i + 1) % 4], 0.009 * s, i % 2 ? kit.trim : gilt)
+          b.rivet.add(buckle[i], 0.011 * s, 0.011 * s, 0.011 * s, bronze)
+        }
+        b.brass.link(tongue[0], tongue[1], 0.006 * s, gilt)
+        for (const stud of rivets) b.rivet.add(stud, 0.012 * s, 0.012 * s, 0.012 * s, gilt)
       }
-      b.brass.link(tongue[0], tongue[1], 0.006 * s, gilt)
-      for (const stud of rivets) b.rivet.add(stud, 0.012 * s, 0.012 * s, 0.012 * s, gilt)
       b.quiver.link(base, lip, 0.16 * s, kit.leather)
       b.hide.link(lerp(base, lip, 0.412), lerp(base, lip, 0.588), 0.174 * s, dark)
       for (const [r, width, diameter, tint] of [
@@ -662,12 +811,14 @@ export class StickmanRig {
       // Otherwise the shortest vanes can sink into the rim on a hard turn.
       const rise = (0.247 * s) ** 2 - (guide.x - lip.x) ** 2 - (guide.z - lip.z) ** 2
       if (rise > 0) guide.y = Math.max(guide.y, lip.y + Math.sqrt(rise))
+      fitScarf.quiver = { foot: base, rim: lip, nock: guide }
       const depth = Vector3.Distance(lip, base) * 0.122
       for (const [x, z, exposed, roll, tint] of arrows) {
         const transverse = across.scale(x * s).addInPlace(back.scale(z * s))
         const exit = lip.add(transverse)
         const sway =
-          (0.0055 * moving * Math.sin(stride * 2 + roll * 0.34) - 0.009 * wince + 0.004 * recoil) * s
+          (0.0055 * moving * Math.sin(stride * 2 + roll * 0.34) - 0.009 * wince + 0.004 * recoil
+           - .012 * bank * exposed / .247) * s
         const nock = guide
           .add(axis.scale((exposed - 0.247) * s))
           .addInPlace(transverse.scale(1.46))
@@ -705,25 +856,31 @@ export class StickmanRig {
       }
     }
 
+    scarf.update(a, neckRoot, bandColor, dt, !close, s, assassin ? 0 : twist, fitScarf)
+
     // The second, thinner lame rides on the upper arm. The same shoulder
     // socket sets the position of the compressed fabric below its rim.
     const lowerGuard = !close && fit.hunter && !assassin
-    const sleeve = (j: number, upper: Vector3, elbow: Vector3, hand: Vector3, axis: Vector3) => {
+    const sleeve = (j: number, upper: Vector3, elbow: Vector3, hand: Vector3, axis: Vector3,
+      forward?: Vector3, wrist?: Vector3) => {
       if (!close) {
         const hunter = fit.hunter && !assassin, scout = fit.scout && !assassin
         let tilt = rot(twist, 0.1, -j * 0.25)
-        if (assassin || j < 0) {
-          // Let the loose plate ride up and out with the extended arm.
-          // The opposite plate is held against the archer by the sling.
-          const resting = Vector3.Down().applyRotationQuaternionInPlace(tilt)
-          const along = elbow.subtract(upper).normalize()
-          const lift = ease((0.94 - Vector3.Dot(resting, along)) / 0.59)
-          const opening = lerp(resting, along, lift * (hunter ? 0.42 : 0.73)).normalize()
-          const turn = Quaternion.Identity()
-          Quaternion.FromUnitVectorsToRef(resting, opening, turn)
+        // Allow the wool a little movement inside the turned rim. Beyond
+        // that clearance the arm carries the plate with it. A fixed cap
+        // on the string side exposed the sleeve through the top on release.
+        const resting = Vector3.Down().applyRotationQuaternionInPlace(tilt)
+        const along = elbow.subtract(upper).normalize()
+        const angle = Math.acos(clamp(Vector3.Dot(resting, along), -1, 1))
+        const clearance = hunter ? .208 : .106
+        if (angle > clearance) {
+          const joint = Quaternion.Identity()
+          Quaternion.FromUnitVectorsToRef(resting, along, joint)
+          const turn = Quaternion.Slerp(Quaternion.Identity(), joint, 1 - clearance / angle)
           tilt = turn.multiply(tilt)
         }
-        const size = s * (assassin ? j > 0 ? .694 : .82 : scout ? .794 : .852)
+        if (j === 1) fasten?.(tilt)
+        const size = s * (assassin ? j > 0 ? .825 : .867 : scout ? .794 : .852)
         // Broader on the free arm, leaving the harness shoulder and
         // its rivet line in the original socket.
         const flare = j < 0 ? pose.roll * .35 + (a.id || assassin ? 0 : .107) : 0
@@ -758,12 +915,18 @@ export class StickmanRig {
         const q = Quaternion.RotationQuaternionFromAxis(x, y, Vector3.Cross(x, y))
         b.pauldron.add(lerp(upper, elbow, .242), .804 * s, .492 * s, .822 * s, 0x514135, q)
       }
-      limbs.arm(a, j, upper, elbow, hand, axis, s, lowerGuard)
+      const easeGrip = assassin || j > 0 ? 0 : shoulder * (.28 + .72 * this.lastPull) *
+        (1 - .52 * recoil) * (1 - .42 * evade)
+      limbs.arm(a, j, upper, elbow, hand, axis, s, lowerGuard, forward, wrist, easeGrip)
+      const side = j < 0 ? 0 : 1
+      lighting?.castJoint?.(a.id, 9 + side, upper)
+      lighting?.castJoint?.(a.id, 11 + side, elbow)
+      lighting?.castJoint?.(a.id, 13 + side, hand)
     }
     const braceFall = (hand: Vector3, upper: Vector3, j: number) => {
       const leading = j === this.collapseSide
       const reach = leading ? .47 : .24
-      const target = againstWall(p(j * .32, leading ? .092 : .17, reach), .1)
+      const target = againstWall(p(j * .32, leading ? .092 : .213, reach), .1)
       const weight = leading ? ease((death - .14) / .26) : ease((death - .225) / .31)
       Vector3.LerpToRef(hand, reachable(upper, target, .666 * s), weight, hand)
     }
@@ -780,6 +943,12 @@ export class StickmanRig {
         let dirX = j * 0.36 + 0.13 * parry
         let dirY = 0.61 - 0.12 * parry
         let dirZ = 0.72 + 0.09 * parry
+        // The blade-carrying wrist counterbalances the driving knee. The
+        // armed shoulder stops pumping as the stroke takes the load.
+        hy -= j * .042 * reach
+        hz += j * .075 * reach
+        dirY -= j * .13 * reach
+        dirZ += j * .104 * reach
         // Hold the parrying blade out front and keep the dominant wrist
         // high beside the ribs. Both arms release into the original cut.
         hx -= j * .043 * forwardGuard
@@ -787,6 +956,12 @@ export class StickmanRig {
         hz += (j > 0 ? -.077 : .105) * forwardGuard
         dirX += (j > 0 ? -.27 : .11) * forwardGuard
         dirY += (j > 0 ? .19 : -.12) * forwardGuard
+        const breathLift = (j > 0 ? .011 : .017) * exhale
+        hx += .016 * j * exhale - .021 * poise
+        hy += .017 * j * poise + breathLift
+        hz -= .024 * j * poise + breathLift
+        dirX += .057 * poise - j * .028 * exhale
+        dirY += .056 * j * exhale + .025 * poise
         if (j === this.slashSide) {
           hx += j * (0.128 * wind - 0.74 * arc + 0.037 * recoil)
           hy += 0.143 * wind + 0.058 * lift - 0.13 * arc + 0.034 * recoil - 0.061 * recover
@@ -794,9 +969,14 @@ export class StickmanRig {
           dirX += j * (0.18 * wind - 1.29 * arc + 0.14 * recoil - 0.17 * recover)
           dirY += 0.16 * wind - 0.61 * arc - 0.31 * lift + 0.18 * recoil
           dirZ += 0.2 * arc + 0.19 * lift
+          // Change the plane of the cut without shifting the blade clock.
+          const path = this.cutPlane
+          hy += path * (.084 * arc + .036 * lift - .028 * recover)
+          hz -= path * (.031 * wind + .027 * arc)
+          dirY += path * (.12 * lift + .177 * arc - .062 * recover)
         } else {
           hx += j * (0.06 * brace + 0.061 * chamber)
-          hy += -0.05 * brace + 0.078 * chamber
+          hy += -0.05 * brace + 0.078 * chamber + .024 * recoil - .029 * this.cutPlane * brace
           hz -= 0.09 * brace + 0.048 * chamber
           dirX += j * 0.124 * chamber
         }
@@ -806,20 +986,38 @@ export class StickmanRig {
         dirX += j * 0.12 * jumpPose
         dirY += 0.15 * jumpPose
         dirZ += 0.05 * jumpPose
+        // Sweep both blades behind a lateral burst. The striking arm is
+        // released the instant a slash begins, including a held chain.
+        const armLoad = glove + j * .31 * (torso - glove)
+        const trailing = armLoad * (1 - brace)
+        const sweep = (armLoad - torso) * (1 - brace)
+        const catchUp = coil * (1 - brace)
+        hx -= .153 * bank * (1 - brace) + acrossStep * (.11 * sweep - .115 * catchUp)
+        hy -= .115 * trailing + .068 * sweep + (.041 - .015 * j) * catchUp
+        hz -= (.086 + .135 * forwardStep) * trailing - .083 * forwardStep * catchUp
+        dirX -= .291 * acrossStep * (trailing - .78 * catchUp)
+        dirY -= .31 * trailing + .14 * sweep - .12 * catchUp
         const intended = p(hx, hy, hz)
         if (this.maze) {
-          const safe = moveCircle(this.maze, a, { x: intended.x - a.x, z: intended.z - a.z }, 0.12 * s)
+          const safe = moveCircle(this.maze, a, { x: intended.x - a.x, z: intended.z - a.z }, .12 * s + padding)
           intended.x = safe.x
           intended.z = safe.z
         }
         const hand = reachable(upper, intended, 0.65 * s)
         if (fall > 0) braceFall(hand, upper, j)
-        const pole = offset(j * 0.55, -0.85, -0.55)
-        const elbow = hinge(upper, hand, pole, 0.328 * s, 0.342 * s)
-        if (fall > 0) elbow.y = Math.max(elbow.y, 0.133 * s)
         const direction = offset(dirX, dirY, dirZ).normalize()
-        let bladeDir = this.maze ? guardBlade(this.maze, hand, direction, 0.45 * s) : direction
-        sleeve(j, upper, elbow, hand, bladeDir)
+        const probe = padding && plant ? hand.add(plant.normal.scale(padding)) : hand
+        let bladeDir = this.maze ? guardBlade(this.maze, probe, direction, 0.45 * s) : direction
+        const gripForward = offset(0, -.8, 1)
+        const transverse = Vector3.Cross(bladeDir, gripForward).normalize()
+        const back = Vector3.Cross(transverse, bladeDir)
+        const wrist = reachable(upper, hand.add(transverse.scale(.041 * j * s))
+          .subtractInPlace(back.scale(.025 * s)), .666 * s)
+        const pole = offset(j * 0.55, -0.85, -0.55)
+        const elbow = hinge(upper, wrist, pole, 0.328 * s, 0.342 * s)
+        if (this.maze && a.hp) guardElbow(this.maze, a, upper, elbow, wrist, s, padding)
+        if (fall > 0) elbow.y = Math.max(elbow.y, 0.133 * s)
+        sleeve(j, upper, elbow, hand, bladeDir, gripForward, wrist)
         if ((!close || !a.hp) && death <= .55) {
           let grip = hand
           let flat = 0
@@ -877,60 +1075,115 @@ export class StickmanRig {
     // ballistic direction when drawing, including the short-shot pose.
     const loose = rest * (1 - this.tuck)
     const cradle = pose.cradle * loose
-    const flex = a.id ? .038 * Math.sin(t * 1.8 + a.id * 1.71) * planted : 0
+    const flex = a.id ? .038 * Math.sin(t * 1.8 + a.id * 1.71) * planted : -.018 * poise + .011 * exhale
     const liftBow = shift + 0.205 * guard + rest * (0.134 * carriage + 0.022 * breath)
-    const slope = (a.pitch * sight - 0.29 * (1 - sight) + liftBow - 0.05 * follow) * (1 - this.tuck)
+    // Carry the lower horn out of the leg's path before contact, then
+    // let the shooting stance take over as soon as the string loads.
+    const loft = (1 - sight) * liftOverKnee
+    const aim = (a.pitch * sight - .29 * (1 - sight) + liftBow - .05 * follow + 0.32 * loft) * (1 - this.tuck)
+    const crestTuck = a.y > 0 ? ease((a.y + MUZZLE_HEIGHT * s - launchCeiling + 1.12) / 1.12) : 0
+    const slope = aim - Math.max(0, aim) * crestTuck
     // Set the nock alongside the cheek. At high elevation the arrow
     // runs over the return of the scarf, so open the draw elbow out.
     const cheek = .19 - (.074 + .246 * Math.max(0, slope)) * shoulder
     const dir = offset(a.id ? (pose.roll - .32) * loose : cheek, Math.sin(slope), Math.cos(slope)).normalize()
     const contactSide = .055 + .104 * Math.abs(Math.sin(slope)) + (fit.hunter ? .019 : 0)
     const intendedGrip = p(
-      center + (a.id ? .096 : .318) + cradle + flex + (a.id ? contactSide : -.15) * shoulder - this.tuck * 0.16,
+      beforeCenter + (a.id ? .096 : .217) + cradle + flex + (a.id ? contactSide : -.049) * shoulder - this.tuck * 0.16,
       chest - .263 + cradle * .64 - flex * .28 + .366 * shoulder + Math.sin(slope) * (.47 + .253 * sight) - this.tuck * 0.18 + 0.111 * guard,
-      lean +
+      beforeLean - .047 * reach +
         0.356 + 0.1 * guard +
         shoulder * (.438 - (.29 + .346 * sight) * (1 - Math.cos(slope))) -
         this.tuck * (0.119 + 0.25 * shoulder),
     )
     intendedGrip.addInPlace(
-      offset(0.02 * jumpPose, (0.16 * jumpPose - 0.05 * landing) * s, -0.04 * jumpPose * s),
+      offset(.02 * jumpPose * s, (.16 * jumpPose - .05 * landing) * s, -.04 * jumpPose * s),
     )
+    if (loft) intendedGrip.addInPlace(offset(-0.3, 0.24, 0.31).scale(loft * s))
+    // Preserve the string and both wrist constraints. A loaded draw
+    // damps this pendulum before the grip moves to its shooting line.
+    if (ready && (glove || coil)) {
+      intendedGrip.addInPlace(offset(
+        acrossStep * (.084 * coil - .103 * (glove - torso)),
+        -.068 * glove - .089 * (glove - torso) - .054 * coil,
+        forwardStep * (.063 * coil - .081 * (glove - torso)),
+      ).scale(ready * s))
+    }
+    // Extend through the heel of the hand instead of bending the elbow
+    // under load. Shared wrist reach retains a small natural flexion.
+    intendedGrip.addInPlace(dir.scale(.066 * s * shoulder * (1 - this.tuck)))
     if (this.maze) {
-      const safe = moveCircle(this.maze, a, { x: intendedGrip.x - a.x, z: intendedGrip.z - a.z }, 0.165 * s)
+      const safe = moveCircle(this.maze, a, { x: intendedGrip.x - a.x, z: intendedGrip.z - a.z }, .165 * s + (plant?.weapon ?? 0))
       intendedGrip.x = safe.x
       intendedGrip.z = safe.z
     }
-    const grip = reachable(arm(-1), intendedGrip, 0.666 * s)
     const cant = 0.41 + 1.65 * flex + ready * pose.cant - 0.11 * shoulder - 0.19 * carriage * rest - 0.132 * guard + 0.071 * follow
+      + (.148 * glove - .215 * bank - .111 * acrossStep * (glove - torso - coil)) * ready
     const bowUp = offset(
-      cant * (1 - this.tuck),
+      (cant + 0.62 * loft) * (1 - this.tuck),
       Math.cos(slope),
       -Math.sin(slope),
     ).normalize()
+    if (this.maze && a.hp) clearMasonry(this.maze, a, intendedGrip, dir, bowUp, s, charge, plant?.weapon ?? 0, plant?.normal, loft)
+    // On a loaded bow roll around the shaft. Both the launch line and
+    // the length of the draw are fixed by the existing sight solution.
+    const depthLimit = this.plane - (plant?.weapon ?? 0)
+    if (bowLoad > 0) {
+      const axis = Vector3.Cross(bowUp, dir).normalize()
+      Vector3.CrossToRef(dir, axis, bowUp)
+      const roll = (.339 - .53 * leftWall - .9 * dir.y) * bowLoad
+      bowUp.scaleInPlace(Math.cos(roll)).addInPlace(axis.scale(Math.sin(roll)))
+      const across = .51 * leftWall - .42 + .584 * dir.y
+      const ahead = .15 * leftWall + .146 + .384 * Math.min(0, dir.y)
+      const lift = .093 - .056 * leftWall - .843 * dir.y
+      intendedGrip.addInPlace(offset(across, lift, ahead).scale(bowLoad * s))
+      const u = Vector3.Dot(bowUp, wall), d = Vector3.Dot(dir, wall)
+      const along = .714 - .464 * charge
+      const reach = Math.max(d * along + .067 * u + .094, Math.abs(u) * .77 + .086,
+        d * (along - .95) + .067 * u + .123)
+      const shift = Vector3.Dot(intendedGrip, wall) + reach * s - depthLimit
+      if (shift > 0) intendedGrip.subtractInPlace(wall.scale(shift))
+    }
     // Mount the arrow on the outside of the 24 mm leather wrap.
     // Use the canted grip frame so the 7 mm shaft cannot sink through
     // the handle when the archer lowers the bow or pitches up.
     const shelf = Vector3.Cross(bowUp, dir).normalize()
     Vector3.CrossToRef(dir, shelf, bowUp)
-    const nock = grip
-      .subtract(dir.scale((0.236 + 0.464 * charge) * s))
-      .addInPlace(bowUp.scale(.067 * s))
-      .addInPlace(shelf.scale(.033 * s))
-    const drawTarget = nock.subtract(dir.scale(0.495 * recoil * s))
-    if (follow) drawTarget.addInPlace(offset(0.052, -0.043, 0).scale(follow * s))
-    drawTarget.addInPlace(
-      offset(0.02 * jumpPose, (0.14 * jumpPose - 0.04 * landing) * s, -0.03 * jumpPose * s),
-    )
-    const releaseHand = reachable(arm(1), drawTarget, 0.665 * s)
+    // Lower the whole assembly rather than bending the flying arrow down
+    // from the face. Both wrists and the serving are solved after the move.
+    if (a.y > 0) {
+      const tip = intendedGrip.y + s * ((.714 - .464 * charge) * dir.y + .067 * bowUp.y + .033 * shelf.y)
+      intendedGrip.y -= Math.max(0, tip - launchCeiling + .058)
+    }
+    // Retain the actual draw length across release. A tap has no stored
+    // half-metre draw, and a full draw keeps the fingers beside the cheek
+    // while the string snaps forward. Jump lift was already applied to grip.
+    // A long pull follows the string past the cheek. On a tap the wrist
+    // begins its return sooner. The next nock always closes on the clock.
+    const load = this.lastPull
+    const releaseLine = follow ? sway(this.shot, a.id) : 0
+    const looseAt = .034 + .03 * load + .01 * releaseLine
+    const relax = a.cooldown ? 1 - ease((COOLDOWN - a.cooldown - looseAt) / (COOLDOWN - looseAt)) : 0
+    const after = dir.scale(-(.464 * this.lastPull * relax + .044 * recoil) * s)
+    if (follow) after.addInPlace(offset(
+      .016 + .018 * load + .012 * releaseLine,
+      -.037 + .018 * load + .022 * releaseLine,
+      -.011 * (1 + releaseLine) * load,
+    ).scale(follow * s))
+    const left = arm(-1), right = arm(1)
+    const { grip, nock, release: releaseHand, bowWrist, drawWrist } =
+      bowHands(left, right, intendedGrip, dir, bowUp, shelf, s, charge, after,
+        bowLoad > .05 ? { head, wall, plane: depthLimit } : undefined)
     for (const j of [-1, 1]) {
-      const upper = arm(j)
+      const upper = j === -1 ? left : right
       const hand = j === -1 ? grip : releaseHand
       if (fall > 0) braceFall(hand, upper, j)
+      const wrist = fall > 0 ? undefined : j === -1 ? bowWrist : drawWrist
       const pole = j === -1 ? offset(-0.38, -1, 0.32) : offset(.72 - .21 * shoulder, -.95 + .789 * shoulder, -1.15)
-      const elbow = hinge(upper, hand, pole, 0.328 * s, 0.342 * s)
+      const elbow = hinge(upper, wrist ?? hand, pole, 0.328 * s, 0.342 * s)
+      if (this.maze && a.hp) guardElbow(this.maze, a, upper, elbow, wrist ?? hand, s, padding)
       if (fall > 0) elbow.y = Math.max(elbow.y, 0.133 * s)
-      sleeve(j, upper, elbow, hand, bowUp)
+      sleeve(j, upper, elbow, hand, bowUp, dir, wrist)
     }
     // By .55s the rising dissolve has passed the flat bow, including
     // the darkest fragments along the irregular edge.
@@ -961,5 +1214,6 @@ export class StickmanRig {
       return
     }
     this.arrowTip = drawBow(b, grip, nock, dir, bowUp, a, s)
+    if(this.arrowTip)this.arrowNock=nock
   }
 }

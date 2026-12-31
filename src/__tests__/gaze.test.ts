@@ -141,3 +141,22 @@ it('keeps gaze and blink together on the real skin material at the closed frame'
     engine.dispose()
   }
 })
+
+it('reacts to a facing flash with the lids first and the iris later, also after seeking',async()=>{
+  const {dazzleAt}=await import('../scene/Cowl')
+  const {lightning}=await import('../core/Weather')
+  const bolt=lightning[0]
+  const player={id:0,charge:0,yaw:bolt.yaw}
+  const sample=(age:number)=>dazzleAt(player,bolt.time+age)
+  expect(sample(-.01)).toBeUndefined()
+  expect(sample(.04)).toEqual({blink:0,pupil:0})
+  const peak=sample(.134)!
+  expect(peak.blink).toBeGreaterThan(.8)
+  expect(peak.pupil).toBe(0)
+  expect(sample(.48)!.blink).toBe(0)
+  expect(sample(.48)!.pupil).toBeGreaterThan(.35)
+  expect(sample(2.5)).toBeUndefined()
+  expect(sample(.134)).toEqual(peak)
+  player.yaw+=Math.PI
+  expect(sample(.134)!.blink).toBeLessThan(.3*peak.blink)
+})

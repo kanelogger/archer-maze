@@ -13,13 +13,16 @@ export const capacity = Math.round(secondsOnFilm / STEP) + preRoll + 1
 export type KeyMoment = { tick:number; label:string }
 export type TrackedFlight = { first:number; last:number; id:number }
 export type Highlight = { tick:number; label:string; score:number }
+// Local visual annotations are stored only on the copied film event.
+// They never enter the input stream or the authoritative state.
+export type FilmEvent=GameEvent & { extinguished?:true }
 export interface Still {
   tick: number
   actors: Actor[]
   orbs: Orb[]
   arrows: Arrow[]
   crystals: Crystal[]
-  events: GameEvent[]
+  events: FilmEvent[]
   bells: Int32Array
   stride: Float64Array
   alert: number
@@ -46,7 +49,7 @@ export class Reel {
   last = -1
   get first() { return Math.max(this.start,this.last-(capacity-preRoll-1)) }
 
-  record(game: GameSimulation) {
+  record(game: GameSimulation,breaksLantern?:(e:GameEvent)=>boolean) {
     const t=game.tick
     if (this.last === t) return
     if(this.start<0 || t!==this.last+1) {
@@ -96,7 +99,8 @@ export class Reel {
     frame.arrows.length=game.arrows.length
     frame.events.length=0
     for (const e of game.events) {
-      const event={...e}
+      const event:FilmEvent={...e}
+      if(e.type==='impact' && e.flight?.charged && breaksLantern?.(e))event.extinguished=true
       if(e.hit) event.hit={...e.hit}
       if(e.flight) event.flight={...e.flight,velocity:{...e.flight.velocity}}
       if(e.incoming) event.incoming={...e.incoming}
@@ -106,19 +110,22 @@ export class Reel {
     frame.bells.set(game.chimes.last)
     frame.alert=0
     for (let i=1;i<game.actors.length;i++) if(game.botAlert(i)) frame.alert|=1<<i
-    this.bookmark(game)
+    this.bookmark(game,frame.events)
   }
 
-  private bookmark(game: GameSimulation) {
+  private bookmark(game: GameSimulation,events:readonly FilmEvent[]) {
     const {tick,history,actors}=game
     const choose=(label:string,score:number)=>{
       if(score<=(this.best?.mark.score??0)||score<=(this.pending?.score??0))return
       this.pending={tick,label,score}
     }
-    for(const e of game.events) {
+    for(const e of events) {
+      if(!e.actor && e.extinguished)choose('一箭熄灯',5.5)
       if(!e.actor && e.type==='chime')choose('鸣钟夺晶',3)
       if(!e.actor && e.type==='deflect')choose('刀锋弹反',6)
+      if(!e.actor && e.type==='kick')choose('蹬墙折跃',5)
       if(e.source!==0)continue
+      if(e.type==='shatter' && e.actor!==e.source)choose('鸣钟断箭',11)
       if(e.type==='hurt'){
         if(e.armorBroken)choose('击碎护甲',4)
         if(e.returned)choose('回箭反击',9)
@@ -167,16 +174,19 @@ export class Reel {
 
   notes() {
     const marks: KeyMoment[]=[]
+    // An arrow can land in the same fraction of a second as its
+    // release. Prefer the consequence over the routine wind-up.
+    const weight:Record<string,number>={阵亡:9,击败:9,弹反:8,断箭:7,熄灯:6,鸣钟:6,破甲:5,蹬墙:5,升级:4,闪步:3,挥刀:2,放箭:1}
     for(let t=this.first;t<=this.last && t>=0;t++){
       for(const e of this.get(t).events) {
         if(e.actor!==0 && e.source!==0)continue
-        const label = e.type==='chime'?'鸣钟':e.type==='kill'?(e.actor?'击败':'阵亡'):
+        const label = e.extinguished?'熄灯':e.type==='chime'?'鸣钟':e.type==='kill'?(e.actor?'击败':'阵亡'):
           e.type==='shot'?'放箭':e.type==='slash'?'挥刀':e.type==='level'?'升级':
-          e.type==='deflect'?'弹反':e.type==='evade'?'闪步':e.type==='hurt'&&e.armorBroken?'破甲':''
+          e.type==='deflect'?'弹反':e.type==='shatter'?'断箭':e.type==='kick'?'蹬墙':e.type==='evade'?'闪步':e.type==='hurt'&&e.armorBroken?'破甲':''
         if (!label) continue
         const previous=marks.at(-1)
         if(previous && t-previous.tick<10) {
-          if (e.type==='kill'||e.type==='chime'||e.type==='level'||e.type==='deflect')Object.assign(previous,{label,tick:t})
+          if (weight[label]>weight[previous.label])Object.assign(previous,{label,tick:t})
         } else marks.push({tick:t,label})
       }
     }

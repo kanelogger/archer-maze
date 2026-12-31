@@ -186,15 +186,47 @@ export class Palette {
     this.write(2, shifted, x, toeY, toeZ, scale)
   }
 
-  hand(origin: V, x: V, y: V, z: V, scale: number, release: number) {
+  hand(origin: V, x: V, y: V, z: V, scale: number, release: number, pull = 0, easeGrip = 0) {
     this.write(0, origin, x, y, z, scale)
     if (release <= 0) {
       for (let i = 1; i < bones; i++) this.data.copyWithin(i * stride, 0, stride)
+      if (easeGrip > 0) {
+        // The bow bears against the heel of the thumb. Keep the index
+        // wrapped while the other fingertips slide round the grip. Each
+        // joint rotates about the handle, preserving the inner clearance.
+        for (let i = 0; i < 4; i++) {
+          const angle = easeGrip * (.042 + .031 * i + .023 * i * i)
+          for (let j = 0; j < 2; j++) {
+            const turn = j ? angle : .26 * angle
+            const c = Math.cos(turn), s = Math.sin(turn)
+            const k = (1 + 2 * i + j) * stride
+            for (let d = 0; d < 3; d++) {
+              this.data[k+d] = c * this.data[d] + s * this.data[d+6]
+              this.data[k+d+6] = c * this.data[d+6] - s * this.data[d]
+            }
+          }
+        }
+      } else if (pull > 0) {
+        // The two lengths of serving meet at different angles above and
+        // below the arrow. The ring finger follows the steeper lower
+        // displacement. Keep the thumb and little finger off the string.
+        const strength = pull * (.72 + .28 * pull)
+        for (let i = 0; i < 3; i++) {
+          const depth = strength * (i === 0 ? .0124 : i === 1 ? .008 : .0173) * scale
+          for (let j = 0; j < 2; j++) {
+            const k = (i * 2 + 1 + j) * stride + 9
+            const advance = j ? depth : depth * .38
+            this.data[k] += z.x * advance
+            this.data[k + 1] += z.y * advance
+            this.data[k + 2] += z.z * advance
+          }
+        }
+      }
       return
     }
     for (let i = 0; i < 5; i++) {
       const thumb = i === 4
-      const curl = release * (thumb ? -0.42 : 1.04 - i * 0.085)
+      const curl = release * (thumb ? -.136 : i === 3 ? .35 : 1.04 - i * .085)
       const at = (a: number) => ({
         dx: x.scale(Math.cos(a)).subtract(z.scale(Math.sin(a))),
         dz: x.scale(Math.sin(a)).add(z.scale(Math.cos(a))),
@@ -202,11 +234,11 @@ export class Palette {
       const proximal = at(curl)
       const distal = at(curl * (thumb ? 1.38 : 1.88))
       const knuckle = origin
-        .add(x.subtract(proximal.dx).scale(scale * (thumb ? 0.029 : 0.035)))
-        .addInPlace(z.subtract(proximal.dz).scale(scale * (thumb ? -0.027 : 0.023)))
+        .add(x.subtract(proximal.dx).scale(scale * (thumb ? .032 : .041)))
+        .addInPlace(z.subtract(proximal.dz).scale(scale * (thumb ? -.034 : .008)))
       const finger = knuckle
-        .add(proximal.dx.subtract(distal.dx).scale(scale * (thumb ? 0.007 : 0.002)))
-        .addInPlace(proximal.dz.subtract(distal.dz).scale(scale * (thumb ? -0.037 : 0.039)))
+        .add(proximal.dx.subtract(distal.dx).scale(scale * (thumb ? .021 : .016)))
+        .addInPlace(proximal.dz.subtract(distal.dz).scale(scale * (thumb ? -.027 : .021)))
       this.write(1 + i * 2, knuckle, proximal.dx, y, proximal.dz, scale)
       this.write(2 + i * 2, finger, distal.dx, y, distal.dz, scale)
     }

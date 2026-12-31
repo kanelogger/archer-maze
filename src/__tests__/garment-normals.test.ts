@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
+import { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import { Scene } from '@babylonjs/core/scene'
 import { CELL, MAX_CHARGE, STEP } from '../config/balance'
@@ -21,6 +22,49 @@ it('checks triangle boundaries before converting to 16-bit indices', () => {
   expect(() => cloth.garmentIndices(3, [1, 2])).toThrow(RangeError)
   for (const invalid of [-1, 1.25, 3, 65536, NaN]) {
     expect(() => cloth.garmentIndices(3, [0, 1, invalid])).toThrow(RangeError)
+  }
+})
+
+it('preserves the exact normals and visible triangle order for all 256 garment masks', () => {
+  const engine = new NullEngine()
+  try {
+    const mesh = new Mesh('eight patches', new Scene(engine))
+    const active = new Uint8Array(8)
+    const points = new Float32Array(8 * 4 * 3)
+    const reference = new Float32Array(points.length)
+    const normals = new Float32Array(points.length)
+    const triangles = new Uint16Array(8 * 6)
+    for (let i = 0; i < 8; i++) {
+      const k = i * 4
+      triangles.set([k, k + 1, k + 2, k + 2, k + 1, k + 3], i * 6)
+    }
+    const stream = new cloth.GarmentSlices(triangles, active.length)
+    const data = Object.assign(new VertexData(), { positions: points, indices: stream.draw, normals })
+    data.applyToMesh(mesh, true)
+    const writes = vi.spyOn(mesh, 'updateIndices')
+    for (let mask = 0; mask < 256; mask++) {
+      points.fill(0)
+      const visible: number[] = []
+      for (let i = 0; i < active.length; i++) {
+        active[i] = (mask >> i) & 1
+        if (!active[i]) continue
+        points.set([0, 1, i, 1, 1, i, 0, 0, i + .2, 1, 0, i - .1], i * 12)
+        visible.push(...triangles.subarray(i * 6, i * 6 + 6))
+      }
+      cloth.garmentNormals(points, triangles, reference)
+      cloth.garmentNormals(points, triangles, normals, active)
+      stream.sync(mesh, active)
+      stream.sync(mesh, active)
+      expect(mesh.isEnabled()).toBe(!!mask)
+      expect(mesh.subMeshes[0].indexCount).toBe(visible.length)
+      expect(Array.from(mesh.getIndices()!).slice(0, visible.length)).toEqual(visible)
+      expect(normals.every((value, i) => value === reference[i])).toBe(true)
+    }
+    // Empty and repeated sets need no upload. Every nonempty set changes once.
+    expect(writes).toHaveBeenCalledTimes(255)
+  } finally {
+    vi.restoreAllMocks()
+    engine.dispose()
   }
 })
 

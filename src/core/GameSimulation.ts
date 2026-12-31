@@ -2,7 +2,8 @@ import { BotController } from '../ai/BotController'
 import { cameraPose } from './cameraPose'
 import { MatchHistory } from './MatchHistory'
 import { Chimes } from './Chimes'
-import { airborne, checkCharge, deflect, displacement, jump, openGuard, plant } from './Footing'
+import { airborne, checkCharge, deflect, displacement, jump, openGuard, plant, stepDestination, stepIndex } from './Footing'
+import { WallStep } from './WallStep'
 import { gemPlane, recallTarget, resonate } from './Resonance'
 import { chimeFlight, type Gong } from './Courtyard'
 import {
@@ -77,6 +78,7 @@ export class GameSimulation {
   private readonly activeBuckets: Actor[][] = []
   private readonly sprays = new Map<number, { start: Vec2; delta: Vec2 }>()
   private readonly pendingSlashes: Array<{ attackerId: number; yaw: number; side: -1 | 1 }> = []
+  private readonly wallSteps = names.map(() => new WallStep())
   private readonly nextSlashSide: Int8Array
   private nextWeightedTime = 0
   private nextId = 1
@@ -312,10 +314,10 @@ export class GameSimulation {
     const slashed = isAssassin ? updateMelee(actor, command) : false
     const charge = isAssassin ? null : updateBow(actor, command)
     if (plant(this.maze,actor,command)) {
-      this.events.push({type:'evade', actor:actor.id, yaw:actor.stepYaw, x:actor.x, z:actor.z})
+      this.events.push({ type: 'evade', actor: actor.id, yaw: actor.stepYaw, x: actor.x, y: actor.y, z: actor.z })
     }
-    jump(actor,command)
-    this.move(actor,command.move)
+    const jumped = jump(actor,command)
+    this.move(actor,command.move,jumped)
     if (slashed) {
       openGuard(actor,command)
       const side = this.nextSlashSide[actor.id] as -1 | 1
@@ -338,13 +340,18 @@ export class GameSimulation {
     this.events.push({ type: 'shot', actor: actor.id, ...start, shotSpeed: Math.hypot(velocity.x, velocity.y, velocity.z) })
   }
 
-  private move(actor:Actor, intent:Vec2) {
+  private move(actor:Actor, intent:Vec2, jumped = false) {
     const delta=displacement(actor,intent,moveSpeed(actor))
-    const pos=moveCircle(this.maze,actor,delta,actor.radius)
+    const sweep = actor.stepCooldown && !actor.stagger && stepIndex(actor) >= 0 ? stepDestination : moveCircle
+    const pos = sweep(this.maze,actor,delta,actor.radius)
     actor.vx=(pos.x-actor.x)/STEP
     actor.vz=(pos.z-actor.z)/STEP
     actor.x=pos.x
     actor.z=pos.z
+    if (actor.stepCooldown) {
+      const kick = this.wallSteps[actor.id].afterMove(this.maze, actor, intent, jumped)
+      if (kick) this.events.push(kick)
+    }
   }
 
   private resolveSlashes() {
@@ -429,11 +436,16 @@ export class GameSimulation {
         this.ledger.overWall++
         continue
       }
-      const hit = sweep(this.maze, arrow, next, this.actors, arrow.owner)
+      const obstacle = sweep(this.maze, arrow, next, this.actors, arrow.owner)
+      const wave = this.chimes.intercept(arrow,next,this.tick,obstacle?.point)
+      const hit = wave ? { point:wave.point, actor:undefined } : obstacle
       if (arrow.charged) resonate(this.maze,this.crystals,arrow,hit?.point??next,this.actors[arrow.owner],this.time)
       if (hit) {
         const eventIndex=this.events.length
-        if (hit.actor) {
+        if (wave) {
+          this.events.push({type:'shatter', actor:arrow.owner, source:wave.caller,
+            ...wave.point, incoming:v, plaza:wave.plaza})
+        } else if (hit.actor) {
           const reflected = deflect(arrow, hit.actor, hit.point)
           if (reflected) {
             hit.actor.parry=0

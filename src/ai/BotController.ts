@@ -1,12 +1,13 @@
-import { isHealing, MAGNET, MAX_CHARGE, STEP } from '../config/balance'
+import { isHealing, MAGNET, MAX_CHARGE, STEP, WALL_HEIGHT } from '../config/balance'
 import { arrowSpeed, ballisticPitch, maxPitch, moveCircle, muzzle, sweep } from '../core/collision'
-import { stepLength } from '../core/Footing'
+import { stepLength, stepTicks } from '../core/Footing'
 import type { Gong } from '../core/Courtyard'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distance } from '../core/math'
 import { cell, center, neighbors } from '../core/maze'
 import type { Actor, Command, Maze, Rng, Vec2 } from '../core/types'
 import { findPath, planningTurn, visible } from './pathfinding'
+import { blockedByRing, jumpLead, observeJump, type JumpSight } from './HunterSight'
 
 type Temperament = 'hunter' | 'roamer' | 'scavenger'
 type State = 'FORAGE' | 'ENGAGE' | 'RETREAT'
@@ -27,6 +28,13 @@ interface Brain {
   yawError: number
   pitchError: number
   plate?: Gong
+  blade?: number
+  notice: number
+  lift?: JumpSight
+  nextLeap: number
+  steady: number
+  flank?: Vec2
+  turnAt: number
   plateRest: number
   visited: Map<number, number>
 }
@@ -55,6 +63,10 @@ function createBrain(bot: Actor, tick: number): Brain {
     drawTime: 0,
     yawError: 0,
     pitchError: 0,
+    notice: 0,
+    nextLeap: 0,
+    steady: 0,
+    turnAt: 0,
     plateRest: 0,
     visited: new Map(),
   }
@@ -66,9 +78,10 @@ function threat(game: GameSimulation, bot: Actor, brain: Brain) {
   for (const actor of game.actors) {
     if (actor === bot || !visible(game.maze, bot, actor) || actor.hp <= 0) continue
     // Favour nearby, wounded opponents. Avoid switching for marginal gains.
+    const range = distance(bot, actor)
     const cost =
-      distance(bot, actor) +
-      actor.hp +
+      range + actor.hp -
+      (actor.role === 'assassin' && brain.role === 'hunter' && range < 10 ? 4 : 0) +
       (actor.invulnerable > 0 ? 25 : 0) -
       (actor.id === brain.target ? 3 : 0)
     if (cost < score) {
@@ -258,6 +271,9 @@ function plan(game: GameSimulation, bot: Actor, brain: Brain, random: Rng) {
   const target = brain.state === 'FORAGE' && range > 10 ? undefined : enemy?.id
   if (target !== brain.target) {
     brain.target = target
+    brain.flank = undefined
+    brain.steady = 0
+    brain.lift = undefined
     brain.reactAt = Math.max(brain.reactAt, game.time + (aggressive ? 0.19 : 0.3) + random() * 0.18)
   }
   const start = cell(bot)
@@ -299,13 +315,95 @@ function turn(yaw: number, target: number) {
   return yaw + clamp(delta, -8 * STEP, 8 * STEP)
 }
 
+// A short walking adjustment and a full step use the same corner
+// collision as a player. Prefer opposite exits on an otherwise tied flank.
+const exits = [.37, -.37, .84, -.84, 0, 1.29, -1.29, 1.63, -1.63]
+  .map(angle => ({ along: Math.cos(angle), across: Math.sin(angle) }))
+
+function screenBlade(game: GameSimulation, bot: Actor, brain: Brain, blade: Actor, cmd: Command, range: number) {
+  if (brain.recovering) return
+  const away = direction(blade, bot)
+  const closing = blade.vx * away.x + blade.vz * away.z
+  const burst = closing > 13
+  const dive = closing > 2.3 && Math.cos(Math.atan2(away.x, away.z) - blade.yaw) > .34
+  const dash = !bot.stepCooldown && ((dive && range < 4.42) || (burst && range < 8.2))
+  if (!dash && (range > 10.5 || (brain.state === 'RETREAT' && range > 5.2))) return
+  // Keep the chosen exit briefly so two similar corners do not cause
+  // oscillation. Seeing a charge can interrupt this ordinary sidestep.
+  if (!dash && brain.flank && game.tick < brain.turnAt) {
+    cmd.move = brain.flank
+    return
+  }
+  const length = dash ? stepLength : 2.16
+  const parity = bot.id % 2 ? 1 : -1
+  let best = dash ? 1.19 : .22
+  for (const { along, across } of exits) {
+    const side = across * parity
+    const x = away.x * along + away.z * side, z = away.z * along - away.x * side
+    const end = moveCircle(game.maze, bot, { x: x * length, z: z * length }, bot.radius)
+    const gain = distance(end, blade) - range
+    const walk = distance(bot, end)
+    if (walk < .46 * length) continue
+    // Cross a fast approach. In a narrow lane with no lateral room
+    // the same test favours slipping away along the wall.
+    const lateral = Math.abs(away.x * (end.z - bot.z) - away.z * (end.x - bot.x))
+    const score = gain + lateral * (dash ? burst ? 1.1 : .71 : .37) + .48 * (walk - length)
+    if (score <= best) continue
+    best = score
+    cmd.move = { x, z }
+    cmd.evade = dash
+  }
+  brain.flank = cmd.move
+  brain.turnAt = game.tick + (cmd.evade ? stepTicks : 7)
+}
+
+// Defensive glances run at 10 Hz, staggered by actor. They never acquire
+// a shot or read another player's inputs, cooldowns or destination. Drop a
+// contact behind cover immediately and demand a fresh reaction on reappearance.
+function watchBlade(game: GameSimulation, bot: Actor, brain: Brain, cmd: Command) {
+  if (brain.role === 'roamer') return
+  const previous = brain.blade
+  let candidate = previous === undefined ? undefined : game.actors[previous]
+  if (candidate && (!visible(game.maze, bot, candidate) || !candidate.hp)) candidate = undefined
+  if ((game.tick + bot.id) % 6 === 0) {
+    let nearest = 11.5
+    for (const p of game.actors) {
+      if (p === bot || !visible(game.maze, bot, p) || !p.hp || p.role !== 'assassin') continue
+      const range = distance(bot, p)
+      if (range < nearest) {
+        nearest = range
+        candidate = p
+      }
+    }
+  }
+  if (candidate?.id !== previous) {
+    brain.blade = candidate?.id
+    brain.notice = game.time + .17
+    brain.flank = undefined
+  }
+  if (!candidate || game.time < brain.notice || bot.invulnerable) return
+  const range = distance(bot, candidate)
+  if (range > (brain.role === 'scavenger' ? 6.1 : 10.6)) return
+  screenBlade(game, bot, brain, candidate, cmd, range)
+  // A vault is readable and punishable on landing, not an immunity window.
+  // Save it for the second approach when a hunter has spent its step.
+  if (brain.role === 'hunter' && !cmd.evade && game.time >= brain.nextLeap &&
+      range < (bot.stepCooldown ? 5.65 : 3.85) && bot.hp >= 2 &&
+      candidate.vx * (bot.x - candidate.x) + candidate.vz * (bot.z - candidate.z) > range * 2.2) {
+    cmd.jump = true
+    brain.nextLeap = game.time + 5.2
+  }
+}
+
 function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): Command {
   const candidate = brain.target === undefined ? undefined : game.actors[brain.target]
   const enemy = candidate && visible(game.maze, bot, candidate) && candidate.hp > 0 ? candidate : undefined
   const move = steer(game, bot, brain, enemy)
   const cmd:Command = { move, yaw: bot.yaw, pitch: turn(bot.pitch, 0), draw: false, release: false, cancel: false }
+  watchBlade(game, bot, brain, cmd)
   if (!enemy) {
     brain.target = undefined
+    brain.lift = undefined
     const g=brain.plate
     if(g && game.chimes.available(g.plaza,game.tick) && visible(game.maze,bot,g) &&
         !bot.cooldown && distance(bot,g)>1.6) {
@@ -329,24 +427,10 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
   const range = distance(bot, enemy)
   const bearing = Math.atan2(enemy.x - bot.x, enemy.z - bot.z)
   cmd.yaw = turn(bot.yaw, bearing)
-  if(brain.role==='hunter' && !bot.stepCooldown && game.time>=brain.reactAt &&
-     enemy.role==='assassin' && range<4.97 && !bot.invulnerable) {
-    // A visibly approaching blade, not a peek at an input packet. Try
-    // two break angles with the same circle test as the human sidestep.
-    const away=direction(enemy,bot)
-    if(enemy.vx*away.x+enemy.vz*away.z>1.7){
-      let clearance=1.32
-      for(const side of [1,-1]){
-        const x=.8*away.x+.6*away.z*side, z=.8*away.z-.6*away.x*side
-        const end=moveCircle(game.maze,bot,{x:x*stepLength,z:z*stepLength},bot.radius)
-        const gain=distance(end,enemy)-range
-        if(gain<=clearance)continue
-        cmd.evade=true
-        cmd.move={x,z}
-        clearance=gain
-      }
-    }
-  }
+  brain.lift = brain.role === 'hunter' && enemy.y > 0
+    ? observeJump(brain.lift, enemy.y, game.tick) : undefined
+  const blade = brain.role === 'hunter' && enemy.role === 'assassin'
+  if (blade && Math.hypot(enemy.vx, enemy.vz) > 14) brain.steady = game.tick + 6
   if (game.time < brain.reactAt || bot.cooldown > 0 || enemy.invulnerable > 0.4) {
     cmd.cancel = bot.charging
     return cmd
@@ -364,11 +448,18 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
 
   const minDraw = Math.max(range > 7 ? 0.29 : 0, brain.drawTime)
   const speed = arrowSpeed(Math.max(minDraw, bot.charge))
-  const lead = (range / speed) * 0.8
+  let lead = (range / speed) * .8
+  if (blade) {
+    // A burst is brief. Bound extrapolation, then let the opponent's
+    // direction settle. Keep the original spread and angular speed.
+    const run = Math.max(1, Math.hypot(enemy.vx, enemy.vz))
+    const closing = ((bot.x - enemy.x) * enemy.vx + (bot.z - enemy.z) * enemy.vz) / Math.max(range, .01)
+    lead = Math.min(.48, range / Math.max(8, speed + closing)) * Math.min(1, 11 / run) * .88
+  }
   const point = {
     x: enemy.x + enemy.vx * lead,
     z: enemy.z + enemy.vz * lead,
-    y: enemy.height * 0.58,
+    y: enemy.height * .58 + (brain.lift ? jumpLead(brain.lift, game.tick, enemy.y, bot.scale, range, speed) : 0),
   }
   const yaw = Math.atan2(point.x - bot.x, point.z - bot.z) + brain.yawError
   cmd.yaw = turn(bot.yaw, yaw)
@@ -377,10 +468,17 @@ function command(game: GameSimulation, bot: Actor, brain: Brain, random: Rng): C
   cmd.pitch = turn(bot.pitch, pitch)
   if (bot.charge < minDraw || Math.cos(yaw - cmd.yaw) < 0.99999 || Math.abs(pitch - cmd.pitch) > 0.005)
     return cmd
+  if (bot.y > 0 && from.y >= WALL_HEIGHT - .07) {
+    cmd.cancel = bot.charge >= BOT_MAX_DRAW
+    return cmd
+  }
+  if (blade && game.tick < brain.steady && bot.charge < BOT_MAX_DRAW) return cmd
   if (sweep(game.maze, from, point, [], bot.id)) {
     if (bot.charge >= BOT_MAX_DRAW) cmd.cancel = true
     return cmd
   }
+  if (brain.role === 'hunter' && bot.charge < BOT_MAX_DRAW &&
+      blockedByRing(game, bot, cmd, from, range / speed, speed)) return cmd
   cmd.release = true
   // Reacquire after each shot. Even at point-blank range there is a window to dodge.
   brain.reactAt = game.time + (brain.role === 'hunter' ? 0.58 : 0.74) + random() * 0.2

@@ -10,6 +10,7 @@ import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import type { Lighting } from './Lighting'
 import { Batch, material } from './Batch'
 import { bowLimb, flightPlumes } from './Bow'
+import { forgedPoint } from './Broadhead'
 import { eyesInShadow, faceWrap, feltHat, hoodShell } from './Cowl'
 
 // Cut on the bias: the upper turn fits under the jaw, the loose return
@@ -75,14 +76,14 @@ function neckWrap(scene: Scene) {
 // Sections: height, two radii, cavity shade and warm metal edge strength.
 const mould = [
   [-0.089, 0.069, 0.067, 0.38, 0],
-  [-0.086, 0.086, 0.081, 0.66, 0],
-  [-0.081, 0.097, 0.087, 0.99, 0.18],
-  [-0.069, 0.101, 0.09, 0.96, 0],
-  [-0.051, 0.103, 0.096, 0.81, 0],
-  [-0.046, 0.109, 0.096, 1.03, 0.77],
-  [-0.042, 0.104, 0.092, 0.65, 0],
-  [-0.038, 0.093, 0.087, 0.42, 0],
-  [-0.028, 0.096, 0.091, 0.56, 0],
+  [-0.086, 0.095, 0.09, 0.66, 0],
+  [-0.081, 0.117, 0.111, 0.99, 0.18],
+  [-0.069, 0.119, 0.111, 0.96, 0],
+  [-0.051, 0.116, 0.107, 0.81, 0],
+  [-0.046, 0.119, 0.111, 1.03, 0.77],
+  [-0.042, 0.116, 0.105, 0.65, 0],
+  [-0.038, 0.11, 0.101, 0.42, 0],
+  [-0.028, 0.109, 0.101, 0.56, 0],
   [-0.026, 0.11, 0.101, 0.83, 0],
   [-0.022, 0.118, 0.109, 0.98, 0.63],
   [-0.016, 0.119, 0.11, 1.1, 1],
@@ -109,7 +110,10 @@ function platePoint(row: number, column: number) {
     cz = Math.cos(a)
   const square = (x: number) => Math.sign(x) * Math.abs(x) ** 0.9
   const ribs = Math.max(0, Math.cos(8 * a)) ** 2
-  const taper = Math.sin((Math.PI * Math.max(0, h + 0.01)) / 0.108)
+  // Fade out the fluting before the crown. Converging raised channels
+  // at a two-millimetre tip would create a second, false specular star.
+  const crest = Math.min(1, Math.max(0, (rx - .01) / .06))
+  const taper = Math.sin((Math.PI * Math.max(0, h + 0.01)) / 0.108) * crest * crest * (3 - 2 * crest)
   const flute = taper * (0.06 * ribs - 0.018)
   const apron = Math.min(1, Math.max(0, (0.075 - h) / 0.12))
   // The rolled lip rises away from the crease at the front of the sleeve.
@@ -133,12 +137,17 @@ export const rivetSeats = [2, 6, 9, 12, 15, 18, 22].map((i) => platePoint(15, i)
 export const pauldronRim = Array.from({ length: 21 }, (_, i) => platePoint(11, i + 2))
 
 function shoulderShell(scene: Scene) {
+  // Split the hide on the raised welt. The side keeps its two repeats
+  // and the crown gets a single planar patch of undistorted grain.
+  const welt = 17
   const positions: number[] = [],
     normals: number[] = [],
     uvs: number[] = [],
     indices: number[] = [],
     colors: number[] = []
-  for (let row = 0; row < mould.length; row++) {
+  for (let ring = 0; ring <= mould.length; ring++) {
+    const crown = ring > welt
+    const row = crown ? ring - 1 : ring
     const [h, , , shade, gilt] = mould[row]
     for (let col = 0; col <= divisions; col++) {
       const p = platePoint(row, col)
@@ -151,8 +160,9 @@ function shoulderShell(scene: Scene) {
       colors.push(light * (1 + 1.26 * mix), light * (1 + 0.746 * mix), light * (1 - 0.134 * mix), 1)
       // Two leather repeats around the rim. U in [2,4] distinguishes
       // the pressed shell and its raised fittings from belts and boots.
-      uvs.push(2 + (2 * col) / divisions, 0.13 + 3.73 * (h + 0.09))
-      if (!row || !col) continue
+      if (crown) uvs.push(3 + 3.14 * p.x, 1.18 + 3.14 * p.z)
+      else uvs.push(2 + (2 * col) / divisions, 0.13 + 3.73 * (h + 0.09))
+      if (!row || !col || ring === welt + 1) continue
       const lo = k - divisions - 1
       indices.push(lo - 1, k - 1, k, lo - 1, k, lo)
     }
@@ -160,16 +170,28 @@ function shoulderShell(scene: Scene) {
   const top = positions.length / 3
   positions.push(0, 0.094, 0)
   colors.push(0.82, 0.82, 0.8, 1)
-  uvs.push(3, 0.81)
+  uvs.push(3, 1.18)
   for (let i = 0; i < divisions; i++) indices.push(top, top - divisions + i, top - divisions - 1 + i)
   VertexData.ComputeNormals(positions, indices, normals)
   // Share normals on the UV seam down the front of each shell.
-  for (let row = 0; row < mould.length; row++) {
+  for (let row = 0; row <= mould.length; row++) {
     for (let j = 0; j < 3; j++) {
       const a = row * (divisions + 1) * 3 + j,
         b = a + divisions * 3
       normals[a] = normals[b] = 0.5 * (normals[a] + normals[b])
     }
+  }
+  // The two charts share a normal along every point of the welt.
+  for (let col = 0; col <= divisions; col++) {
+    const a = 3 * (welt * (divisions + 1) + col)
+    const b = a + 3 * (divisions + 1)
+    const x = normals[a] + normals[b]
+    const y = normals[a + 1] + normals[b + 1]
+    const z = normals[a + 2] + normals[b + 2]
+    const length = Math.hypot(x, y, z)
+    normals[a] = normals[b] = x / length
+    normals[a + 1] = normals[b + 1] = y / length
+    normals[a + 2] = normals[b + 2] = z / length
   }
   const mesh = new Mesh('shoulder cap', scene)
   const data = new VertexData()
@@ -309,8 +331,8 @@ function shadows(scene: Scene) {
   const tex = new DynamicTexture('shadow falloff', 128, scene, true)
   const c = tex.getContext()
   const g = c.createRadialGradient(64, 64, 0, 64, 64, 64)
-  g.addColorStop(0, '#000410d2')
-  g.addColorStop(0.43, '#00061187')
+  g.addColorStop(0, '#00041083')
+  g.addColorStop(0.43, '#00061158')
   g.addColorStop(1, '#01081800')
   c.fillStyle = g
   c.fillRect(0, 0, 128, 128)
@@ -353,6 +375,7 @@ export function atelier(scene: Scene, light: Lighting, glow: GlowLayer) {
     brass: make(cyl('gilt'), 'brass'),
     iron: make(cyl('ironwork'), 'iron'),
     blade: make(daggerBlade(scene), 'iron'),
+    point: make(forgedPoint(scene),'iron'),
     cut: make(CreateBox('buckle', {}, scene), 'brass'),
     timber: make(cyl('yew'), 'wood'),
     fletching: make(CreateBox('vane', {}, scene), 'cloth'),

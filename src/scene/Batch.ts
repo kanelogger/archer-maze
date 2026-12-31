@@ -52,6 +52,12 @@ export class Batch<T extends Material = StandardMaterial> {
   }
 
   add(p: Vec3, sx: number, sy: number, sz: number, tint: number, q = identity) {
+    this.addAt(p.x, p.y, p.z, sx, sy, sz, tint, q)
+  }
+
+  // Link midpoints and object positions share the same upload path.
+  // Keep numbers unboxed instead of allocating a midpoint per segment.
+  private addAt(x: number, y: number, z: number, sx: number, sy: number, sz: number, tint: number, q: Quaternion) {
     if (this.count * 16 >= this.matrices.length) {
       const matrices = new Float32Array(this.matrices.length * 2)
       const colors = new Float32Array(this.colors.length * 2)
@@ -61,7 +67,7 @@ export class Batch<T extends Material = StandardMaterial> {
       this.colors = colors
       this.dirty = true
     }
-    Matrix.ComposeToRef(size.set(sx, sy, sz), q, position.set(p.x, p.y, p.z), transform)
+    Matrix.ComposeToRef(size.set(sx, sy, sz), q, position.set(x, y, z), transform)
     transform.copyToArray(this.matrices, this.count * 16)
     const idx = this.count++ * 4
     this.colors[idx] = (tint >> 16) / 255
@@ -75,8 +81,8 @@ export class Batch<T extends Material = StandardMaterial> {
     const length = direction.length()
     if (length < 1e-6) return
     Quaternion.FromUnitVectorsToRef(up, direction.normalize(), orientation)
-    this.add(
-      { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 },
+    this.addAt(
+      (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2,
       width,
       length,
       depth,

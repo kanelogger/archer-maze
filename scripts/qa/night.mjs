@@ -298,7 +298,7 @@ async function counter() {
   await page.keyboard.press('q')
   await settle(7)
   await screen('advance')
-  await settle(6)
+  await settle(9)
   await page.keyboard.up('d')
   const after=await page.evaluate(()=>{
     const p=__debug.game.actors[0]
@@ -320,7 +320,7 @@ async function counter() {
     await settle(110)
     await exportHighlight('reversal','反击')
   }
-  if(Math.abs(distance-2.83)>.02||exchanged.deflected!==1||exchanged.hit!==1||
+  if(Math.abs(distance-5.6)>.02||exchanged.deflected!==1||exchanged.hit!==1||
      exchanged.own!==5||exchanged.rival!==4)throw Error(JSON.stringify(results))
 }
 async function timber(){

@@ -1,6 +1,6 @@
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
 import { Texture } from '@babylonjs/core/Materials/Textures/texture'
-import { Matrix, Quaternion, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
+import { Matrix, Vector3 as V } from '@babylonjs/core/Maths/math.vector'
 import { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import type { Scene } from '@babylonjs/core/scene'
@@ -11,7 +11,7 @@ import { type Lighting, weaponLight } from './Lighting'
 import yewGrain from './glsl/yew.glsl?raw'
 import { media } from '../media'
 import { gloveInput, gloveSurface, type Glove } from './GloveSurface'
-import { HandPattern, linenFold, type HandPiece, type Section as Row } from './ViewHands'
+import { HandInertia, HandPattern, linenFold, sleeveShader, type HandPiece, type Section as Row } from './ViewHands'
 import { STILL_HANDS } from './Footwork'
 
 function ease(t: number) {
@@ -32,9 +32,9 @@ attribute vec3 position, normal, drawnNormal;
 attribute vec3 tailoring;
 attribute vec4 color, flex;
 attribute vec2 uv;
-uniform mat4 projection, pose;
+uniform mat4 projection, pose, wrist;
 uniform vec3 grip;
-uniform float pull, handPull, gripPressure, raised, recoil, loaded;
+uniform float pull, handPull, gripPressure, raised, recoil, uncurl, loaded;
 varying vec3 point, surface;
 varying vec4 dye;
 varying vec2 grain;
@@ -42,19 +42,19 @@ varying float hand;
 varying vec3 glove, hidePos, planeWeight;
 void main(){
   float part = floor(flex.w * .1);
-  float flexion = part > 1.5 ? handPull : pull;
+  float flexion = part > .5 ? handPull : pull;
   if(tailoring.y>.5) flexion=part < .5 ? gripPressure : clamp(flexion,0.,1.);
   vec3 p = position + flexion * flex.xyz;
+  vec3 n = mix(normal, drawnNormal, flexion);
   // The string springs forward independently while the drawing hand
-  // stays at the cheek, then returns with a fresh arrow.
-  if(part > 1.5) {
-    p += vec3(.14, -.21, -.20) * recoil;
-    // The protected fingertips uncurl while the palm stays close to the cheek.
-    p += tailoring.z * vec3(-.021, .002, .027) * recoil;
+  // stays at the cheek. A fresh arrow comes up held between the fingers.
+  if(part > .5 && loaded < 1.) {
+    if(part > 1.5) p += tailoring.z * vec3(-.021, .002, .027) * (recoil * uncurl);
+    p = (wrist * vec4(p,1.)).xyz;
+    n = mat3(wrist) * n;
   }
-  if(part > .5 && part < 1.5) p += vec3(.135, -.70, -.18) * (1. - loaded);
   point = grip + mat3(pose) * p;
-  surface = mat3(pose) * mix(normal, drawnNormal, flexion);
+  surface = mat3(pose) * n;
   grain = uv;
   dye = vec4(color.rgb, flex.w - 10. * part);
   hand = step(1.5, part);
@@ -80,11 +80,12 @@ varying vec3 glove, hidePos, planeWeight;
 uniform mat4 view;
 uniform vec3 moon;
 uniform sampler2D hideTex, clothTex;
-uniform float claw, pull, loaded;
+uniform float claw, pull, loaded, energy;
 uniform vec3 grip;
 uniform mat4 pose;
 ${weaponLight}
 ${yewGrain}
+${sleeveShader}
 float stripeAt(float dist, float radius) {
   float pixel = max(.000001, .65 * fwidth(dist));
   return 1. - smoothstep(radius - pixel, radius + pixel, abs(dist));
@@ -208,14 +209,15 @@ void main(){
       cleft=.6*stripeAt(abs(abs(grain.y-.0578)-.0374)-.009,.0028);
     }
   }
-  float weave = texture2D(clothTex,grain).g;
-  float height = dye.w < .5 ? weave : .75*detail+.25*scuff;
+  vec2 cloth=vec2(1.,0.);
+  if(dye.w<.5)cloth=sleeveFinish(grain,2.*hand-1.);
+  float height = dye.w < .5 ? cloth.y : .75*detail+.25*scuff;
   height += .76*nap + .21*ridge + .26*stitches - .36*cleft - .34*tuck;
   // Surface-gradient bump mapping on both sides of the leather and sleeve.
   vec3 a = dFdx(point), b = dFdy(point);
   vec3 c = cross(b,n), d = cross(n,a);
   float det = dot(a,c);
-  float relief = dye.w < 1.5 || dye.w > 6.5 ? .00063 : .00011;
+  float relief = dye.w < 1.5 || dye.w > 6.5 ? .00092 : .00019;
   relief += .00035 * glove.y;
   vec3 slope = dFdx(height) * c + dFdy(height) * d;
   n = normalize(max(abs(det),.00000001)*n - sign(det)*slope*relief);
@@ -227,14 +229,21 @@ void main(){
   vec3 base = dye.rgb;
   float metal = 0., rough=.49, goldLine=0.;
   if(dye.w < .5) {
-    base *= .48 + 1.53 * weave;
+    base *= vec3(.81,.8,.72)*cloth.x;
     // Raised ribs at the pressure fold where the linen disappears into leather.
     base *= 1. - .23*stripeAt(grain.y-.122,.0045) - .14*stripeAt(grain.y-.143,.003);
     rough = .89;
   } else if(dye.w < 1.5 || (dye.w > 6.5 && dye.w < 8.5)) {
     float wear = smoothstep(.26,.52,scuff);
-    base *= .42 + 1.75 * detail + .16*wear;
-    base *= mix(vec3(1.),vec3(.79,1.,1.21),glove.y);
+    base *= clamp(.30+2.74*detail+.2*wear,.47,1.42);
+    base *= mix(vec3(1.),vec3(.86,1.,1.15),glove.y);
+    // The four pads darken the winding before it emerges next to the
+    // thumb and little finger. Keep this tied to the relaxed grip space.
+    if(glove.y<.5 && dye.w<1.5){
+      float wrap=1.-smoothstep(.207,.27,length(hidePos.xz));
+      float gripShade=wrap*(1.-smoothstep(.29,.52,abs(hidePos.y)));
+      base*=1.-gripShade*(.27+.11*sat(pull));
+    }
     base *= clamp(.98+.82*patina+.59*nap+.084*ridge-.35*cleft-.228*tuck,.43,1.29);
     base*=mix(vec3(1.),vec3(.65,.74,.8),gusset);
     base*=mix(vec3(1.),vec3(.58,.66,.72),tab);
@@ -255,9 +264,22 @@ void main(){
     vec4 wood=varnishedYew(hideTex,grain);
     base*=wood.rgb*vec3(.87,1.,1.08);
     rough=wood.w;
+    float lamination=abs(sin(grain.x*6.283185));
+    // A pale sapwood strip is trapped between the darker outer veneers.
+    float seam=stripeAt(lamination-.61,.055);
+    base*=mix(vec3(1.),vec3(1.17,1.32,1.48),seam);
     if (dye.w > 8.5) {
-      float crossGrain = abs(sin(6.28318*grain.x));
-      goldLine = stripeAt(crossGrain-.81,.044);
+      float axial=grain.y;
+      float tapered=1.-smoothstep(.97,1.4,axial);
+      float engraving=abs(lamination-.296*tapered);
+      float turned=.075+.073*sin(12.*axial+18.*lamination);
+      float cell=abs(fract(axial*3.1)-.5);
+      float scroll=abs(lamination-.17-.38*cell-turned);
+      float scored=stripeAt(engraving,.057)+.72*stripeAt(scroll,.07);
+      base*=1.-.29*sat(scored)*tapered;
+      goldLine=stripeAt(lamination-.82,.052)
+        +tapered*(.72*stripeAt(engraving,.025)+.57*stripeAt(scroll,.024));
+      base*=mix(vec3(.82,.70,.65),vec3(1.19,1.13,1.07),smoothstep(.36,.92,lamination));
       base *= 1.-.31*smoothstep(1.81,1.865,grain.y);
     }
   } else if(dye.w < 3.5) {
@@ -281,7 +303,7 @@ void main(){
   vec3 tip = grip + mat3(pose)*vec3(${restX},${restY},${nockZ + .899} + (${drawZ})*pull);
   vec3 offset = tip-point;
   float radius2 = max(.0001,dot(offset,offset));
-  float spill = loaded*pow(sat(pull),2.)*sq(sat(1.-radius2/.29))/(.052+radius2);
+  float spill = loaded*energy*energy*sq(sat(1.-radius2/.29))/(.052+radius2);
   vec3 crystalLight = mix(vec3(.025,.69,1.),vec3(1.,.14,.028),claw);
   lit += crystalLight*spill*.109*(response(offset*inversesqrt(radius2),v,n,base,rough,metal)+.025*base);
   if(dye.w < .5) lit += vec3(.11,.21,.32)*grazing*(.19+.58*up);
@@ -289,21 +311,34 @@ void main(){
   lit *= 1.23*glove.x;
   lit *= (1.-.29*cleft-.16*tuck+.18*stitches)*(1.-.17*compression*(1.-glove.y));
   lit = pow(clamp((lit*(2.51*lit+.03))/(lit*(2.43*lit+.59)+.14),0.,1.),vec3(.454545));
-  if(dye.w > 3.5 && dye.w < 4.5) lit = mix(dye.rgb,lit,.48) * (.57 + .32*diffuse*handSun + .055*sin(255.*grain.y));
+  if(dye.w > 3.5 && dye.w < 4.5) {
+    // Dark serving at the nock takes the load. Filter the spiral of the
+    // exposed linen at the narrow end, where it approaches a single pixel.
+    float fibre = 18.84956*grain.x + 326.*grain.y;
+    float twist = sin(fibre)*(1.-smoothstep(.85,2.6,fwidth(fibre)));
+    float offset = abs(hidePos.y - .6142);
+    float serving = 1.-smoothstep(.69,.72,offset);
+    float bind = stripeAt(abs(offset-.63)-.024,.009);
+    vec3 thread = mix(dye.rgb,lit,.67)*(.67+.31*diffuse*handSun+.18*twist);
+    lit = mix(thread,thread*vec3(.51,.37,.33),serving);
+    lit = mix(lit,vec3(.67,.49,.27),bind*.7);
+  }
   if(dye.w > 4.5 && dye.w < 5.5) {
     vec3 crystal = mix(vec3(.22,.87,1.), vec3(1.,.17,.055), claw);
-    lit = crystal*(.62+.17*pull+.19*diffuse) + vec3(.39)*pow(glint,5.) + .16*grazing;
+    lit = crystal*(.62+.17*energy+.19*diffuse) + vec3(.39)*pow(glint,5.) + .16*grazing;
   }
   if(dye.w > 5.5 && dye.w < 6.5) {
     // The sweep is already in the mesh. Let the fine fibres fan slightly
     // away from the quill and keep one soft, mottled mark near the binding.
     float v=grain.y;
     float root=grain.x+v*v*(.011*grain.x-.006)+.002*(detail-.2);
-    float streak=.22*barbs(root*126.)+.14*barbs(root*263.+7.);
+    float streak=.31*barbs(root*126.)+.22*barbs(root*263.+7.);
     float stain=root+.031*barbs(root*37.)+.018*(detail-.2);
     float marking=1.-smoothstep(.035,.108,abs(stain-.23));
-    vec3 vane=mix(lit,dye.rgb,.62);
+    vec3 vane=mix(lit,dye.rgb,.39);
     vane*=mix(vec3(1.),vec3(.60,.55,.50),marking*(.84-.29*v));
+    float band=1.-smoothstep(.011,.036,abs(stain-.37));
+    vane*=mix(vec3(1.),vec3(.39,.34,.38),band*(.93-.44*v));
     float fade=.53+.47*smoothstep(.0,.21,v);
     float sheen=.11*grazing+.16*abs(dot(n,light));
     lit=vane*fade*(.68+sheen+streak+.155*v);
@@ -743,11 +778,15 @@ export class ViewBow {
   private material: ShaderMaterial
   private owned: Texture[] = []
   private matrix = Matrix.Identity()
+  private readonly wrist = Matrix.Identity()
   private grip = new V()
   private previous = -1
   private raised = 0
   private previousCharge = 0
   private releaseCharge = 0
+  private letDownFrom = 0
+  private letDownAt = -1
+  private readonly inertia = new HandInertia()
 
   constructor(
     scene: Scene,
@@ -772,12 +811,15 @@ export class ViewBow {
           'beacons',
           'handColors',
           'pose',
+          'wrist',
           'grip',
           'pull',
+          'energy',
           'handPull',
           'gripPressure',
           'raised',
           'recoil',
+          'uncurl',
           'loaded',
           'claw',
         ],
@@ -803,14 +845,30 @@ export class ViewBow {
   render(actor: Actor, time: number, mix: number, carry = STILL_HANDS) {
     const visible = mix > 0 && actor.hp > 0
     this.mesh.setEnabled(visible)
-    const dt = clamp(time - this.previous, 0, 0.1)
+    const elapsed = time - this.previous
+    const dt = clamp(elapsed, 0, 0.1)
     this.previous = time
     const charge = clamp(actor.charge / MAX_CHARGE, 0, 1)
-    const age = COOLDOWN - actor.cooldown
-    if (!actor.cooldown) this.releaseCharge = 0
+    // Stagger also locks the attack button. Only an actual shot can set
+    // the string vibrating or remove the arrow from the drawing hand.
+    const recovery = actor.cooldown && carry.shotTime !== undefined
+      ? clamp(COOLDOWN - (time - carry.shotTime), 0, COOLDOWN) : actor.cooldown
+    const age = COOLDOWN - recovery
+    // A cancellation keeps the nock in the finger pads and the string
+    // under control. Only the hand travels back gradually. Charge, light
+    // and any subsequent release always use the current simulation value.
+    if (!actor.hp || recovery || elapsed < 0 || elapsed > .16) this.letDownFrom = 0
+    else if (!actor.charging && !charge && this.previousCharge) {
+      this.letDownFrom = this.previousCharge
+      this.letDownAt = time - dt
+    }
+    const letDown = this.letDownFrom * (1 - ease((time - this.letDownAt) / (.081 + .105 * this.letDownFrom)))
+    const draw = Math.max(charge, letDown)
+    if (!recovery) this.releaseCharge = 0
     else if (this.previousCharge > 0) this.releaseCharge = this.previousCharge
     this.previousCharge = charge
-    this.raised += ((actor.charging || age < 0.11 ? 1 : 0) - this.raised) * (1 - Math.exp(-dt * 19))
+    this.raised += ((actor.charging || age < .11 ? 1 : letDown) - this.raised) * (1 - Math.exp(-dt * 19))
+    this.inertia.sample(actor, time)
     if (!visible) return
     this.material.setArray4('beacons', this.light.handLamps)
     this.material.setArray3('handColors', this.light.handColors)
@@ -818,14 +876,35 @@ export class ViewBow {
 
     const { moving, stride, lateral, depth } = carry
     const motion = moving * (1 - 0.58 * this.raised)
-    const relax = actor.cooldown > 0 ? this.releaseCharge * Math.exp(-30 * age) * Math.cos(77 * age) : 0
+    const relax = recovery ? this.releaseCharge * Math.exp(-30 * age) * Math.cos(77 * age) : 0
     // Let go quickly, then fold the drawing wrist back in a longer arc.
     // A short flick carries less energy than a release from the cheek.
     const release = .63 + .37 * this.releaseCharge
     const recoil = release * ease(age / .096) * (1 - ease((age - .096) / (COOLDOWN - .096)))
     const snap = release * ease(age / .024) * (1 - ease((age - .024) / .068))
-    const loaded = ease(1 - actor.cooldown / .115)
-    const tension = 1 - .81 * charge
+    // Sweep the point down beyond the lower frame, then bring it up
+    // together with the wrist. The fingertips close before the next nock
+    // enters view. The handoff and the ready pose both have zero slope.
+    const pickup = .112
+    const closed = ease((age - .034) / (pickup - .034))
+    const loaded = ease((age - pickup) / (COOLDOWN - pickup))
+    const handPull = draw + this.releaseCharge * (1 - loaded)
+    if (recovery) {
+      const reach = closed * (1 - loaded)
+      const angle = .71 * reach
+      const anchor = nockZ + drawZ * handPull
+      Matrix.RotationXToRef(angle, this.wrist)
+      const c = this.wrist.m[5], s = this.wrist.m[6]
+      // The shaft has to pass around the supporting thumb before seating
+      // on the rest. Peak sideways sweep is 64 mm, tapering at both ends.
+      const sweep = .064 * 4 * loaded * (1 - loaded)
+      this.wrist.setTranslationFromFloats(
+        .14 * recoil + .095 * reach + sweep,
+        -.21 * recoil - .308 * reach + restY * (1 - c) + anchor * s,
+        -.20 * recoil + .04 * reach + anchor * (1 - c) - restY * s,
+      )
+    } else if (!this.wrist.isIdentity()) Matrix.IdentityToRef(this.wrist)
+    const tension = 1 - .81 * draw
     const breath = Math.cos(time * 3) * tension
     const flinch = Math.abs(lateral) + Math.abs(depth)
     const raised = this.raised
@@ -833,32 +912,41 @@ export class ViewBow {
     // a fast turn. Use the existing arm lift so re-aiming stays continuous.
     // Let the empty grip descend after release even while the drawing
     // arm is still high. Leave the nock, pull and recoil clocks untouched.
-    const support = actor.cooldown ? 1 - clamp(age / 0.1, 0, 1) : 1
-    const lower = Math.min(1 - clamp(mix, 0, 1), 0.75 - 0.33 * raised * support) ** 2
+    const supportWeight = recovery ? 1 - clamp(age / .1, 0, 1) : ease(draw / .7)
+    const lower = Math.min(1 - clamp(mix, 0, 1), .75 - .33 * raised * supportWeight) ** 2
+    // Brace against the cheek as the string comes under load. Keep the
+    // nock seated in the same local hand, even while the elbow recovers.
+    const drift = (1 - .96 * ease(draw)) * mix
+    const x = this.inertia.x * drift, y = this.inertia.y * drift, z = this.inertia.z * drift
+    const tuck = (carry.evade ?? 0) * mix * (1 - raised)
     this.grip.set(
-      -0.31 + 0.128 * raised + 0.014 * Math.sin(stride - 0.53) * motion - 0.18 * lower + 0.018 * lateral,
+      -.31 + .149 * raised + .014 * Math.sin(stride - .53) * motion - .18 * lower + .018 * lateral + x - .016 * tuck,
       -0.24 +
         0.081 * raised +
         0.009 * motion * Math.cos(2 * stride - 1.06) +
         0.003 * breath + .009 * snap - .013 * flinch -
-        1.22 * lower,
-      0.916 + 0.009 * raised + 0.024 * recoil + 0.021 * depth + .011 * snap,
+        1.22 * lower + y - .054 * tuck,
+      .916 + .034 * raised + .024 * recoil + .021 * depth + .011 * snap + z - .039 * tuck,
     )
-    Quaternion.RotationYawPitchRoll(
-      0.04 + 0.028 * raised,
-      0.15 - 0.2 * raised - 0.11 * recoil - .025 * snap + .019 * depth,
-      -0.36 + 0.27 * raised - 0.25 * lower + .028 * snap - .038 * lateral + .008 * breath,
-    ).toRotationMatrix(this.matrix)
+    Matrix.RotationYawPitchRollToRef(
+      .04 + .015 * raised + x * .65,
+      .15 - .2 * raised - .11 * recoil - .025 * snap + .019 * depth - .76 * y,
+      -.36 + .27 * raised - .25 * lower + .028 * snap - .038 * lateral + .008 * breath - 1.37 * x - .118 * tuck,
+      this.matrix,
+    )
     this.material.setMatrix('pose', this.matrix)
+    this.material.setMatrix('wrist', this.wrist)
     this.material.setVector3('grip', this.grip)
     this.material.setFloat('raised', raised)
-    this.material.setFloat('pull', charge + relax)
+    this.material.setFloat('pull', draw + relax)
+    this.material.setFloat('energy', charge)
     // Keep the grip closed through the initial shock. The knuckles
     // unload later than the vibrating string, without moving the riser.
-    const pressure = actor.cooldown ? this.releaseCharge * (1 - ease((age - .024) / .12)) : charge
+    const pressure = recovery ? this.releaseCharge * (1 - ease((age - .024) / .12)) : draw
     this.material.setFloat('gripPressure', pressure)
-    this.material.setFloat('handPull', charge + this.releaseCharge * (1 - loaded))
+    this.material.setFloat('handPull', handPull)
     this.material.setFloat('recoil', recoil)
+    this.material.setFloat('uncurl', 1 - closed)
     this.material.setFloat('loaded', loaded)
     this.material.setFloat('claw', Number(actor.claw))
   }

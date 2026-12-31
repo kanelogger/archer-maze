@@ -22,6 +22,7 @@ import type { GameSimulation } from '../core/GameSimulation'
 import { clamp, distanceSq, rng } from '../core/math'
 import type { Actor, Arrow, GameEvent, Maze, Vec3 } from '../core/types'
 import { Batch, material } from './Batch'
+import { Cinders } from './Cinders'
 import { flyingArrow, type StrikeMaterial } from './Arrowcraft'
 import type { Parts } from './Atelier'
 import { ARC_STEPS, BladeWake, MAX_STROKES } from './BladeWake'
@@ -46,6 +47,8 @@ interface Fragment {
   born: number
   life: number
   bounces: number
+  advanced:number
+  cinder:boolean
 }
 
 interface Pulse {
@@ -121,6 +124,16 @@ export function stoneStrike(n: Vec3, v?: Vec3) {
   return { force, drift }
 }
 
+export interface Release { tip:Vec3; nock?:Vec3 }
+// Film stores a fresh event per shot. Keep the last visible draw outside
+// the simulation so a seek uses the same handoff as continuous playback.
+const mounts=new WeakMap<GameEvent,Release>()
+export function mountShot(event:GameEvent,tip?:Vec3,nock?:Vec3) {
+  if(event.type!=='shot'||!tip)return
+  mounts.set(event,{tip:{x:tip.x,y:tip.y,z:tip.z},nock:nock&&{x:nock.x,y:nock.y,z:nock.z}})
+}
+export const shotMount=(event:GameEvent)=>mounts.get(event)
+
 // Rewind the exact ballistic curve. No screen-space streaks or render-frame history.
 export function trailPoint(arrow: Arrow, seconds: number) {
   const t = Math.min(arrow.age, seconds)
@@ -130,16 +143,28 @@ export function trailPoint(arrow: Arrow, seconds: number) {
 }
 
 /** Reconstruct the fractional frame between the previous physics tick and
- * this one. Blend out the visible offset of the hand over the first 1.5 m,
+ * this one. Blend out the visible offset of the hand over the opening arc,
  * never modifying the continuous hit test or taking a shortcut through stone. */
-export function displayArrow(a: Arrow, alpha: number, maze: Maze, hand?: Vec3): Arrow {
-  const lag = Math.min((1 - alpha) * STEP, a.age)
+export function displayArrow(a: Arrow, alpha: number, maze: Maze, hand?: Vec3, nock?:Vec3): Arrow {
+  return flightSample(a,(1-alpha)*STEP,maze,hand,nock)
+}
+
+export function flightSample(a:Arrow, secondsAgo:number, maze:Maze, hand?:Vec3, nock?:Vec3):Arrow {
+  const lag = Math.min(secondsAgo, a.age)
   const age = a.age - lag
   const p = trailPoint(a, lag)
   const velocity = { ...a.velocity, y: a.velocity.y + GRAVITY * lag }
-  if (hand && age < 0.12) {
+  if (hand && age < .4) {
     const origin = trailPoint(a, a.age)
-    const progress = Math.max(age / 0.12, Math.sqrt(distanceSq(origin, p)) / 1.5)
+    // At high levels the visible tip may start 1.3 m ahead of the
+    // collision origin. A fixed 1.5 m fade can pull it backwards. The
+    // maximum slope of smoothstep is 1.5, so allow more than that much
+    // forward travel while recovering this longitudinal offset.
+    const v = a.velocity, launchY = v.y + GRAVITY * a.age
+    const lead = ((hand.x - origin.x) * v.x + (hand.z - origin.z) * v.z +
+      (hand.y - origin.y) * launchY) / Math.max(1, v.x * v.x + v.z * v.z + launchY * launchY)
+    const normal = Math.min(.12, 1.5 / Math.max(1, Math.hypot(v.x, v.z)))
+    const progress = age / Math.max(normal, Math.min(.4, 1.92 * lead))
     if (progress < 1 && distanceSq(origin, hand) < 2.25) {
       const carry = 1 - progress * progress * (3 - 2 * progress)
       const projected = {
@@ -147,7 +172,26 @@ export function displayArrow(a: Arrow, alpha: number, maze: Maze, hand?: Vec3): 
         y: p.y + (hand.y - origin.y) * carry,
         z: p.z + (hand.z - origin.z) * carry,
       }
-      if (!sweep(maze, p, projected, [], -1, 0.025)) Object.assign(p, projected)
+      if (!sweep(maze, p, projected, [], -1, 0.025)) {
+        Object.assign(p,projected)
+        if(nock) {
+          // Keep the arrow on the canted shelf as the serving releases.
+          // A guard tucked sideways under stone cannot redirect the shot.
+          const dx=hand.x-nock.x,dy=hand.y-nock.y,dz=hand.z-nock.z
+          const speed=Math.hypot(velocity.x,velocity.y,velocity.z)
+          const span=Math.hypot(dx,dy,dz)
+          if(span>.1 && speed>1 && dx*velocity.x+dy*velocity.y+dz*velocity.z>.62*span*speed) {
+            const weight=carry*speed/span
+            const x=dx*weight+velocity.x*(1-carry)
+            const y=dy*weight+velocity.y*(1-carry)
+            const z=dz*weight+velocity.z*(1-carry)
+            const scale=speed/Math.hypot(x,y,z)
+            velocity.x=x*scale
+            velocity.y=y*scale
+            velocity.z=z*scale
+          }
+        }
+      }
     }
   }
   return { ...a, ...p, age, velocity }
@@ -193,7 +237,9 @@ export function drawGlint(maze: Maze, viewer: Actor, archer: Actor, tip: Vec3) {
 }
 
 export class Effects {
-  private readonly releaseTips = new WeakMap<Arrow, Vec3>()
+  // A replay reconstructs a fresh Arrow object every tick. Its id, unlike
+  // the JS object identity, survives the handoff and the terminal chord.
+  private readonly releaseTips = new Map<number, Release>()
   private readonly gold: Batch
   private readonly ice: Batch
   private readonly red: Batch
@@ -210,7 +256,9 @@ export class Effects {
   private readonly slashes: SlashArc[] = []
   private readonly blades: BladePath[] = []
   private readonly liveScale: number[]
-  private lastTime = 0
+  private readonly cinders:Cinders
+  private born=0
+  private glowing=false
 
   constructor(
     private scene: Scene,
@@ -219,6 +267,7 @@ export class Effects {
     private readonly kit?: Parts,
   ) {
     this.wake = new BladeWake(scene)
+    this.cinders=new Cinders(scene)
     this.liveScale = game.actors.map(a => a.scale)
     const bright = material(scene, 'fx-sparks', 0.95)
     bright.disableLighting = true
@@ -247,8 +296,9 @@ export class Effects {
   }
 
   resetFilm() {
+    this.releaseTips.clear()
     this.fragments.length = this.pulses.length = this.flashes.length = this.gains.length = this.slashes.length = 0
-    this.lastTime = this.game.time
+    this.born = this.game.time
     this.random = rng(0xcaf21)
     for (const actor of this.game.actors) this.liveScale[actor.id] = actor.scale
   }
@@ -257,18 +307,45 @@ export class Effects {
     this.blades[actor] = path
   }
 
-  event(e: GameEvent, tip?: Vec3, surface?: StrikeMaterial) {
-    if (e.type === 'shot' && tip) {
-      const a = this.game.arrows.find((a) => a.owner === e.actor && a.age <= STEP)
-      if (a) this.releaseTips.set(a, tip)
+  event(e: GameEvent, tip?: Vec3, surface?: StrikeMaterial,nock?:Vec3,at=this.game.time) {
+    this.born=at
+    this.glowing=e.type==='kick'||e.type==='evade'||e.type==='deflect'||e.type==='shatter'||
+      (e.type==='impact'&&surface!==undefined)||e.type==='chime'
+    // Base each burst on its own contact, not the number of absorptions
+    // that happened before a replay's hidden lead-in.
+    const salt=(e.flight?.id??e.actor)+Math.round(113*e.x)+Math.round(2357*e.z)
+    this.random=rng(Math.round(at*48000)^Math.imul(salt,0x1e35a7bd))
+    if (e.type === 'shot') {
+      const mount=shotMount(e)??(tip?{tip,nock}:undefined)
+      const a = this.game.arrows.find(a=>a.owner===e.actor && !a.returned && a.age<=STEP)
+      if (mount && a) {
+        if(this.releaseTips.size>=32)this.releaseTips.delete(this.releaseTips.keys().next().value!)
+        this.releaseTips.set(a.id,mount)
+      }
     }
     if (distanceSq(this.game.actors[0], e) > 36 * 36) return
     const p = e.hit ?? { x: e.x, z: e.z, y: e.y ?? 1 }
     const floor = { x: e.x, z: e.z, y: 0.045 }
     switch (e.type) {
-      case 'evade': {
+      case 'kick': {
+        const actor=this.game.actors[e.actor]
+        const normal=new Vector3(e.x-p.x,0,e.z-p.z).normalize()
         const yaw=e.yaw??0
-        this.burst(floor,{x:-Math.sin(yaw),y:.31,z:-Math.cos(yaw)},this.shards,0x6a675e,7,2.4,.037)
+        const at=offset(p,normal,.026)
+        const drift={x:-Math.sin(yaw)*1.65,y:.87,z:-Math.cos(yaw)*1.65}
+        const metal=surface==='iron'
+        const fibre=surface==='oak'||surface==='shield'
+        this.burst(at,normal,this.shards,fibre?0xb77846:0x8c8581,metal?3:12,3.35,fibre?.022:.031,drift)
+        this.burst(at,normal,actor.armor?this.ice:this.gold,actor.armor?0x9cffda:0xffdca1,metal?21:11,4.28,.013,drift)
+        break
+      }
+      case 'evade': {
+        const actor = this.game.actors[e.actor]
+        const yaw = e.yaw ?? 0
+        const back = { x: -Math.sin(yaw), y: .31, z: -Math.cos(yaw) }
+        if (!actor.y && !actor.vy) this.burst(floor, back, this.shards, 0x726c60, 9, 3.5, .029)
+        const heel = { ...floor, y: .21 * actor.scale + actor.y }
+        this.burst(heel, back, actor.armor ? this.ice : this.gold, actor.armor ? 0x70ffd5 : 0xffda98, 14, 5.1, .011)
         break
       }
       case 'deflect': {
@@ -276,6 +353,14 @@ export class Effects {
         this.burst(p,{x:Math.sin(actor.yaw),y:.3,z:Math.cos(actor.yaw)},this.gold,0xffefca,23,6.6,.017)
         if(this.flashes.length===12)this.flashes.shift()
         this.flashes.push({origin:p,side:{x:Math.cos(actor.yaw),y:0,z:-Math.sin(actor.yaw)},born:this.game.time,lethal:false})
+        break
+      }
+      case 'shatter': {
+        const wave = this.game.chimes.centres[e.plaza ?? 0]
+        const dir = new Vector3(p.x-wave.x,.88,p.z-wave.z).normalize()
+        const tone = [0xffdf91,0x8effda,0xe39aff][e.plaza ?? 0]
+        this.burst(p, dir, e.plaza ? this.ice : this.gold, tone, 26, 5.26, .012)
+        this.burst(p, dir, this.shards, 0xa6673a, 8, 3.7, .02)
         break
       }
       case 'chime': {
@@ -289,8 +374,14 @@ export class Effects {
         const n = contactNormal(this.game.maze, p)
         const start = offset(p, n, n.y ? 0.02 : 0.025 - ARROW_RADIUS)
         const { force, drift } = stoneStrike(n, e.incoming)
-        if (surface === 'oak') {
+        if (surface === 'oak' || surface === 'shield') {
           this.burst(p,n,this.shards,0xbd8651,4+Math.round(force*5),2.2+force,.025+.018*force,drift)
+          break
+        }
+        if(surface==='glass'){
+          this.burst(p,n,this.ice,0xc7eaff,11,3.81,.013,drift)
+          this.burst(p,n,this.shards,0x9faba9,9,2.77,.019,drift)
+          this.burst(p,n,this.gold,0xff8d26,27,5.05,.011,drift)
           break
         }
         if(surface==='iron'){
@@ -435,23 +526,33 @@ export class Effects {
         color,
         size: size * (0.6 + random() * 0.8),
         spin: random() * TAU,
-        born: this.game.time,
+        born:this.born,advanced:0,cinder:this.glowing&&(batch===this.ice||batch===this.gold),
         life: (batch === this.shards ? 0.62 : 0.34) * (0.65 + random() * 0.7),
         bounces: 0,
       })
     }
   }
 
-  private fragment(f: Fragment, time: number, dt: number) {
-    const age = time - f.born
-    if (age >= f.life) return false
-    const step = Math.min(dt, age)
-    const v = f.v
-    if (step > 0) {
+  private fragment(f:Fragment,time:number) {
+    const age=time-f.born
+    if(age>=f.life)return false
+    if(age<0)return true
+    // Integrate full chords on the fixed clock. Sample the last chord
+    // at its actual fractional age without committing it. Even an eighth-
+    // speed export now has distinct contact geometry on every frame.
+    let position=f.p
+    for(let remaining=age-f.advanced;remaining>1e-10;remaining-=STEP) {
+      const step=Math.min(STEP,remaining)
+      const v=f.v
       const next = offset(f.p, v, step)
       next.y -= (GRAVITY * step * step) / 2
-      v.y -= GRAVITY * step
       const impact = sweep(this.game.maze, f.p, next, [], -1, 0.008)
+      if(remaining<STEP-1e-10) {
+        position=impact?.point??next
+        break
+      }
+      v.y -= GRAVITY * step
+      f.advanced+=STEP
       if (impact) {
         if (f.bounces++ >= 2) return false
         const normal = contactNormal(this.game.maze, impact.point)
@@ -459,13 +560,21 @@ export class Effects {
         f.v = offset({ x: v.x * 0.65, y: v.y * 0.65, z: v.z * 0.65 }, normal, -normalSpeed * 1.03)
         f.p = offset(impact.point, normal, 0.013)
       } else f.p = next
+      position=f.p
     }
     const fade = 1 - age / f.life
     const d = f.size * Math.sqrt(fade)
-    if (f.batch === this.shards) {
+    if(f.cinder){
+      const pulse=.5+.5*Math.cos(f.spin+23*age)
+      const warm=f.batch===this.gold
+      const dt=Math.min(.004+age,(warm?.026:.015)*fade*(.74+.51*pulse))
+      const tail=offset(position,f.v,-dt*(f.bounces?.42:1))
+      const rate=warm?1.25*(.83+.17*pulse):1.52*(.23+.77*pulse**3)
+      this.cinders.trail(position,tail,d*(warm?.67:.74),f.color,rate*Math.sqrt(fade))
+    }else if (f.batch === this.shards) {
       const spin = f.spin + age * 12
       this.shards.add(
-        f.p,
+        position,
         d,
         d * 1.72,
         d * 0.62,
@@ -476,17 +585,17 @@ export class Effects {
       // Hot contact point and a fine cooling tail. End the old streak
       // on a bounce rather than projecting it back into the stone.
       const exposure = Math.min(.032, age + .005) * fade
-      const hot = offset(f.p, f.v, -.31 * exposure)
-      const tail = offset(f.p, f.v, -exposure)
-      const scale = arrowScale(this.scene.activeCamera?.position, f.p, tail)
+      const hot = offset(position, f.v, -.31 * exposure)
+      const tail = offset(position, f.v, -exposure)
+      const scale = arrowScale(this.scene.activeCamera?.position, position, tail)
       const width = d * scale
       if (width > .0005) {
-        f.batch.link(f.p, hot, width, fade > .74 ? 0xffd481 : FIRE)
+        f.batch.link(position, hot, width, fade > .74 ? 0xffd481 : FIRE)
         if (!f.bounces) f.batch.link(hot, tail, width * .43, fade > .6 ? FIRE : 0xb43618)
       }
     } else {
-      const tail = offset(f.p, f.v, -0.035 * fade)
-      f.batch.link(f.p, tail, d, f.color)
+      const tail = offset(position, f.v, -0.035 * fade)
+      f.batch.link(position, tail, d, f.color)
     }
     return true
   }
@@ -519,8 +628,14 @@ export class Effects {
   private flash(f: Flash, time: number) {
     const t = (time - f.born) / (f.lethal ? 0.16 : 0.23)
     if (t >= 1) return false
-    const size = 0.12 + 0.31 * (1 - (1 - t) ** 4)
-    const width = 0.017 * (1 - t)
+    // A finishing glint can be almost inside the lens. Keep it below
+    // the apparent size of a hand and taper away in the near plane.
+    const eye = this.scene.activeCamera?.position
+    const range = eye ? Math.hypot(eye.x-f.origin.x,eye.y-f.origin.y,eye.z-f.origin.z) : 4
+    const taper = clamp((range-.36)/1.91,0,1)
+    if (!taper) return true
+    const size = (.071 + .218 * (1 - (1 - t) ** 4))*taper
+    const width = .011 * (1 - t)*taper
     const rays = f.lethal ? 4 : 6
     const radial = (angle: number, length: number) => {
       const point = offset(f.origin, f.side, Math.cos(angle) * length)
@@ -573,10 +688,12 @@ export class Effects {
   following?:number
 
   finalArc(a:Arrow,alpha:number) {
-    this.arrow(displayArrow(a,alpha,this.game.maze))
+    this.presentArrow(a,alpha)
   }
 
-  private arrow(a: Arrow) {
+  private presentArrow(raw:Arrow,alpha:number) {
+    const mount=raw.age<.48 ? this.releaseTips.get(raw.id):undefined
+    const a=displayArrow(raw,alpha,this.game.maze,mount?.tip,mount?.nock)
     const eye = this.scene.activeCamera?.position
     const v = a.velocity
     const speed = Math.hypot(v.x, v.y, v.z)
@@ -593,8 +710,9 @@ export class Effects {
       const scale = arrowScale(eye,nock,a)
       if (scale > .018) {
         const width = Math.min(1.23, scale*2.65)
-        Object.assign(nock,flyingArrow(this.kit,a,speed,tint,width))
-        bright.link(behind(.128),behind(.092),.029*width,arrowTint(tint,scale))
+        const macro=a.id===this.following
+        Object.assign(nock,flyingArrow(this.kit,a,speed,macro?undefined:tint,width))
+        if(!macro)bright.link(behind(.112),behind(.102),.021*width,arrowTint(tint,scale))
       }
     } else {
       const root = behind(.13)
@@ -636,7 +754,12 @@ export class Effects {
     let last = nock
     for (let i = 1; i <= 6; i++) {
       const t = nockTime + (lag * i) / 6
-      const p = trailPoint(a, t)
+      // Reconstruct every historical point on the same visible arc as
+      // the shaft. A straight extrapolation from the latest velocity can
+      // otherwise draw the trail below the grip in a side-on photograph.
+      const p = mount && a.age-t<.4
+        ? flightSample(raw,t+raw.age-a.age,this.game.maze,mount.tip,mount.nock)
+        : trailPoint(a,t)
       const tail = arrowScale(eye, last, p)
       if (tail > 0.01) bright.link(last, p, (7 - i) * (a.charged ? 0.0044 : 0.0034) * tail, arrowTint(tint, tail))
       if (tail > 0.35 && (i === 2 || i === 4)) {
@@ -862,10 +985,9 @@ export class Effects {
     // Use simulated time so pauses, slow frames and multiple ticks per frame
     // cannot stretch the trails or accelerate particle physics.
     const t = this.game.time
-    const dt = t - this.lastTime
-    this.lastTime = t
+    const sampled=Math.max(0,t-STEP*(1-alpha))
     let count = 0
-    for (const f of this.fragments) if (this.fragment(f, t, dt)) this.fragments[count++] = f
+    for (const f of this.fragments) if (this.fragment(f,sampled)) this.fragments[count++] = f
     this.fragments.length = count
     count = 0
     for (const wave of this.pulses) if (this.wave(wave, t)) this.pulses[count++] = wave
@@ -888,9 +1010,10 @@ export class Effects {
     for (const a of this.game.arrows) {
       if(a.returned && !a.age && this.game.events.some(e=>
         e.type==='deflect'&&e.actor===a.owner&&alpha<(e.arrival??0)))continue
-      this.arrow(displayArrow(a, alpha, this.game.maze, this.releaseTips.get(a)))
+      this.presentArrow(a,alpha)
     }
     if (tip) this.charged(tip)
+    this.cinders.flush()
     this.gold.flush()
     this.ice.flush()
     this.red.flush()

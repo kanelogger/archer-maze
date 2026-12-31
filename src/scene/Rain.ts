@@ -1,19 +1,43 @@
+import { meterFor } from './LightMeter'
 import { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
 import type { Scene } from '@babylonjs/core/scene'
 import type { GameEvent, Maze, Vec2, Vec3 } from '../core/types'
-import { ASSASSIN_ARC } from '../config/balance'
+import { ASSASSIN_ARC, CELL, SIZE, WALL_HEIGHT } from '../config/balance'
 import { hasLineOfSight, wallFraction } from '../core/collision'
 import { wetnessAt } from '../core/StoneSurface'
 import { cutTime } from '../core/slashTiming'
 import { clamp, distanceSq, rng } from '../core/math'
 import { weatherAt, windAt } from '../core/Weather'
 import type { Lighting } from './Lighting'
+import { lunarShadow, spectrum } from './Eclipse'
 
 const count = 8960
 const contacts = 12
 const spray = 22
+
+// Integral of the common gust field from this frame to each future
+// landing and back to the drop's crossing of the parapet. With a fixed
+// impact seed the horizontal velocity now follows the actual wind even
+// when a gust changes direction halfway through the fall.
+const bins=14
+export function windTravel(time:number, curve:number[]=new Array(bins*2)) {
+  const now=windAt(time)
+  curve[8]=curve[9]=0
+  for(const sign of [-1,1]){
+    let last=now
+    const dt=.25*sign
+    for(let k=4+sign;k>=0&&k<bins;k+=sign){
+      const t=time+(k-4)*.25
+      const mid=windAt(t-dt*.5), end=windAt(t)
+      curve[k*2]=curve[2*(k-sign)]+dt*(last.x+4*mid.x+end.x)/6
+      curve[k*2+1]=curve[2*(k-sign)+1]+dt*(last.z+4*mid.z+end.z)/6
+      last=end
+    }
+  }
+  return curve
+}
 // Fixed world-space shower lattice, recycled outside the visible radius.
 // The last 264 droplets use impact coordinates and independent trajectories.
 // All four vertices share one seed, so a drop cannot tear as it wraps.
@@ -58,7 +82,16 @@ attribute vec2 uv;
 uniform mat4 viewProjection;
 uniform vec3 cameraPosition;
 uniform vec4 climate;
+uniform vec2 exposureGain;
 uniform vec2 drift;
+uniform vec2 travel[${bins}];
+uniform highp sampler2D shelter;
+${spectrum}
+vec2 advection(float remaining){
+  float u=clamp(remaining*4.+4.,.0,${bins-1}.-.00001);
+  int i=int(u);
+  return mix(travel[i],travel[i+1],fract(u));
+}
 uniform vec3 lanterns[4];
 uniform vec4 landings[${contacts}];
 uniform vec2 kicks[${contacts}];
@@ -77,17 +110,30 @@ void main(){
     // New impact point on every fall. Do not bind positions to view yaw.
     vec2 uvw=fract(position.xy+cycle*vec2(.3731,.6711));
     vec2 land=mod(uvw*29.-cameraPosition.xz+14.5,29.)-14.5+cameraPosition.xz;
-    vec2 wind=drift*(.56+.44*factors.x);
-    vec2 xz=land-wind*(rise*period);
+    float response=.56+.44*factors.x;
+    vec2 wind=drift*response;
+    vec2 xz=land-advection(rise*period)*response;
     p=vec3(xz.x,rise*10.,xz.y);
     velocity=vec3(wind.x,-width,wind.y);
     opacity=smoothstep(0.,.105,climate.y-.84*factors.y)*(.21+.31*factors.x);
     opacity*=1.-smoothstep(8.2,9.9,p.y);
-    // A short glint at the impact, then break up the transition at the floor.
-    if(rise<.018){
-      float a=rise/.018;
-      velocity=vec3(cos(position.x*31.),1.5*sin(a*4.),sin(position.x*31.));
-      p.y=.004+.027*sin(a*3.14159);
+    // Sample the wall mask where the drop passed the parapet. Show
+    // the impact on top and withhold the rest of the path in its lee.
+    float surface=.0;
+    if(p.y<${WALL_HEIGHT} && opacity>.001) {
+      vec2 upper=xz+response*advection((p.y-${WALL_HEIGHT})/width);
+      float openness=textureLod(shelter,upper/${CELL*SIZE},0.).r;
+      if(openness<.112){
+        surface=${WALL_HEIGHT};
+        if(p.y<surface-.18)opacity=0.;
+        else p.xz=upper;
+      }
+    }
+    float impact=p.y-surface;
+    if(impact<.18 && opacity>.001){
+      float a=surface>0.?1.+impact/.18:impact/.18;
+      velocity=vec3(cos(position.x*31.),-1.5*cos(a*3.14159),sin(position.x*31.));
+      p.y=surface+.004+.027*sin(a*3.14159);
       p.xz+=(1.-a)*.048*velocity.xz;
       opacity*=2.1*sin(a*3.14159);
     }
@@ -117,7 +163,7 @@ void main(){
   }
   float projected=max(.0001,d*climate.w);
   vec3 side=normalize(cross(fromEye,velocity)+vec3(.000001));
-  vec3 cool=vec3(.55,.72,.87)+vec3(.35,.39,.46)*climate.z;
+  vec3 cool=vec3(.55,.72,.87)*skySpectrum()*exposureGain.y+vec3(.35,.39,.46)*climate.z;
   float glimmer=0.;
   for(int j=0;j<4;j++){
     vec3 toLamp=p-lanterns[j];
@@ -146,6 +192,7 @@ export class Rain {
   private readonly kicks = new Array<number>(contacts * 2).fill(0)
   private readonly lamps = new Array<number>(12).fill(0)
   private readonly distances = new Float32Array(4)
+  private readonly travel=new Array<number>(bins*2).fill(0)
   private cursor = 0
   private latest = -1
 
@@ -153,9 +200,13 @@ export class Rain {
     this.mesh = rainField(scene)
     this.mat = new ShaderMaterial('precipitation', scene, { vertexSource, fragmentSource }, {
       attributes: ['position', 'uv', 'factors'],
-      uniforms: ['world', 'viewProjection', 'cameraPosition', 'climate', 'drift', 'landings', 'kicks', 'lanterns'],
+      uniforms: ['world', 'viewProjection', 'cameraPosition', 'climate', 'drift', 'travel', 'landings', 'kicks', 'lanterns'],
+      samplers:['shelter'],
       needAlphaBlending: true,
     })
+    this.mat.setTexture('shelter',light.shelterMap)
+    this.mat.setVector4('lunarShadow',lunarShadow(scene))
+    this.mat.setVector2('exposureGain',meterFor(scene).gain)
     this.mat.backFaceCulling = false
     this.mat.disableDepthWrite = true
     this.mesh.material = this.mat
@@ -229,6 +280,7 @@ export class Rain {
     }
     this.mat.setArray4('climate', [time, rain, flash, size])
     this.mat.setArray2('drift', [wind.x, wind.z])
+    this.mat.setArray2('travel',windTravel(time,this.travel))
     this.mat.setArray4('landings', this.landings)
     this.mat.setArray2('kicks', this.kicks)
     this.mat.setArray3('lanterns', this.lamps)

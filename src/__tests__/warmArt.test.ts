@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { holdForRematch, warmArt } from '../scene/WarmArt'
 import type { Engine } from '@babylonjs/core/Engines/engine'
 import { Texture } from '@babylonjs/core/Materials/Textures/texture'
+import * as assets from '../media'
 
 const pending = vi.hoisted(
   () =>
@@ -16,6 +17,7 @@ const pending = vi.hoisted(
 vi.mock('../scene/Lighting', () => ({ surfaceImages: ['cloth', 'leather'] }))
 vi.mock('@babylonjs/core/Materials/Textures/texture', () => ({
   Texture: class {
+    static TRILINEAR_SAMPLINGMODE = 3
     dispose = vi.fn()
     constructor(
       path: string,
@@ -33,6 +35,17 @@ vi.mock('@babylonjs/core/Materials/Textures/texture', () => ({
     }
   },
 }))
+
+function graphics(names = ['cloth', 'leather', 'horizon']) {
+  const cache = names.map(name => ({
+    url: assets.media('/art/' + name + '.webp'),
+    isReady: true,
+    invertY: name !== 'horizon',
+    generateMipMaps: true,
+    samplingMode: Texture.TRILINEAR_SAMPLINGMODE,
+  }))
+  return { getLoadedTexturesCache: () => cache } as unknown as Engine
+}
 
 const callbacks = new Map<number, () => void>()
 let index = 0
@@ -61,7 +74,7 @@ afterEach(() => {
 })
 
 it('keeps immutable art alive across a rematch without retaining a scene', () => {
-  const release = holdForRematch({} as Engine)
+  const release = holdForRematch(graphics())
   expect(pending.map((t) => [t.path, t.invert])).toEqual([
     ['/art/cloth.webp', true],
     ['/art/leather.webp', true],
@@ -74,9 +87,33 @@ it('keeps immutable art alive across a rematch without retaining a scene', () =>
   for (const t of pending) expect(t.dispose).toHaveBeenCalledTimes(1)
 })
 
-it('drops held references immediately on a rematch cache miss', () => {
+it.each(['web', 'subpath', 'portable'])('retains only resident art for a role change (%s)', mode => {
+  // A bow-only scene has no dagger atlas. Holding that missing atlas used
+  // to start a fresh upload and release every other image prematurely.
+  if (mode !== 'web') vi.spyOn(assets, 'media').mockImplementation(path =>
+    mode === 'portable' ? 'data:image/webp;base64,' + btoa(path) : '/play' + path,
+  )
+  const engine = graphics(['cloth', 'horizon', 'unrelated'])
+  const release = holdForRematch(engine)
+  expect(pending.map(t => t.path)).toEqual([assets.media('/art/cloth.webp'), assets.media('/art/horizon.webp')])
+  for (const t of pending) expect(t.dispose).not.toHaveBeenCalled()
+  release()
+  for (const t of pending) expect(t.dispose).toHaveBeenCalledTimes(1)
+})
+
+it('skips textures still uploading or using a different sampler', () => {
+  const engine = graphics()
+  const [cloth, leather] = engine.getLoadedTexturesCache()
+  cloth.isReady = false
+  leather.samplingMode = 1
+  const release = holdForRematch(engine)
+  expect(pending.map(t => t.path)).toEqual(['/art/horizon.webp'])
+  release()
+})
+
+it('drops held references immediately if a ready image becomes unavailable during acquisition', () => {
   vi.spyOn(Texture.prototype, 'isReady').mockReturnValueOnce(true).mockReturnValueOnce(false)
-  const release = holdForRematch({} as Engine)
+  const release = holdForRematch(graphics())
   expect(pending).toHaveLength(2)
   for (const t of pending) expect(t.dispose).toHaveBeenCalledTimes(1)
   release()

@@ -1,0 +1,196 @@
+#practice {
+  --brass:#f7d594;
+  --wet:#94dfeb;
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  color:#edf6ff;
+  font-size:clamp(13px,1.56vmin,18px);
+  font-variant-numeric:tabular-nums;
+}
+#practice[data-phase=film] { display:none }
+.practice-ribbon {
+  padding:.52em .98em;
+  position:absolute;
+  left:50%;
+  top:clamp(68px,11vh,128px);
+  transform:translateX(-50%);
+  display:flex;
+  gap:1.4em;
+  align-items:baseline;
+  background:linear-gradient(90deg,transparent,#021320ec 12% 88%,transparent);
+  white-space:nowrap;
+}
+.practice-ribbon b {color:var(--brass);font-size:.91em;letter-spacing:.1em}
+.practice-ribbon span {color:var(--wet);width:3.1em;text-align:right}
+.practice-ribbon::after {
+  content:""; position:absolute;bottom:0;left:.6em;right:.6em;height:2px;
+  background:linear-gradient(90deg,transparent,var(--brass) 15% 85%,transparent);
+  transform:scaleX(var(--remaining));
+}
+.practice-card {
+  pointer-events:auto;
+  position:absolute;
+  bottom:clamp(40px,8.8vh,128px);
+  left:50%;
+  transform:translateX(-50%);
+  min-width:min(29em,91vw);
+  max-width:94vw;
+  width:max-content;
+  padding:1.4em 1.9em 1.35em;
+  text-align:center;
+  border:1px solid #c9bc935e;
+  background:linear-gradient(120deg,#092135fa,#03121df5);
+  border-radius:.48em;
+  box-shadow:0 1.2em 3em #0006,inset 0 1px #fbeac120;
+}
+.practice-card b {display:block;font-size:1.34em;letter-spacing:.08em;color:#fff2cf}
+.practice-card p {text-wrap:balance;color:#cee1f0;line-height:1.55;margin:.68em 0 1em}
+.practice-card small {display:block;letter-spacing:.07em;color:var(--wet);margin-bottom:.39em}
+.practice-card div {display:flex;justify-content:center;gap:.48em}
+#practice[data-phase=done] .practice-card{max-width:min(94vw,46em)}
+.practice-card [data-try=compare]{border-color:#57c7cf73;color:var(--wet)}
+@media(max-width:770px){
+  #practice[data-phase=done] .practice-card div {display:grid;grid-template-columns:1fr 1fr}
+  #practice[data-phase=done] .practice-card button{min-width:0}
+  #practice[data-phase=done] .practice-card{min-width:min(28em,92vw)}
+}
+.practice-card button {
+  height:2.6em; padding:0 1.05em; border:1px solid #b2cddb47;
+  border-radius:.32em; color:#e6f0f7; background:#84a8d211;
+}
+.practice-card .go {color:#231a10;background:linear-gradient(#ffe9b2,#eabb6c);border-color:#ffdda0}
+.practice-card kbd {color:inherit;font-size:.84em;border:1px solid currentColor;background:none;opacity:.76}
+.practice-card button:hover,.practice-card button:focus-visible {border-color:#fff3db;filter:brightness(1.13)}
+.practice-card table {margin:1em auto 1.15em;width:100%;line-height:1.6;white-space:nowrap;border-collapse:collapse}
+.practice-card :is(th,td){padding:.29em .81em;text-align:right}
+.practice-card th:first-child{text-align:left;padding-left:0}
+.practice-card thead {border-bottom:1px solid #e5cca132;color:#9fb6cb;font-size:.92em}
+.practice-card tbody tr:last-child {color:var(--wet);font-weight:700}
+#practice[data-phase=done] .practice-card,#practice[data-phase=loading] .practice-card {
+  top:50%;bottom:auto;transform:translate(-50%,-50%);
+}
+#practice:is([data-phase=loading],[data-phase=done]) {background:linear-gradient(transparent,#031424ab,transparent)}
+#practice[data-phase=done] .practice-ribbon {display:none}
+#camera-room button[data-cam=retake] {color:#b1edff;border-color:#9cdeee7a;min-width:8.5em}
+#camera-room.recording button[data-cam=retake] {pointer-events:none;opacity:.4}
+@media(max-width:700px) {
+  .practice-card {padding:1.1em 1em;max-width:96vw}
+  .practice-card :is(th,td){padding:.23em .35em}
+  .practice-card button {padding:0 .74em}
+  .practice-card kbd {display:none}
+  #camera-room .camera-title b {display:none}
+}
+
+#home .academy {
+  margin:clamp(17px,2.55vh,30px) auto 0;
+  display:flex;align-items:center;justify-content:center;
+  gap:.53em;width:61%;letter-spacing:.14em;font-weight:780;
+  color:#f2d393;
+  font-size:clamp(15px,2.2vh,23px);
+  padding:.53em 0;
+  border-block:1px solid;
+  border-image:linear-gradient(90deg,transparent 1%,#bc975d9e 30%,#ffebbbcf 50%,#bc975d9e 70%,transparent 99%) 1;
+  background:linear-gradient(90deg,transparent,#a8773124,transparent);
+}
+#home .academy:hover {color:#fff1c7;background:linear-gradient(90deg,transparent,#cf91394a,transparent)}
+#home .academy svg {width:1.33em;height:1.33em;stroke-width:1.55}
+#home .academy + .menu-links {margin-top:clamp(8px,1.5vh,20px)}
+#panel:has(.drill-list){
+  width:min(1280px,95vw);
+  padding:clamp(18px,3.3vw,40px);
+  background:linear-gradient(153deg,#102738fa 2%,#050e17fc 58%,#111c26fc 100%);
+  border-color:#a9c6de52;
+  border-radius:14px;
+}
+#panel:has(.drill-list) h2 {font-size:clamp(22px,3.5vh,36px);color:#fae8c6;letter-spacing:.15em;margin:0 0 .95em}
+.drill-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(9px,1.18vw,21px)}
+#panel .drill-explain strong{color:#f4d796;font-weight:660}
+#practice.drill-session:is([data-phase=armed],[data-phase=paused]) .practice-ribbon{display:none}
+.drill-session .practice-card b em {vertical-align:.1em;margin-left:.35em;font-size:.68em;font-weight:500;font-style:normal;color:var(--wet);letter-spacing:.03em}
+#panel .drill {
+  position:relative;
+  display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:0;
+  text-align:left;overflow:hidden;
+  border:1px solid #8eacbd55;
+  border-radius:8px;
+  background:linear-gradient(152deg,#122e3f,#081521);
+  color:#bdccdb;
+  font-size:clamp(12px,1.18vw,16px);
+  transition:transform .17s,border-color .17s,background .17s;
+}
+#panel .drill:is(:hover,:focus-visible){border-color:#f2c97f;background:linear-gradient(151deg,#193d4c,#102436);transform:translateY(-3px)}
+.drill img{width:100%;height:clamp(86px,min(13.8vw,29vh),213px);object-fit:cover;object-position:center 58%;border-bottom:1px solid #7999ba4a}
+.drill-role{position:absolute;inset:.82em auto auto .94em;display:flex;align-items:center;gap:.4em;color:#ffedcf;font-size:.86em;text-shadow:0 1px 5px #000;background:#02121ac4;padding:.4em .65em;border-radius:.24em}
+.drill-role svg {width:1.2em;height:1.2em}
+.drill-copy{display:flex;flex-direction:column;align-items:stretch;padding:1.2em 1.24em 1.3em;gap:.66em;flex:1}
+.drill-number{font-size:.78em;color:#e0be81;display:flex;gap:.7em;align-items:center;letter-spacing:.1em}
+.drill-number i{height:1px;background:#beaa7659;flex:1}
+.drill-copy b {font-size:1.5em;font-weight:780;letter-spacing:.075em;color:#f9f4ea}
+.drill-copy span:not(.drill-number){line-height:1.6}
+.drill-key{display:block;margin-top:auto;padding-top:.86em;color:#96e5e8;font-size:.83em}
+#panel .drill-explain{text-wrap:balance;color:#b8c6d4;text-align:center;line-height:1.6;font-size:clamp(12px,1.35vw,15px);margin:1.55em auto 0}
+@media(max-width:1000px) and (min-height:650px) and (min-width:681px){
+  .drill-list{grid-template-columns:1fr 1fr}
+  .drill img{height:min(19vw,18vh)}
+  .drill-copy{padding:1em;gap:.54em}
+  #panel .drill-key {padding-top:0}
+}
+@media(max-width:680px) and (orientation:portrait){
+  .drill-list{grid-template-columns:1fr}
+  #panel .drill{flex-direction:row}
+  .drill img{width:33%;height:auto;min-height:9em;object-position:43% 60%}
+  #panel .drill-copy{gap:.41em;padding:.81em .84em}
+  #panel .drill-copy b {font-size:1.28em}
+  .drill-copy{padding:1em}
+  #panel .drill-key{padding-top:0}
+  .drill-role{left:.5em;top:.55em}
+}
+@media(max-height:590px){
+  #home .academy{margin-top:11px;font-size:13px;padding:.38em}
+  #panel:has(.drill-list){padding:14px 20px}
+  #panel:has(.drill-list) .close{top:6px;right:12px;width:32px;height:32px}
+  #panel:has(.drill-list) h2{margin:0 auto .48em}
+  #panel .drill-explain{margin-top:.62em}
+  .drill-copy{padding:.87em .84em .96em;gap:.38em}
+  .drill-session .practice-card{bottom:4vh;padding:.92em 1.3em}
+  .drill-session .practice-card p{margin:.5em 0 .76em}
+  #panel .drill-key{font-size:.82em;letter-spacing:0}
+  #panel .drill-key{padding-top:.5em}
+}
+#practice {outline:none}
+#practice.drill-session[data-phase=playing] .practice-ribbon{
+  top:clamp(13px,2.5vh,32px);
+  display:grid;grid-template-columns:1fr auto;align-items:center;justify-items:center;
+  gap:.39em 1em;min-width:15em;padding:.38em 1.2em .64em;
+}
+.drill-session .practice-ribbon small{grid-column:1/-1;font-size:.86em;color:#edf7ff;text-shadow:0 1px 3px #000}
+#practice:not([data-phase=playing]) .practice-ribbon small:empty {display:none}
+@media(max-width:710px) {
+  #practice .practice-card{max-width:min(92vw,32em)}
+  #practice .practice-card p{font-size:12px}
+  #practice .practice-card{padding:1em}
+}
+
+#panel .drill.extra {
+  grid-column:1/-1;flex-direction:row;align-items:center;justify-content:flex-start;
+  height:clamp(51px,8.5vh,88px);gap:1.22em;
+  background:linear-gradient(111deg,#372b24,#141e28 49%,#182633);
+}
+#panel .drill.extra b{color:#f6dbab;font-size:1.26em;letter-spacing:.11em}
+.drill.extra img{height:100%;width:23%;border:none;object-position:54% 46%;mask-image:linear-gradient(90deg,black 76%,transparent)}
+.drill.extra strong{display:flex;align-items:center;gap:.69em;font-size:.94em;margin-left:auto;margin-right:1.3em;color:var(--brass-text,#f7dca8)}
+.drill.extra svg{width:1.5em;height:1.5em}
+@media (max-width:680px) {
+  #panel .drill.extra{gap:.61em;height:4.1em}
+  #panel .drill.extra img{min-height:0;width:31%}
+  #panel .drill.extra span{display:none}
+  #panel .drill.extra strong{margin-right:.5em}
+}
+@media(max-height:440px) and (min-width:681px) {
+  #panel:has(.drill-list){padding-block:9px}
+  #panel .drill.extra{height:40px}
+  #panel .drill:not(.extra) img{height:76px}
+  #panel .drill-key{font-size:.79em;padding-top:.2em}
+  #panel .drill-copy{padding:.72em;gap:.28em}
+}

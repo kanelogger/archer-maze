@@ -1,8 +1,11 @@
+import { meterFor } from './LightMeter'
 import { Scene } from '@babylonjs/core/scene'
 import type { Engine } from '@babylonjs/core/Engines/engine'
 import { SceneInstrumentation } from '@babylonjs/core/Instrumentation/sceneInstrumentation'
 import { GameSimulation } from '../core/GameSimulation'
+import { commandFromKeys, type PlaybackCursor, type ReplayRecorder } from '../core/soloReplay'
 import type { Reel } from '../core/Reel'
+import { sameMoment, type RetakePlan } from '../core/Retake'
 import { STEP } from '../config/balance'
 import { ShoulderCamera } from './ShoulderCamera'
 import { Batch } from './Batch'
@@ -16,6 +19,7 @@ import type { Actor, Role } from '../core/types'
 
 export class MatchSession {
   reel?: Reel
+  recording?: ReplayRecorder
   private readonly scene: Scene
   private readonly meter: SceneInstrumentation
   private readonly view: ShoulderCamera
@@ -146,26 +150,52 @@ export class MatchSession {
   stop() {
     this.controls.stop()
     this.game.cancelDraw()
+    this.recording?.interrupt()
     this.sound.stop()
     this.accumulator = 0
   }
 
-  frame(delta: number) {
+  // Reconstruct the short visual lead-in only on a separate local scene.
+  // The original session and all of its recorded inputs stay put.
+  primeRetake(cursor: PlaybackCursor, plan: RetakePlan) {
+    if (cursor.game!==this.game || this.game.tick!==plan.lead || !this.prepared || this.hud)
+      throw Error('Invalid rehearsal state')
+    const {game,world,view}=this
+    world.resetFilm(plan.source.get(plan.lead))
+    view.distance=cursor.arm
+    for(const e of game.events)world.event(e)
+    world.step()
+    while (game.tick<plan.first) {
+      this.motion.save()
+      if(!cursor.advance())throw Error('Missing input history')
+      for(const e of game.events)world.event(e)
+      view.update(game.actors[0],STEP)
+      world.step()
+    }
+    if(!sameMoment(game,plan.source.get(plan.first)))throw Error('Input replay diverged')
+    view.distance=cursor.arm
+    this.motion.save()
+  }
+
+  frame(delta: number, through = Infinity) {
     const { game, controls, view } = this
     const player = game.actors[0]
     this.accumulator = Math.min(this.accumulator + delta, 5 * STEP)
-    while (this.accumulator >= STEP && !game.done) {
+    while (this.accumulator >= STEP && !game.done && game.tick < through) {
       this.accumulator -= STEP
-      const command = player.hp ? controls.read(view.shotOrigin) : undefined
+      const input = player.hp ? controls.sample() : undefined
+      this.recording?.record(input)
+      const command = input && commandFromKeys(input, view.shotOrigin)
       this.motion.save()
       game.step(command)
       this.presentStep()
     }
-    this.render(delta, this.accumulator / STEP)
+    this.render(delta, game.tick >= through ? 1 : this.accumulator / STEP)
   }
 
-  savePose() {
-    this.motion.save()
+  savePose(middle=false) {
+    if(middle)this.motion.saveMiddle()
+    else this.motion.save()
   }
 
   // Solo advances locally. A network client presents the same effects and
@@ -175,7 +205,7 @@ export class MatchSession {
     if (!hud) throw Error('The session must be started before rendering')
     const player = game.actors[0]
     if(this.reel){
-      this.reel.record(game)
+      this.reel.record(game,world.breaksLantern)
       world.remember(this.reel.get(game.tick))
     }
     sound.update(game)
@@ -236,6 +266,7 @@ export class MatchSession {
       height: engine.getRenderHeight(),
       camera: this.view.camera.position.asArray(),
       fov: this.view.camera.fov,
+      exposure:meterFor(scene).gain.x,
       arm: this.view.distance,
       closeMix: this.view.closeMix,
       time: this.game.time,

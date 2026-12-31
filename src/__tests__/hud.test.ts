@@ -6,16 +6,22 @@ import { ASSASSIN_RANGE, MAX_CHARGE, STEP } from '../config/balance'
 import { aim } from '../core/collision'
 import { applyPower, createActor, die } from '../core/combat'
 import { GameSimulation } from '../core/GameSimulation'
+import { crossingRadius, evaluateDrill, prepareDrill } from '../core/Drills'
+import { Reel } from '../core/Reel'
 import { MatchHistory } from '../core/MatchHistory'
 import { distance } from '../core/math'
 import { statsFor } from '../core/progression'
 import { ShoulderCamera } from '../scene/ShoulderCamera'
 import {
+  BellLesson,
+  bellNotice,
   buffMarkup,
   clearStandingsUntil,
   clippedOpponent,
   combatTip,
+  CrossingGuide,
   crossingTarget,
+  DragHint,
   finishGap,
   healthMarkup,
   killMarkup,
@@ -26,8 +32,13 @@ import {
   meleeHighlights,
   playerSilhouette,
   rangeHint,
+  rangeWarning,
   StandingsDock,
+  stepReadout,
 } from '../ui/HudOverlay'
+import { stepCooldown } from '../core/Footing'
+import { cameraPose } from '../core/cameraPose'
+import type { Arrow, GameEvent } from '../core/types'
 import { paths } from '../ui/icons'
 import { recap } from '../ui/Recap'
 
@@ -40,6 +51,175 @@ it('shows hearts when they fit and an exact health count for long rows or small 
   const high = healthMarkup(81, 105, 1920)
   expect(high.match(/<svg/g)).toHaveLength(1)
   expect(high).toContain('81 / 105')
+})
+
+it('encourages a longer draw only during the lantern handoff, preserving the actual sight result', () => {
+  const { plan, seed, role, recording } = prepareDrill('lantern')
+  const cursor = recording.branch(seed, role, plan.first)
+  while (cursor.advance()) {}
+  const game = cursor.game
+  const p = game.actors[0]
+  const sight = game.sight(p, p.charge, cameraPose(game.maze, p, cursor.arm, 0))
+  expect(sight.outOfRange).toBe(true)
+  expect(rangeWarning(p, sight, 'lantern')).toBe('继续蓄力')
+  expect(rangeWarning(p, sight)).toBe('射程不足')
+  expect(rangeWarning(p, sight, 'vault')).toBe('射程不足')
+  expect(rangeWarning({ ...p, charge: MAX_CHARGE }, sight, 'lantern')).toBe('射程不足')
+  expect(rangeWarning(p, { ...sight, blocked: true }, 'lantern')).toBe('')
+  expect(rangeWarning(p, { ...sight, outOfRange: false }, 'lantern')).toBe('')
+  expect(rangeWarning({ ...p, charging: false }, sight, 'lantern')).toBe('')
+  expect(sight.outOfRange).toBe(true)
+})
+
+it('points to the actual claw, then the handoff position, through a full crossing', () => {
+  const { plan: { source, first, last } } = prepareDrill('crossing')
+  const handoff = source.get(first)
+  const start = { ...handoff.actors[0] }
+  const guide = new CrossingGuide(start, handoff.orbs)
+  const orb = guide.bearing(start, handoff.orbs)!
+  expect(orb.angle).toBe(-91)
+  expect(orb.right).toBe(false)
+  expect(orb.range).toBeCloseTo(4.5, 2)
+  // Losing the contested orb must not silently point at a distant copy.
+  const far = handoff.orbs.filter(o => distance(start, o) > 8)
+  expect(guide.bearing(start, far)).toBeUndefined()
+  const landed = source.get(first + 20)
+  Object.assign(start, landed.actors[0])
+  expect(start.claw).toBe(true)
+  const back = guide.bearing(start, landed.orbs)!
+  expect(back.range).toBeCloseTo(5.6)
+  expect(back.right).toBe(true)
+  expect(back.angle).toBe(90)
+  start.yaw += Math.PI
+  expect(guide.bearing(start, [])).toMatchObject({ right: false, angle: -90 })
+  expect(guide.bearing(source.get(last).actors[0], [])).toBeUndefined()
+})
+
+it('holds the last edge through a small bearing change and retires the marker at the return radius', () => {
+  const p = createActor(0, '你', { x: 12, z: 18 }, Math.PI / 2)
+  const guide = new CrossingGuide(p, [])
+  p.claw = true
+  p.z += crossingRadius + .02
+  expect(guide.bearing(p, [])?.right).toBe(true)
+  p.yaw = Math.PI + .02
+  expect(guide.bearing(p, [])?.right).toBe(true)
+  p.z -= .04
+  expect(guide.bearing(p, [])).toBeUndefined()
+  p.z -= 5
+  p.hp = 0
+  expect(guide.bearing(p, [])).toBeUndefined()
+})
+
+it('can put away the direction marker after a walk home without awarding the airborne return', () => {
+  const { seed, role, recording, plan: { first, last } } = prepareDrill('crossing')
+  const cursor = recording.branch(seed, role, first)
+  while (cursor.advance()) {}
+  const { game } = cursor
+  const player = game.actors[0], origin = { ...player }
+  const guide = new CrossingGuide(player, game.orbs)
+  const reel = new Reel()
+  reel.record(game)
+  for (let t = first + 1; t <= last; t++) {
+    const outbound = t === first + 1
+    const walk = player.claw && player.z > origin.z + .3
+    game.step({
+      move: { x: 0, z: outbound ? 1 : walk ? -1 : 0 }, yaw: player.yaw, pitch: player.pitch,
+      draw: false, release: false, evade: outbound,
+    })
+    reel.record(game)
+  }
+  expect(player.claw).toBe(true)
+  expect(distance(player, origin)).toBeLessThan(crossingRadius)
+  expect(guide.bearing(player, game.orbs)).toBeUndefined()
+  expect(evaluateDrill('crossing', reel, first).completed).toBe(false)
+})
+
+it('fills the flash step ring clockwise through the whole cooldown with a matching spoken value', () => {
+  expect(stepReadout(0, true)).toEqual({ fill: 1, seconds: '', label: 'Q 闪步就绪' })
+  expect(stepReadout(0, false)).toEqual({ fill: 1, seconds: '', label: 'Q 闪步暂不可用' })
+  expect(stepReadout(stepCooldown, false).fill).toBe(0)
+  let previous = -1
+  for (let frame = 0; frame < Math.round(stepCooldown / STEP); frame++) {
+    const remaining = stepCooldown - frame * STEP
+    const state = stepReadout(remaining, false)
+    expect(state.fill).toBeGreaterThan(previous)
+    expect(state.fill).toBeLessThan(1)
+    expect(state.seconds).toBe((Math.ceil((remaining - 1e-9) * 10) / 10).toFixed(1))
+    expect(state.label).toBe('Q 闪步冷却 ' + state.seconds + ' 秒')
+    previous = state.fill
+  }
+})
+
+it('merges a volley into one bell notice, even if a local shot is caught too', () => {
+  const messages: Parameters<typeof bellNotice>[0] = []
+  const peal: GameEvent = { type: 'chime', actor: 0, x: 1, z: 2, plaza: 1, value: 3 }
+  const contact = (id: number, actor: number, source: number, plaza = 1) => {
+    const flight: Arrow = { id, x: 1, y: 2, z: 3, velocity: { x: 0, y: 0, z: 5 }, owner: actor, damage: 1, age: .4 }
+    bellNotice(messages, { type: 'shatter', actor, source, plaza, flight, x: 1, z: 2 }, 4.2)
+  }
+  bellNotice(messages, peal, 3)
+  bellNotice(messages, peal, 3)
+  expect(messages.map(m => m.text)).toEqual(['双塔鸣钟 · 广场水晶 ×3'])
+  contact(12, 4, 5)
+  expect(messages[0].text).toContain('广场水晶')
+  contact(13, 1, 0)
+  contact(13, 1, 0)
+  expect(messages.map(m => m.text)).toEqual(['双塔 · 震断来箭'])
+  contact(14, 2, 0)
+  contact(15, 0, 0)
+  expect(messages.map(m => m.text)).toEqual(['双塔 · 震断来箭 ×2 · 你的箭也断了'])
+  contact(16, 0, 3, 0)
+  expect(messages.at(-1)?.text).toBe('钟楼 · 你的箭被钟声震断')
+  expect(messages).toHaveLength(2)
+})
+
+it('waits until the archer can read a wave lesson and only teaches it once per round', () => {
+  const p = createActor(0, '你', { x: 0, z: 0 }, 0)
+  const lesson = new BellLesson()
+  expect(lesson.read(p, 4, false)).toBe('')
+  lesson.broken(4)
+  expect(lesson.read(p, 5, false)).toBe('')
+  p.cooldown = .17
+  expect(lesson.read(p, 6, false)).toBe('')
+  p.cooldown = 0
+  expect(lesson.read(p, 6.2, false)).toContain('跳到最高点')
+  p.charging = true
+  expect(lesson.read(p, 6.3, false)).toBe('')
+  p.charging = false
+  expect(lesson.read(p, 10.2, true)).toBe('')
+  for (let i = 0; i < 180; i++) expect(lesson.read(p, 12 + i * STEP, false)).toContain('等钟波散开')
+  for (let i = 180; i < 200; i++) lesson.read(p, 12 + i * STEP, false)
+  lesson.broken(17)
+  expect(lesson.read(p, 19, false)).toBe('')
+  const untouched = new BellLesson()
+  untouched.broken(20)
+  p.role = 'assassin'
+  expect(untouched.read(p, 22, false)).toBe('')
+})
+
+it('only retires the fallback hint after a real turn and reopens it after losing pointer lock', () => {
+  const p = createActor(0, '你', { x: 0, z: 0 }, 0)
+  const hint = new DragHint()
+  expect(hint.visible(p, false, 0)).toBe(false)
+  expect(hint.visible(p, true, 1)).toBe(true)
+  p.deaths++
+  p.yaw += Math.PI
+  expect(hint.visible(p, true, 5)).toBe(true)
+  p.yaw -= 2 * Math.PI
+  expect(hint.visible(p, true, 15)).toBe(true)
+  expect(hint.until).toBe(Infinity)
+  p.pitch += .15
+  expect(hint.visible(p, true, 16)).toBe(true)
+  expect(hint.visible(p, true, 16.4)).toBe(true)
+  expect(hint.visible(p, true, 18)).toBe(false)
+  expect(hint.visible(p, true, 18, true)).toBe(true)
+  expect(hint.visible(p, true, 18, false)).toBe(false)
+  p.hp = 0
+  expect(hint.visible(p, true, 18, true)).toBe(false)
+  p.hp = p.maxHp
+  expect(hint.visible(p, false, 18, true)).toBe(false)
+  expect(hint.visible(p, false, 19)).toBe(false)
+  expect(hint.visible(p, true, 20)).toBe(true)
 })
 
 it('displays growth as a stack count alongside active timers and removes it on death', () => {

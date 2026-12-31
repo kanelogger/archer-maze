@@ -4,8 +4,9 @@ import { clamp, distance, forward } from '../core/math'
 import { attackDamage, isFullCharge, meleeTargets } from '../core/combat'
 import type { GameSimulation } from '../core/GameSimulation'
 import { bellCooldown } from '../core/Courtyard'
+import { crossingRadius } from '../core/Drills'
 import { stepCooldown, stepReady } from '../core/Footing'
-import type { Actor, Aim, GameEvent, Role, Vec3 } from '../core/types'
+import type { Actor, Aim, GameEvent, Orb, Role, Vec2, Vec3 } from '../core/types'
 import { icon } from './icons'
 import { activePower, powerText } from './PowerGuide'
 import { MinimapRenderer } from './MinimapRenderer'
@@ -13,11 +14,42 @@ import { media } from '../media'
 import './hud.css'
 
 type Project = (p: Vec3) => { x: number; y: number } | null
-type Notice = { text: string; color: string; until: number }
+type Peal = { plaza: number; own: boolean; intercepted: number; arrows: Set<number> }
+type Notice = { text: string; color: string; until: number; peal?: Peal }
 type Rect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>
 type Anchor = { id: number; x: number; y: number; range: number }
 type Placement = Rect & { font: number; pin: number; stem: number; tilt: number; through?: boolean }
 type SightLabel = { id: number; svgWidth: number; flashing: boolean }
+
+// At handoff the red orb is 90° to the left, outside the camera frustum.
+// Track that specific orb, then the actual handoff point. This is only a
+// bearing. A player walking back has not necessarily completed the drill.
+export class CrossingGuide {
+  private readonly start: Vec2
+  private readonly claw?: number
+  private right = false
+
+  constructor(player: Vec2, orbs: readonly Orb[]) {
+    this.start = { x: player.x, z: player.z }
+    this.claw = orbs.filter(o => o.kind === 'claw')
+      .sort((a, b) => distance(a, player) - distance(b, player))[0]?.id
+  }
+
+  bearing(p: Pick<Actor, 'hp' | 'claw' | 'x' | 'z' | 'yaw'>, orbs: readonly Orb[]) {
+    if (!p.hp) return
+    const at = p.claw ? this.start : orbs.find(o => o.id === this.claw)
+    if (!at) return
+    const range = distance(p, at)
+    if (range < (p.claw ? crossingRadius : .01)) return
+    const { x, z } = forward(p.yaw)
+    const dx = at.x - p.x, dz = at.z - p.z
+    const lateral = dx * z - dz * x
+    // Avoid jumping between edges when the target is right ahead or behind.
+    if (Math.abs(lateral) > .13 * range) this.right = lateral > 0
+    const angle = Math.round(Math.atan2(lateral, dx * x + dz * z) * 180 / Math.PI)
+    return { angle, range, right: this.right }
+  }
+}
 
 // Work in multiples of the warning's own height. Keep the last clear slot
 // while drawing so small movements do not pull the text across the target.
@@ -31,6 +63,12 @@ const hintSlots = [
   [0, -3.5],
   [0, 8],
 ]
+
+export function rangeWarning(player: Actor, aim: Aim, drill?: string) {
+  if (player.role !== 'archer' || !player.charging || !aim.outOfRange || aim.blocked) return ''
+  return drill === 'lantern' && !isFullCharge(player.charge) ? '继续蓄力' : '射程不足'
+}
+
 export function rangeHint(
   width: number,
   height: number,
@@ -388,6 +426,108 @@ export function healthMarkup(hp: number, maxHp: number, width: number) {
   return Array.from({ length: maxHp }, (_, i) => heart(i < hp)).join('')
 }
 
+export function stepReadout(remaining: number, ready: boolean) {
+  const value = clamp(remaining, 0, stepCooldown)
+  const seconds = value ? (Math.max(1, Math.ceil(value * 10 - 1e-9)) / 10).toFixed(1) : ''
+  return {
+    fill: 1 - value / stepCooldown,
+    seconds,
+    label: 'Q 闪步' + (ready ? '就绪' : seconds ? '冷却 ' + seconds + ' 秒' : '暂不可用'),
+  }
+}
+
+const bellSites = ['钟楼', '双塔', '星仪']
+const breakNoticeTime = 1.35
+
+/** One line per sounding plaza. Only the ringer and the arrow's owner
+ * get contact feedback. Preserve the reticle and kill confirmation channel. */
+export function bellNotice(queue: Notice[], event: GameEvent, time: number) {
+  const plaza = event.plaza
+  if (plaza === undefined || !bellSites[plaza]) return
+  const site = bellSites[plaza]
+  const index = queue.findIndex(n => n.peal?.plaza === plaza && n.until > time)
+  if (event.type === 'chime') {
+    if (index >= 0) return
+    queue.push({
+      text: site + '鸣钟' + (event.value ? ' · 广场水晶 ×' + event.value : ''),
+      color: 'var(--gold)', until: time + 2.3,
+      peal: { plaza, own: false, intercepted: 0, arrows: new Set() },
+    })
+    return
+  }
+  if (event.type !== 'shatter' || (event.actor !== 0 && event.source !== 0)) return
+  const peal = queue[index]?.peal ?? { plaza, own: false, intercepted: 0, arrows: new Set<number>() }
+  const id = event.flight?.id
+  if (id !== undefined) {
+    if (peal.arrows.has(id)) return
+    peal.arrows.add(id)
+  }
+  if (event.actor === 0) peal.own = true
+  else peal.intercepted++
+  const blocked = peal.intercepted > 1 ? '震断来箭 ×' + peal.intercepted : '震断来箭'
+  const action = peal.intercepted ? blocked + (peal.own ? ' · 你的箭也断了' : '') : '你的箭被钟声震断'
+  if (index >= 0) queue.splice(index, 1)
+  queue.push({ text: site + ' · ' + action, color: peal.own ? '#ffdab0' : 'var(--mint)', until: time + breakNoticeTime, peal })
+}
+
+/** Offer a timing hint once the archer has seen the consequence. Only
+ * count time actually spent on screen, allowing a fight to interrupt it. */
+export class BellLesson {
+  private readyAt = Infinity
+  private last?: number
+  private remaining = 3.2
+
+  broken(time: number) {
+    this.readyAt = time + breakNoticeTime
+    this.last = undefined
+  }
+
+  read(p: Actor, time: number, busy: boolean) {
+    if (this.remaining <= 0 || time < this.readyAt || time > this.readyAt + 18) return ''
+    if (busy || !p.hp || p.role !== 'archer' || p.charging || p.cooldown || p.invulnerable) {
+      this.last = undefined
+      return ''
+    }
+    this.remaining -= clamp(time - (this.last ?? time), 0, .12)
+    this.last = time
+    return this.remaining > 0 ? '等钟波散开，或跳到最高点再放箭' : ''
+  }
+}
+
+/** The browser can deny pointer lock. Keep the fallback visible until
+ * the player has actually turned, ignoring automatic respawn headings. */
+export class DragHint {
+  private life = -1
+  private yaw = 0
+  private pitch = 0
+  private since = 0
+  until = Infinity
+
+  visible(player: Actor, fallback: boolean, time: number, mapOpen = false) {
+    if (!fallback) {
+      this.life = -1
+      this.until = Infinity
+      return false
+    }
+    if (!player.hp) return false
+    // The map is also a way to rediscover steering. Releasing M must
+    // neither restart the lesson nor keep a banner over the next fight.
+    if (time >= this.until) return mapOpen
+    if (this.life !== player.deaths) {
+      this.life = player.deaths
+      this.yaw = player.yaw
+      this.pitch = player.pitch
+      this.since = time
+    }
+    if (this.until === Infinity) {
+      const yaw = player.yaw - this.yaw
+      if (Math.hypot(Math.atan2(Math.sin(yaw), Math.cos(yaw)), player.pitch - this.pitch) > .1)
+        this.until = Math.max(this.since + 3.8, time + 1.25)
+    }
+    return true
+  }
+}
+
 export function buffMarkup(p: Actor) {
   return POWER_KINDS.map((kind) => {
     const value = activePower(kind, p)
@@ -458,32 +598,34 @@ export function markBearing(hits: Bearing[], angle: number, at: number) {
 
 const panel = `
   <svg class="hud-paint" aria-hidden="true"><defs>
-    <linearGradient id="hp-red" x2="0%" y2="100%">
-      <stop stop-color="#ff8990"/><stop offset=".44" stop-color="#ff505f"/>
-      <stop offset=".45" stop-color="#fa3f54"/><stop offset="1" stop-color="#d71743"/>
+    <linearGradient id="hp-red" x2="35%" y2="100%">
+      <stop stop-color="#ff8066"/><stop offset="1" stop-color="#bf2532"/>
     </linearGradient>
   </defs></svg>
   <div class="damage-edge"></div>
   <div class="nameplates"></div>
   <section class="vitals">
-    <div class="hearts glass"></div>
+    <div class="health-line">
+      <div class="role-mark" aria-hidden="true"></div>
+      <div class="hearts" role="img"></div>
+    </div>
     <div class="goal-tip glass"></div>
     <div class="buffs"></div>
     <div class="feed"></div>
   </section>
-  <section class="score glass">
+  <section class="score">
     <div class="clock">${icon('timer')}<b></b></div>
     <div class="level"><strong></strong><em></em><span></span></div>
     <div class="xp-track"><i></i></div>
   </section>
   <aside class="intel">
-    <div class="radar glass">
+    <div class="radar">
       <canvas aria-label="全局迷宫地图，北朝上。青色箭头是你，金色皇冠是榜首"></canvas>
       <div class="map-key">
         <b>↑ N</b><span>${icon('crown')}<em></em></span><kbd>M</kbd>
       </div>
     </div>
-    <div class="standings glass">
+    <div class="standings">
       <div class="board-title"><strong>实时排名</strong><span>等级</span><span>XP</span></div>
       <div class="ranks"></div>
     </div>
@@ -491,10 +633,11 @@ const panel = `
   <div class="step-meter" role="img" aria-label="闪步">
     <div class="step-disc" aria-hidden="true">
       <svg viewBox="0 0 48 48">
-        <circle class="step-track" cx="24" cy="24" r="21"/>
-        <circle class="step-fill" cx="24" cy="24" r="21" pathLength="1" transform="rotate(-90 24 24)"/>
-        <path class="step-icon" transform="translate(2 0)" d="M9 17H22L26 23 18 31H10L19 23 17.5 20Z
-          M23 14H30L36 23 24 34H17L29 23Z M6 22H16L13 25H6Z M8 27H12L9 30H8Z"/>
+        <circle class="step-track" cx="24" cy="24" r="19.5"/>
+        <circle class="step-fill" cx="24" cy="24" r="19.5" pathLength="1" transform="rotate(-90 24 24)"/>
+        <path class="step-ticks" d="M24 .7V6M.7 24H6M42 24H47.3M8.25 8.25 10.3 10.3M39.75 8.25 37.7 10.3M8.25 39.75 10.3 37.7M39.75 39.75 37.7 37.7"/>
+        <path class="step-icon" d="M8.8 24.6 25.6 21.4 23.4 16.2 38.6 20.9 27.1 31.5 26.7 25.2 14.1 27.3Z
+          M10.3 18.9 19.1 19.4 22.8 21.2 13.7 22.4Z M10.9 29.6 23.2 27.6 18.1 31.8 8.9 32.2Z"/>
       </svg>
       <em></em>
     </div>
@@ -517,10 +660,16 @@ const panel = `
   </div>
   <div class="notices"><span class="verdict"></span><span class="pickups"></span><span class="gains"></span></div>
   <div class="life-status"></div>
-  <div class="fallback glass">按住右键拖动转向</div>`
+  <div class="fallback">${icon('drag')}按住右键拖动转向</div>`
 
 export class HudOverlay {
   private readonly root = document.querySelector<HTMLElement>('#hud')!
+  // A normal retake also has a practice ribbon. Only guided drills
+  // replace the match clock, rankings and hints with one timed objective.
+  private readonly drill = this.root.dataset.drill
+  private readonly course?: CrossingGuide
+  private courseEdge?: 'left' | 'right'
+  private readonly practiceRibbon = document.querySelector<HTMLElement>('#practice .practice-ribbon')
   private readonly map: MinimapRenderer
   private readonly tags: HTMLElement[]
   private readonly rows: HTMLElement[]
@@ -557,6 +706,8 @@ export class HudOverlay {
   private defeatedBy = ''
   private verdict = ''
   private verdictUntil = 0
+  private readonly bellLesson = new BellLesson()
+  private readonly dragHint = new DragHint()
   private bellHints = 0
   private lastBellHint = -60
   private bellText = ''
@@ -564,13 +715,21 @@ export class HudOverlay {
   private lastStepCooldown = -1
 
   constructor(private readonly game: GameSimulation) {
-    this.root.innerHTML = panel
+    if (this.drill === 'crossing') this.course = new CrossingGuide(game.actors[0], game.orbs)
+    this.root.innerHTML = panel + (this.course ? `
+      <div class="course" hidden>
+        <svg class="needle" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 1 21 21 12 16 3 21Z"/><path d="M12 5 12 14 6 18Z"/>
+        </svg>
+        <b></b><em></em>
+      </div>` : '')
     this.arcs = Array.from(this.root.querySelectorAll<HTMLElement>('.damage-arc'))
     this.root.hidden = false
+    this.html('.role-mark', icon(game.actors[0].role === 'archer' ? 'recurve' : 'paired'))
     this.map = new MinimapRenderer(this.root.querySelector('canvas')!, game)
     const plates = this.node('.nameplates')
     const ranks = this.node('.ranks')
-    this.rows = game.actors.map((_, i) => {
+    this.rows = this.drill ? [] : game.actors.map((_, i) => {
       const row = document.createElement('div')
       row.className = 'rank'
       row.innerHTML = `<b>${i === 0 ? icon('crown') : i + 1}</b><span></span><small></small><strong></strong>`
@@ -612,13 +771,9 @@ export class HudOverlay {
       this.verdict = '<div class="break">'+icon('arrow')+'回箭命中</div>'
       this.verdictUntil=time+.8
     }
-    if (e.type === 'chime') {
-      const site = ['钟楼', '双塔', '星仪'][e.plaza ?? 0]
-      this.notices.push({
-        text: site + '鸣钟' + (e.value ? ' · 广场水晶 ×' + e.value : ''),
-        color: 'var(--gold)',
-        until: time + 2.3,
-      })
+    if (e.type === 'chime' || (e.type === 'shatter' && actors[0].hp)) {
+      bellNotice(this.notices, e, time)
+      if (e.type === 'shatter' && !e.actor) this.bellLesson.broken(time)
     }
     if (e.type === 'hurt') {
       if (e.source === 0) this.lastShot = time
@@ -659,8 +814,10 @@ export class HudOverlay {
         this.verdictUntil = 0
         this.notices.length = 0
       }
-      this.feed.push({ message: feed, until: time + 3 })
-      if (this.feed.length > 3) this.feed.shift()
+      if (!this.drill) {
+        this.feed.push({ message: feed, until: time + 3 })
+        if (this.feed.length > 3) this.feed.shift()
+      }
     }
     if (e.actor !== 0) return
     if (e.type === 'power' && e.power) {
@@ -688,10 +845,12 @@ export class HudOverlay {
     } else if (e.type === 'respawn') this.defeatedBy = ''
   }
 
-  private plateTip(player:Actor,aim:Aim,project:Project) {
-    const { chimes,time,tick,actors }=this.game
-    if(!player.hp || player.charging || player.cooldown || this.compact || this.hits.length) return ''
-    if(actors.some(a=>a.id && a.hp && distance(player,a)<8 && hasLineOfSight(this.game.maze,player,a)))return ''
+  private plateTip(player: Actor, aim: Aim, project: Project) {
+    const { chimes, time, tick, actors } = this.game
+    const busy = !player.hp || player.charging || !!player.cooldown || !!this.hits.length ||
+      actors.some(a => a.id && a.hp && distance(player, a) < 8 && hasLineOfSight(this.game.maze, player, a))
+    const timing = this.bellLesson.read(player, time, busy)
+    if (busy || timing) return timing
     for(const g of chimes.plates){
       const d=distance(player,g)
       if(d>13 || !hasLineOfSight(this.game.maze,player,g)) continue
@@ -705,11 +864,28 @@ export class HudOverlay {
       if(time-this.lastBellHint>20 && this.bellHints<2){
         this.lastBellHint=time
         this.bellHints++
-        this.bellText=player.role==='archer' ? '射中旗帜下的铜盘，去广场中央抢水晶' : '靠近铜盘挥刀，去广场中央抢水晶'
+        if (this.bellHints === 1)
+          this.bellText = player.role === 'archer' ? '射中旗帜下的铜盘，去广场中央抢水晶' : '靠近铜盘挥刀，去广场中央抢水晶'
+        else this.bellText = '敲响铜锣，水晶落地时的钟波能震断来箭'
       }
       if(time-this.lastBellHint<3.6)return this.bellText
     }
     return ''
+  }
+
+  private route(player: Actor, hide: boolean) {
+    const at = !hide && this.course?.bearing(player, this.game.orbs)
+    const marker = this.node('.course')
+    if (marker.hidden === !!at) marker.hidden = !at
+    this.courseEdge = at ? (at.right ? 'right' : 'left') : undefined
+    if (!at) return
+    marker.classList.toggle('right', at.right)
+    marker.classList.toggle('home', player.claw)
+    const arrow = this.node('.course .needle')
+    const turn = `rotate(${at.angle}deg)`
+    if (arrow.style.transform !== turn) arrow.style.transform = turn
+    this.html('.course b', player.claw ? '起点' : icon('claw') + '红球')
+    this.html('.course em', at.range.toFixed(1) + ' m')
   }
 
   render(aim: Aim, fallback: boolean, project: Project, arm = 3.15, expanded = false) {
@@ -722,23 +898,28 @@ export class HudOverlay {
     const ranks = this.game.rankings()
     const leader = ranks[0]
     this.node('.intel').classList.toggle('expanded', expanded)
-    this.map.render(leader, expanded)
-    this.html(
-      '.map-key em',
-      !leader.hp ? '榜首阵亡' : leader === player ? '你的位置已公开' : '榜首 · ' + leader.name,
-    )
+    this.map.render(leader, expanded, !compact)
+    if (this.course) this.route(player, expanded || compact)
+    if (!this.drill) {
+      this.html(
+        '.map-key em',
+        !leader.hp ? '榜首阵亡' : leader === player ? '你的位置已公开' : '榜首 · ' + leader.name,
+      )
+      this.score(player, ranks)
+    }
     this.vitals(player)
-    this.score(player, ranks)
     this.reticle(player, aim)
     this.messages(player)
     const intro = this.node('.goal-tip')
-    const tip = (this.game.time>3.5&&!expanded && this.plateTip(player,aim,project)) ||
+    const tip = this.drill || compact ? '' : (this.game.time > 3.5 && !expanded && this.plateTip(player, aim, project)) ||
       combatTip(player, this.game.time, this.game.history.hits > 0)
     if (intro.hidden === !!tip) intro.hidden = !tip
     this.html('.goal-tip', tip)
     const hint = this.node('.fallback')
-    if (hint.hidden === fallback) hint.hidden = !fallback
-    for (let i = 0; i < ranks.length; i++) {
+    const showDrag = !this.drill && this.dragHint.visible(player, fallback, this.game.time, expanded)
+    if (hint.hidden === showDrag) hint.hidden = !showDrag
+    if (showDrag) hint.classList.toggle('fading', !expanded && this.game.time > this.dragHint.until - .32)
+    for (let i = 0; !compact && !expanded && i < this.rows.length; i++) {
       const a = ranks[i],
         row = this.rows[i]
       const key = a.id + '/' + a.xp
@@ -749,7 +930,7 @@ export class HudOverlay {
       row.children[2].textContent = 'Lv.' + a.level
       row.children[3].textContent = String(a.xp)
     }
-    this.plates(player, ranks, project, fallback, arm, aim)
+    this.plates(player, ranks, project, showDrag, arm, aim)
   }
 
   private plates(player: Actor, ranks: Actor[], project: Project, fallback: boolean, arm: number, aim: Aim) {
@@ -812,6 +993,7 @@ export class HudOverlay {
       innerHeight,
       this.node('.intel').classList.contains('expanded'),
       this.compact,
+      this.courseEdge,
       short,
       player.maxHp,
       this.cache.get('.goal-tip'),
@@ -830,6 +1012,15 @@ export class HudOverlay {
     if (key !== this.panelKey) {
       this.panelKey = key
       this.sightWidth = 0
+      const ribbon = this.practiceRibbon?.getBoundingClientRect()
+      if (ribbon?.height) {
+        // A four-second rehearsal has an additional clock. Keep both
+        // contact feedback and projected names clear of it on short screens.
+        const notices = this.node('.notices')
+        const bottom = Math.ceil(ribbon.bottom + 6) + 'px'
+        if (notices.style.getPropertyValue('--after-ribbon') !== bottom)
+          notices.style.setProperty('--after-ribbon', bottom)
+      }
       this.tipBounds = this.node('.goal-tip').getBoundingClientRect()
       this.timerBounds = this.node('.score').getBoundingClientRect()
       this.radarBounds = this.node('.radar').getBoundingClientRect()
@@ -838,6 +1029,8 @@ export class HudOverlay {
         .map((s) => this.node(s).getBoundingClientRect())
         .filter((r) => r.width && r.height)
       this.panels.push(meter)
+      if (this.courseEdge) this.panels.push(this.node('.course').getBoundingClientRect())
+      if (ribbon?.height) this.panels.push(ribbon)
       if (short) this.hintSize = warning.getBoundingClientRect()
       // A CSS translation does not move the grid. Derive the natural row
       // from its parent, even when resizing while the board is already low.
@@ -938,12 +1131,11 @@ export class HudOverlay {
     if (remaining === this.lastStepCooldown && ready === meter.classList.contains('ready')) return
     this.lastStepCooldown = remaining
     // Round up to the next tenth without adding time for floating-point residue.
-    const seconds = remaining ? (Math.ceil(remaining * 10 - 1e-9) / 10).toFixed(1) : ''
+    const { fill, seconds, label } = stepReadout(remaining, ready)
     meter.classList.toggle('ready', ready)
     meter.classList.toggle('cooling', remaining > 0)
-    meter.style.setProperty('--step', String(clamp(1 - remaining / stepCooldown, 0, 1)))
+    meter.style.setProperty('--step', String(fill))
     this.html('.step-meter em', seconds)
-    const label = 'Q 闪步' + (ready ? '就绪' : seconds ? '冷却 ' + seconds + ' 秒' : '暂不可用')
     if (meter.ariaLabel !== label) meter.ariaLabel = label
   }
 
@@ -962,6 +1154,7 @@ export class HudOverlay {
     if (key !== this.hpKey) {
       this.hpKey = key
       this.html('.hearts', healthMarkup(p.hp, p.maxHp, innerWidth))
+      this.node('.hearts').ariaLabel = `生命 ${p.hp} / ${p.maxHp}`
       this.nodes.delete('.armor-time')
       this.nodes.delete('.speed-time')
       this.html('.buffs', buffMarkup(p))
@@ -1003,7 +1196,9 @@ export class HudOverlay {
     sight.classList.toggle('full', !isAssassin && charge >= 1 - 1e-8)
     sight.classList.toggle('blocked', !isAssassin && aim.blocked)
     sight.classList.toggle('recall', !isAssassin && !!aim.shard && !aim.blocked && !aim.outOfRange)
-    sight.classList.toggle('short', !isAssassin && p.charging && aim.outOfRange && !aim.blocked)
+    const warning = rangeWarning(p, aim, this.drill)
+    sight.classList.toggle('short', !!warning)
+    if (this.drill === 'lantern') this.html('.crosshair span', warning || '射程不足')
     sight.classList.toggle('confirmed', time - this.lastShot < 0.2)
     sight.classList.toggle('kill', time - this.lastKill < 0.42)
     while (this.hits.length && time - this.hits[this.hits.length - 1].at >= impactLifetime) this.hits.pop()
@@ -1025,12 +1220,16 @@ export class HudOverlay {
   private messages(p: Actor) {
     const { time } = this.game
     while (this.feed.length && this.feed[0].until <= time) this.feed.shift()
-    while (this.notices.length && this.notices[0].until <= time) this.notices.shift()
+    // Bell, power and level notices have different lifetimes. A newer
+    // contact can expire before the older item at the head of the queue.
+    for (let i = this.notices.length - 1; i >= 0; i--) {
+      if (this.notices[i].until <= time) this.notices.splice(i, 1)
+    }
     this.html('.feed', this.feed.map((f) => `<div>${f.message}</div>`).join(''))
     // Separate channels let a cluster of XP pickups animate once per update
     // without replaying the kill or power banners. Never show more than three.
     const verdict = p.hp && time < this.verdictUntil ? this.verdict : ''
-    const xp = p.hp && time < this.xpUntil ? `<div>+${this.xp} XP</div>` : ''
+    const xp = !this.drill && p.hp && time < this.xpUntil ? `<div>+${this.xp} XP</div>` : ''
     const items = this.notices.slice(verdict && xp ? -1 : -2)
     this.html('.verdict', verdict)
     this.html('.pickups', items.map((n) => `<div style="color:${n.color}">${n.text}</div>`).join(''))

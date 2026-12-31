@@ -12,7 +12,10 @@ interface Debug {
   stats(): { state: string; seed: number; ready: boolean }
 }
 
-export function play(seconds = 300) {
+// A recording can make one display frame span two simulation steps. For
+// a matched take, let a post-step observer poll exactly once per step.
+// Both modes send the same DOM events and only read the running game.
+export function play(seconds = 300, sampleAfterStep = false) {
   const debug = (window as Window & { __debug?: Debug }).__debug
   const game = debug?.game
   const canvas = document.querySelector('#world')
@@ -87,8 +90,8 @@ export function play(seconds = 300) {
         }
       }
     }
-    requestAnimationFrame(frame)
+    if(!sampleAfterStep)requestAnimationFrame(frame)
   }
   frame()
-  return { stop, report: () => final ?? snapshot() }
+  return { stop, sample:frame, report: () => final ?? snapshot() }
 }

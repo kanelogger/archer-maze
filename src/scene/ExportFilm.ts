@@ -22,7 +22,8 @@ export async function formats(w:number,h:number) {
  * An expensive frame may take longer to produce, but the file still has
  * one frame per 1/60 second and the corresponding 800 audio samples. */
 export async function printFilm(
-  stage:ReplayStage, canvas:HTMLCanvasElement, live:SoundEngine, speed:number,
+  stage:Pick<ReplayStage,'bounds'|'duration'|'render'|'audio'|'source'>,
+  canvas:HTMLCanvasElement, live:SoundEngine, speed:number,
   codec:NonNullable<Awaited<ReturnType<typeof formats>>>, signal:AbortSignal,
   progress:(position:number,percentage:number)=>void,
 ) {

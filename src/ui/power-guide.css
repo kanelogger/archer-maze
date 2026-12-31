@@ -16,7 +16,7 @@
   position: absolute;
   left: 0;
   height: 1em;
-  border-left: 1px solid #c1e7ff80;
+  border-left: 1px solid var(--trim);
 }
 .guide-more {
   color: var(--cyan);
@@ -40,7 +40,7 @@
 }
 #codex p {
   margin: 0;
-  color: #d1e4f6;
+  color: #d7e5e8;
   font-weight: 500;
 }
 #codex .supply,
@@ -60,7 +60,7 @@
 #codex .conversion {
   margin-top: clamp(16px, 3vh, 32px);
   padding-top: clamp(10px, 2vh, 22px);
-  border-top: 1px solid #345577;
+  border-top: 1px solid var(--trim);
 }
 #codex .conversion b {
   color: var(--cyan);
@@ -82,7 +82,7 @@
 }
 .power-entry small {
   margin-left: 0.9em;
-  color: #a1bbd5;
+  color: #b6c9d1;
   white-space: nowrap;
 }
 .power-entry strong {
@@ -97,20 +97,26 @@
   flex: none;
   border-radius: 50%;
   color: var(--tint);
-  background:
-    radial-gradient(ellipse 48% 26% at 40% 12%, #ffffffbd, transparent 75%),
-    radial-gradient(circle at 50% 43%, #04152fc2 22%, #04152f96 44%, transparent 68%),
-    currentColor;
-  box-shadow: inset 0 -2px 4px #fff8, 0 0 14px color-mix(in srgb, currentColor 33%, transparent);
-  border: 1px solid;
+  border: 1px solid color-mix(in srgb, currentColor 69%, transparent);
+  background: radial-gradient(closest-side, #0a1a27 42%, color-mix(in srgb, currentColor 38%, #12202b) 84%, #0a1520 89%);
 }
 .orb svg {
-  color: white;
+  color: color-mix(in srgb, currentColor 43%, white);
   width: 56%;
   height: 56%;
   filter: drop-shadow(0 1px 1px #041128);
 }
-@media (max-width: 720px) {
+@media (min-width: 620px) and (max-height: 560px) {
+  #codex { padding: 12px 20px }
+  #codex .close { top: 9px; right: 12px; width: 32px }
+  #codex h2 { margin-bottom: .24em }
+  #codex h3 { margin-block: 9px 5px }
+  #codex .power-grid { gap: 12px }
+  #codex .power-entry { gap: .72em; line-height: 1.4 }
+  #codex .orb { width: 36px }
+  #codex .conversion { margin-top: 10px; padding-top: 8px }
+}
+@media (max-width: 619px) {
   #codex {
     padding-block: 20px;
     font-size: 14px;

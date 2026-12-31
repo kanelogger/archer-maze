@@ -232,6 +232,18 @@ it('keeps left and right consistent with yaw, muffles solid walls and drops dist
   expect(acoustics(maze, player, { ...at, x: player.x + VISION + 0.01 })).toBeUndefined()
 })
 
+it('uses the jumping listener’s ear height and vertical velocity for a passing arrow', () => {
+  const maze: Maze = { walls: new Uint8Array(SIZE * SIZE), open: [], plazas: [] }
+  const ear = createActor(0, 'listener', center(4 * SIZE + 4), 0)
+  ear.y = 1.74
+  ear.vy = -4.2
+  const passing = { x: ear.x, z: ear.z + 1, y: .84 * ear.height, velocity: { x: 0, y: -1, z: -29 } }
+  const sound = acoustics(maze, ear, passing)!
+  expect(sound.y).toBeCloseTo(-1.74)
+  expect(sound.velocity!.y).toBeCloseTo(3.2)
+  expect(sound.delay).toBeCloseTo(Math.hypot(ear.y, 1) / 343, 6)
+})
+
 // Minimal scheduling harness. Actual samples and impulse responses are tested above.
 // The mock deliberately leaves all sources alive, including one-shots, until stop().
 class FakeNode extends EventTarget {

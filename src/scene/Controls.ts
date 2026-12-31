@@ -1,8 +1,7 @@
-import { clamp, forward } from '../core/math'
+import { clamp } from '../core/math'
+import { commandFromKeys, MAX_PITCH, MIN_PITCH, type SoloInput } from '../core/soloReplay'
 import type { Actor, Command } from '../core/types'
 
-const MIN_PITCH = -40 * (Math.PI / 180)
-const MAX_PITCH = 25 * (Math.PI / 180)
 const KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyM'])
 
 /** DOM events are sampled by the fixed-step simulation, including taps between ticks. */
@@ -17,7 +16,9 @@ export class Controls {
   private bow = false
   private cancel = false
   private evade = false
+  private stepKeys?: { f: number; r: number }
   private jump = false
+  private jumpKeys?: { f:number; r:number }
   private held = false
   private pressed = false
   private released = false
@@ -67,10 +68,16 @@ export class Controls {
     return this.keys.has('KeyM')
   }
 
+  // Pointer lock requires a user gesture.
+  captureForStart() {
+    this.active = true
+    this.requestLock()
+  }
+
   start(actor: Actor, capture = true) {
     this.reset(actor)
-    this.active = true
-    if (capture) this.requestLock()
+    if (capture && !this.active) this.captureForStart()
+    else this.active = true
   }
 
   reset(actor: Actor, { keepView = false } = {}) {
@@ -80,6 +87,19 @@ export class Controls {
     if (heldMap) this.keys.add('KeyM')
     this.yaw = actor.yaw
     this.pitch = actor.pitch
+  }
+
+  // A local retake can begin halfway through a draw. Keep Shift and
+  // mouse-up meaningful before the player physically presses again.
+  reacquireDraw() {
+    if (this.active && this.bow) this.held = true
+  }
+
+  // A click on the practice panel's explicit "挥刀接手" command is a
+  // single physical tap. Resolve it at the next normal simulation step.
+  tap() {
+    if (!this.active) return
+    this.pressed = this.released = true
   }
 
   stop() {
@@ -94,10 +114,22 @@ export class Controls {
   }
 
   read(camera?: Command['camera']): Command {
-    const toward = forward(this.yaw)
-    const f = Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS'))
-    const r = Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA'))
-    const length = Math.max(1, Math.hypot(f, r))
+    return commandFromKeys(this.sample(), camera)
+  }
+
+  private direction() {
+    return {
+      f: Number(this.keys.has('KeyW')) - Number(this.keys.has('KeyS')),
+      r: Number(this.keys.has('KeyD')) - Number(this.keys.has('KeyA')),
+    }
+  }
+
+  sample(): SoloInput {
+    // On a high-refresh display an entire A+Q tap can fall between two
+    // simulation steps. Preserve the intended direction until consumed.
+    const current=this.direction()
+    const { f, r } = this.stepKeys ?? (current.f||current.r ? current : this.jumpKeys??current)
+    this.jumpKeys = this.stepKeys = undefined
     const cancel = this.cancel
     const evade = this.evade
     const jump = this.jump
@@ -109,20 +141,8 @@ export class Controls {
     const held = !cancel && this.held
     if (!cancel) this.pressed = this.released = false
     return {
-      move: {
-        x: (f * toward.x + r * toward.z) / length || 0,
-        z: (f * toward.z - r * toward.x) / length || 0,
-      },
-      yaw: this.yaw,
-      pitch: this.pitch,
-      draw: held || release,
-      pressed,
-      held,
-      cancel,
-      release,
-      camera,
-      ...(evade ? { evade } : {}),
-      ...(jump ? { jump } : {}),
+      f, r, yaw: this.yaw, pitch: this.pitch,
+      pressed, held, cancel, evade, jump, release,
     }
   }
 
@@ -130,6 +150,7 @@ export class Controls {
     this.keys.clear()
     this.cancel = false
     this.evade = this.jump = false
+    this.stepKeys = this.jumpKeys = undefined
     this.held = this.pressed = this.released = false
     if (!keepDrag) this.drag = undefined
   }
@@ -149,10 +170,17 @@ export class Controls {
       this.interrupt()
     } else if (event.code === 'Space') {
       event.preventDefault()
-      if (!event.repeat) this.jump = true
+      if (!event.repeat && !this.jump) {
+        this.jump=true
+        this.jumpKeys=this.direction()
+      }
     } else if (event.code === 'KeyQ') {
       event.preventDefault()
-      if (!event.repeat) this.evade = true
+      if (!event.repeat && !this.evade) {
+        this.evade = true
+        const dir = this.direction()
+        if (dir.f || dir.r) this.stepKeys = dir
+      }
     } else if ((event.code === 'ShiftLeft' || event.code === 'ShiftRight') && !event.repeat && this.bow && this.held) {
       event.preventDefault()
       this.cancel = true

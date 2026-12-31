@@ -1,3 +1,5 @@
+import medal from './glsl/medal.glsl?raw'
+import { meterFor } from './LightMeter'
 import { Constants } from '@babylonjs/core/Engines/constants'
 import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial'
@@ -17,10 +19,10 @@ import { hasLineOfSight } from '../core/collision'
 import type { Maze, Vec2, Vec3 } from '../core/types'
 import { paths } from '../ui/icons'
 import { Batch } from './Batch'
+import { lunarShadow } from './Eclipse'
 import { crystalPose, orbPose } from './Crystal'
-import { moonDirection, skyFrame } from './Sky'
+import { moonDirection, skyFrame, reflection } from './Sky'
 import type { Texture } from '@babylonjs/core/Materials/Textures/texture'
-import reflection from './glsl/reflection.glsl?raw'
 
 const glyphColumns = 2 ** Math.ceil(Math.log2(POWER_KINDS.length))
 const colors = POWER_KINDS.map((key) => Number.parseInt(POWERS[key].color.slice(1), 16))
@@ -79,20 +81,28 @@ function cutQuartz(scene: Scene) {
 // Share one high-contrast glyph atlas between all powers. No individual
 // billboard meshes: the glass shader projects the glyph onto the lens.
 function symbols(scene: Scene) {
-  const atlas = new DynamicTexture('power symbols', { width: glyphColumns * 128, height: 128 }, scene, true)
+  const size=256
+  const atlas = new DynamicTexture('power symbols', { width: glyphColumns * size, height: size }, scene, true)
   const ctx = atlas.getContext() as CanvasRenderingContext2D
   ctx.lineJoin = ctx.lineCap = 'round'
   POWER_KINDS.forEach((key, i) => {
     ctx.save()
-    ctx.translate(i * 128, 0)
-    ctx.scale(128 / 24, 128 / 24)
+    ctx.translate(i*size,0)
+    ctx.scale(size/24,size/24)
     const path = new Path2D(paths[key])
-    ctx.strokeStyle = '#05101f'
-    ctx.lineWidth = 3.9
-    ctx.stroke(path)
-    ctx.strokeStyle = '#fbffff'
-    ctx.lineWidth = 2.0
-    ctx.stroke(path)
+    // The thin, dark undercut and the bevel are separate masks. The
+    // crystal provides their colours, including reflected sky and lamp.
+    // Store the bevel's cross-section directly in the coloured channels.
+    // A continuous height profile keeps the stroke round in macro shots.
+    for(let j=0;j<=22;j++){
+      const r=1-j/22
+      const metal=clamp((.89-r)*7.4,0,1)
+      const dome=Math.sqrt(Math.max(0,1-r*r*1.20))
+      const polish=clamp((.67-r)*9,0,1)
+      ctx.strokeStyle='rgb('+[dome,metal,polish].map(v=>Math.round(255*v)).join(',')+')'
+      ctx.lineWidth=.065+2.62*r
+      ctx.stroke(path)
+    }
     ctx.restore()
   })
   atlas.update(false)
@@ -156,6 +166,7 @@ varying vec3 local, pos, N, tint, origin;
 varying vec2 axis;
 varying float tag, spin;
 varying vec4 lampProbe;
+uniform vec2 exposureGain;
 uniform vec3 cameraPosition, moon, haze;
 uniform float seconds;
 uniform vec2 viewSize;
@@ -202,7 +213,7 @@ vec3 illumination(vec3 r) {
   return sky + vec3(.35,.58,.71)*rim + vec3(3.2,4.5,5.)*silver + vec3(1.8,.76,.18)*warm;
 }
 vec4 finishGlass(vec3 c, float d) {
-  c = pow(1.-exp(-max(c,vec3(0.))), vec3(.72));
+  c = pow(1.-exp(-max(c,vec3(0.))*exposureGain.x),vec3(.72));
   return vec4(mix(c,haze,1.-exp(-.00084*d*d)),density(d));
 }
 `
@@ -276,13 +287,18 @@ void main() {
   float fleck = inclusionNoise(grain*36.);
   float fissure = dot(q,vec3(.71,-.35,.48)) + .055*(inclusionNoise(grain*13.)-.5);
   float inclusion = exp(-136.*abs(fissure)) * smoothstep(.32,.88,fleck);
-  vec3 absorption = exp(-travel * (.83 + 6.7 * (1.-tint)));
+  vec3 absorption = exp(-travel * (1.14 + 7.1 * (1.-tint)));
   // Oblique internal highlights follow the refracted ray rather than rings
   // at fixed heights around the stone.
   float caustic = dot(p,vec3(.62,.41,-.57)) + dot(r,vec3(.04,-.14,.08));
   float beam = exp(-55.*abs(caustic)) * (.12+.58*facet);
-  vec3 core = tint*tint*(.075 + .46*facet*facet + beam + .2*exp(-12.*length(local.xz)));
-  core += absorption * (spectrum*1.32 + glint*2.2 + tint*.11);
+  vec3 core = tint*tint*(.057 + .33*facet*facet + beam + .1*exp(-12.*length(local.xz)));
+  core += absorption * (spectrum*1.55 + glint*2.38 + tint*.05);
+  // Stop a large facet from becoming a featureless emissive tile. A
+  // needle of light travels from the crown into the lower pavilion.
+  float lens=exp2(-73.*abs(p.x+.23*p.y+.48*p.z));
+  core*=.62+.38*smoothstep(.02,.24,abs(p.z-.51*p.y));
+  core+=lens*(.29+.78*facet)*mix(tint,vec3(.78,.97,1.),.43);
   core += mix(tint,vec3(1.),.28)*inclusion*.54;
   vec3 color = mix(core,reflection + tint*.28,fresnel);
   color += reflection*.19;
@@ -305,13 +321,14 @@ void main() {
   color += pale * ((.20+sky*1.95)*bevel + 1.6*window);
   color += tint * (.39 + .32*facet) * exp(-13.*abs(caustic));
   color += pale * (glint*.62 + .59*pow(sat(dot(W,moon)),22.));
-  gl_FragColor = finishGlass(color*1.09,d);
+  gl_FragColor = finishGlass(color*mix(.854,1.21,smoothstep(5.,14.,d)),d);
 }
 `
 
 const lens =
   shared +
   `
+${medal}
 uniform sampler2D symbols;
 void main() {
   vec3 V = cameraPosition-pos;
@@ -338,12 +355,53 @@ void main() {
   c += sky*(.73+rim) + vec3(2.6)*spec + rim*(tint + vec3(.27));
   c += illumination(refracted)*(.16 + .48*tint);
   c += .34*tint*pow(sat(-q.y),3.);
-  vec2 tile = q * vec2(.92,-.92) + .5;
-  vec4 glyph = texture2D(symbols,vec2((tag + clamp(tile.x,.005,.995))/${glyphColumns}.0,clamp(tile.y,.01,.99)));
+  // Project the inlay below the curved glass. Refraction compresses the
+  // strokes towards the edge and makes the relief respond to eye angle.
+  float dist=length(cameraPosition-origin);
+  vec2 engrave=inlayPoint(n,refracted,front,right,dist,q);
+  vec2 lens=engrave*(1.+.23*dot(engrave,engrave));
+  float grain=1.-smoothstep(4.,9.,dist);
+  float leaf=smoothstep(.27,.57,length(engrave))*grain;
+  c+=goldLeaf(n+refracted*.34,R,leaf,12.);
+  c+=goldLeaf(n+refracted*.85,R,leaf*.78,16.7);
+  vec2 tile=lens*vec2(.895,-.895)+.5;
+  vec2 decal=vec2((tag + clamp(tile.x,.005,.995))/${glyphColumns}.0,clamp(tile.y,.01,.99));
+  vec4 glyph=texture2D(symbols,decal);
   float mask = 1.-smoothstep(.47,.5,max(abs(tile.x-.5),abs(tile.y-.5)));
-  vec4 glass = finishGlass(c,d);
-  glass.rgb = mix(glass.rgb,glyph.rgb,glyph.a * mask * exp(-.00072*d*d) * smoothstep(.24,.82,glass.a));
-  gl_FragColor = glass;
+  float r=length(engrave), pixel=max(.004,fwidth(r));
+  float bezel=1.-smoothstep(.004,.013+pixel,abs(r-.67));
+  float engraving=1.-smoothstep(.005,.024+pixel,abs(r-.709));
+  float theta=atan(engrave.y,engrave.x+.00001);
+  float facets=.5+.5*cos(theta*32.);
+  float cut=smoothstep(.26,.87,.5+.5*sin(theta*2.+.27*seconds+tag));
+  vec3 brass=mix(vec3(.167,.066,.017),vec3(.85,.55,.24),cut);
+  vec3 reflection=mix(sky,illumination(R),.48);
+  vec3 inlay=brass+reflection*.62+mix(tint,vec3(1.),.55)*.35;
+  float gap=smoothstep(.04,.16,abs(cos(4.*theta+.1*tag)));
+  float ring=(bezel+.75*engraving*facets)*.77*(1.-smoothstep(.04,.14,pixel))*gap;
+  float crimp=1.-smoothstep(.022,.026+pixel,length(vec2(r-.687,.33*cos(4.*theta+.1*tag))));
+  ring=max(ring,.86*crimp*(1.-smoothstep(.03,.095,pixel)));
+  c*=1.-.27*grain*smoothstep(.012,.034,r-.65)*(1.-smoothstep(.035,.085,r-.65));
+  c=mix(c,inlay,ring);
+  vec2 texel=vec2(1./(${glyphColumns}.0*256.),1./256.);
+  vec2 slope=vec2(texture2D(symbols,decal-texel*vec2(2.,0.)).r-texture2D(symbols,decal+texel*vec2(2.,0.)).r,
+                  texture2D(symbols,decal+texel*vec2(0.,2.)).r-texture2D(symbols,decal-texel*vec2(0.,2.)).r);
+  vec3 reliefN=normalize(front+3.35*(slope.x*right+slope.y*up));
+  vec3 reflected=illumination(reflect(-V,reliefN));
+  float bevel=sat(.46+.41*dot(reliefN,right*-.46+up*.81+moon*.67));
+  float glint=pow(sat(.43+.64*dot(normalize(vec3(-.4,.47,.65)),R)),14.);
+  float brushed=.52+.35*glyph.r+.19*bevel;
+  float incise=sin(engrave.x*238.+9.4*sin(engrave.y*11.5))*grain;
+  vec3 metal=mix(vec3(.87,.49,.21),vec3(.91,.783,.46),glyph.b);
+  vec3 relief=brushed*metal*(.24+bevel*1.24+reflected*1.64)+.22*glint;
+  relief+=mix(tint,vec3(1.),.72)*(.15+.04*incise+.66*(1.-grain));
+  vec3 recess=.24*c+.056*tint+.041*reflection;
+  vec3 stamp=mix(recess,relief,glyph.g);
+  float visible=glyph.a*mask*(1.-smoothstep(16.,28.,d))*smoothstep(.14,.75,density(d));
+  c=mix(c,stamp,visible*(1.-.52*rim));
+  c+=sky*visible*.08;
+  c+=vec3(.81,.91,1.)*(.08+.34*rim)*glint;
+  gl_FragColor=finishGlass(c,d);
 }
 `
 
@@ -415,6 +473,8 @@ export class Relics {
       )
       if (name !== 'HALO') {
         mat.setTexture('skyImage', horizon)
+        mat.setVector4('lunarShadow',lunarShadow(scene))
+        mat.setVector2('exposureGain',meterFor(scene).gain)
         mat.setArray4('skyFrame', [...skyFrame])
       }
       mat.setVector3('moon', moon)
@@ -454,7 +514,8 @@ export class Relics {
     }
   }
 
-  private readonly probes = new WeakMap<Vec2, Vec2 & { slot: number }>()
+  private probes = new WeakMap<Vec2, Vec2 & { slot: number }>()
+  relight() {this.probes=new WeakMap()}
 
   private probe(p: Vec2) {
     if (distanceSq(this.game.actors[0], p) > VISION ** 2) return 0

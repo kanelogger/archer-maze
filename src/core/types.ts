@@ -41,6 +41,7 @@ export interface Actor extends Vec2 {
   cooldown: number
   stepCooldown?: number
   stepYaw?: number
+  stepDelay?: number
   stagger?: number
   staggerYaw?: number
   parry?: number
@@ -87,7 +88,7 @@ export interface Command {
   camera?: (shooter: Actor) => Vec3 // resolve after this tick's turn and movement
 }
 export interface GameEvent extends Vec2 {
-  type: 'shot' | 'slash' | 'impact' | 'hurt' | 'kill' | 'respawn' | 'xp' | 'level' | 'power' | 'chime' | 'evade' | 'deflect'
+  type: 'shot' | 'slash' | 'impact' | 'hurt' | 'kill' | 'respawn' | 'xp' | 'level' | 'power' | 'chime' | 'evade' | 'deflect' | 'shatter' | 'kick'
   actor: number // victim for hurt and kill, owner for shot, slash and impact
   source?: number // attacker
   value?: number // XP gained or damage

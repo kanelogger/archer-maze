@@ -6,7 +6,7 @@ import type { GlowLayer } from '@babylonjs/core/Layers/glowLayer'
 import type { Lighting } from './Lighting'
 import type { Actor, Maze } from '../core/types'
 import { Doublet, patterns } from './Doublet'
-import { garmentIndices, garmentNormals } from './GarmentNormals'
+import { garmentIndices, garmentNormals, GarmentSlices } from './GarmentNormals'
 import { actorSlot } from './Batch'
 import { clamp } from '../core/math'
 import { wallFraction } from '../core/collision'
@@ -40,6 +40,7 @@ export class Coattails {
   private mesh: Mesh
   private positions = new Float32Array(stride * 8 * 3)
   private normals = new Float32Array(this.positions.length)
+  private readonly subsets: GarmentSlices
   private readonly indices: Uint16Array
   private lag = new Float32Array(8)
   private yaw = new Float32Array(8)
@@ -49,6 +50,7 @@ export class Coattails {
   // Arc, ripple and hem height never change with pose. Preserve the full
   // precision of their original expressions until the final vertex upload.
   private readonly cut = new Float64Array(this.positions.length)
+  private readonly depth = new Float64Array(stride * 8)
   // Wind phase and the diagonal of a crease running from hip to knee.
   // No per-vertex trigonometry for either term during animation.
   private readonly folds = new Float32Array(this.positions.length)
@@ -81,7 +83,8 @@ export class Coattails {
               : scout
                 ? 0.046 * sign * flow * Math.sin(Math.PI * u)
                 : 0
-            this.cut[k * 3] = arc
+            this.cut[k * 3] = sign * Math.sin(arc)
+            this.depth[k] = Math.cos(arc)
             this.cut[k * 3 + 1] = ripple * (0.24 + v)
             // The player's panels clear the leading thigh but retain a
             // longer weathered back corner and an off-centre open vent.
@@ -117,10 +120,11 @@ export class Coattails {
       }
     }
     this.indices = garmentIndices(this.positions.length / 3, triangles)
+    this.subsets = new GarmentSlices(this.indices, this.active.length)
     const data = new VertexData()
     Object.assign(data, {
       positions: this.positions,
-      indices: this.indices,
+      indices: this.subsets.draw,
       normals: this.normals,
       colors,
       uvs: uv,
@@ -156,6 +160,7 @@ export class Coattails {
     time: number,
     dt: number,
     maze?: Maze,
+    hips?: readonly Vector3[],
   ) {
     const id = a.id
     const { hunter, scout } = patterns[id]
@@ -167,8 +172,13 @@ export class Coattails {
     const yaw = a.yaw + twist
     const sn = Math.sin(yaw),
       cs = Math.cos(yaw)
-    const along = (a.vx * sn + a.vz * cs) / a.speed
-    const across = (a.vx * cs - a.vz * sn) / a.speed
+    const speed = Math.hypot(a.vx, a.vz) / a.speed
+    // Above a run the finite length of each panel limits its deflection.
+    // A 26 m/s burst must not pull one vertex past its teleport threshold
+    // while the adjacent strand keeps integrating the old position.
+    const limit = speed > 1 ? (1 + .69 * (speed - 1) / (speed - .31)) / speed : 1
+    const along = (a.vx * sn + a.vz * cs) * limit / a.speed
+    const across = (a.vx * cs - a.vz * sn) * limit / a.speed
     this.breeze[id] += (along - this.breeze[id]) * (1 - Math.exp(-10 * dt))
     // Every coordinate in a row has the same spring parameters. Keep the
     // semi-implicit substep below 0.45 / frequency even on a slow frame.
@@ -176,16 +186,25 @@ export class Coattails {
     const steps = this.lastFrame[id] ? Math.ceil(duration * 120) : 0
     const h = steps ? duration / steps : 0
     const windSin = Math.sin(5 * time), windCos = Math.cos(5 * time)
-    let k = id * stride * 3
+    let point = id * stride, k = point * 3
     for (let panel = 0; panel < 2; panel++) {
       const sign = panel === 0 ? -1 : 1
       const knee = knees[panel]
+      const warpLimit = .073 * scale, weftLimit = .061 * scale
+      const hipX = hips?.[panel].x ?? belt.x + sign * cs * .108 * scale
+      const hipY = hips?.[panel].y ?? belt.y - .072 * scale
+      const hipZ = hips?.[panel].z ?? belt.z - sign * sn * .108 * scale
+      const tx = knee.x - hipX, ty = knee.y - hipY, tz = knee.z - hipZ
+      const inv = 1 / Math.max(1e-7, tx * tx + ty * ty + tz * tz)
       const forward = ((knee.x - belt.x) * sn + (knee.z - belt.z) * cs) / scale
       const kneeLift = (knee.y - belt.y) / scale + .46
       const gather = clamp(3.2 * kneeLift + 1.7 * (forward - .135), 0, 1)
       for (let row = 0; row <= rows; row++) {
         const v = row / rows
         const flow = v * v
+        // All 25 points in a row rotate through the same angle.
+        const turn = this.lag[id] * flow
+        const sin = Math.sin(turn), cos = Math.cos(turn)
         const frequency = 50 - 31 * flow
         const friction = 1 / (1 + 1.48 * frequency * h)
         const count = row < 3 ? 0 : steps
@@ -194,39 +213,84 @@ export class Coattails {
         const rz = 0.124 + 0.092 * v
         const lift = 0.091 * flow * Math.abs(this.breeze[id])
         for (let col = 0; col <= columns; col++) {
-          const arc = this.cut[k]
+          const side = this.cut[k], longitudinal = this.depth[point++]
           const crease = gather * this.folds[k+2]
           const wave = this.cut[k + 1] + windSin * this.folds[k] + windCos * this.folds[k+1] + crease
-          const angle = arc * sign + this.lag[id] * flow
-          const x = Math.sin(angle) * (rx + wave) - 0.14 * across * flow
+          const x = (side * cos + longitudinal * sin) * (rx + wave) - 0.14 * across * flow
           // The forward flap must ride over the advancing thigh. It
           // catches less wind than the unrestrained tails at the back.
           const apron = Math.max(0, 1 - col / 9) * v
-          const z = Math.cos(angle) * (rz + wave) - (.045 + .235 * this.breeze[id]) * flow +
+          const z = (longitudinal * cos - side * sin) * (rz + wave) - (.045 + .235 * this.breeze[id]) * flow +
             apron * (.058 + .86 * forward + .235 * v * this.breeze[id])
-          const vent = knife ? (.066 + .073 * Math.max(0, Math.cos(arc * 2))) * v : 0
+          const vent = knife ? (.066 + .073 * Math.max(0, 2 * longitudinal * longitudinal - 1)) * v : 0
           const y = this.cut[k + 2] + lift + wave + vent
           // Simulate each panel in belt-relative world axes. Pin the top,
           // allow the fabric below to follow turns with inertia, and release
           // accumulated energy on respawn or after the body leaves view.
           let wx = belt.x + this.follow(k, (x * cs + z * sn) * scale, count, h, frequency, friction)
           let wz = belt.z + this.follow(k + 2, (z * cs - x * sn) * scale, count, h, frequency, friction)
-          const wy = Math.max(0.007, belt.y + this.follow(k + 1, y * scale, count, h, frequency, friction))
-          // Push to the outside of a tapered hip-to-knee segment.
-          const f = clamp((wy - belt.y) / Math.min(-0.01, knee.y - belt.y), 0, 1)
-          const dx = wx - (belt.x + sign * cs * 0.096 * scale * (1 - f) + (knee.x - belt.x) * f)
-          const dz = wz - (belt.z - sign * sn * 0.096 * scale * (1 - f) + (knee.z - belt.z) * f)
-          const r = (0.098 - 0.011 * f) * scale
-          const d = Math.max(0.001, Math.sqrt(dx * dx + dz * dz))
-          if (d < r) {
-            wx += dx * (r / d - 1)
-            wz += dz * (r / d - 1)
-            this.cloth[k] = wx - belt.x
-            this.cloth[k + 2] = wz - belt.z
-            const inward = (dx * this.velocity[k] + dz * this.velocity[k + 2]) / (d * d)
-            if (inward < 0) {
-              this.velocity[k] -= inward * dx
-              this.velocity[k + 2] -= inward * dz
+          let wy = Math.max(0.007, belt.y + this.follow(k + 1, y * scale, count, h, frequency, friction))
+          // A hard turn can otherwise put neighbouring threads on
+          // opposite sides of a moving knee. Keep the warp and weft
+          // together before testing the leg, starting at the fixed belt.
+          if (row > 2) {
+            const parent = k - (columns + 1) * 3
+            const ux = wx - this.positions[parent]
+            const uy = wy - this.positions[parent + 1]
+            const uz = wz - this.positions[parent + 2]
+            const warp = ux * ux + uy * uy + uz * uz
+            let constrained = false
+            if (warp > warpLimit * warpLimit) {
+              const reduce = 1 - warpLimit / Math.sqrt(warp)
+              wx -= ux * reduce
+              wy -= uy * reduce
+              wz -= uz * reduce
+              constrained = true
+            }
+            if (col) {
+              const vx = wx - this.positions[k-3]
+              const vy = wy - this.positions[k-2]
+              const vz = wz - this.positions[k-1]
+              const weft = vx * vx + vy * vy + vz * vz
+              if (weft > weftLimit * weftLimit) {
+                const reduce = 1 - weftLimit / Math.sqrt(weft)
+                wx -= vx * reduce
+                wy -= vy * reduce
+                wz -= vz * reduce
+                constrained = true
+              }
+            }
+            if (constrained) {
+              this.cloth[k] = wx - belt.x
+              this.cloth[k + 1] = wy - belt.y
+              this.cloth[k + 2] = wz - belt.z
+            }
+          }
+          // The nearest point follows the actual 3D thigh. Sampling a
+          // horizontal circle at this height loses the leg when it rises
+          // nearly parallel to the belt, letting the braid pass through.
+          if (row > 2) {
+            const f = clamp(((wx - hipX) * tx + (wy - hipY) * ty + (wz - hipZ) * tz) * inv, 0, 1)
+            const dx = wx - hipX - tx * f
+            const dy = wy - hipY - ty * f
+            const dz = wz - hipZ - tz * f
+            const gap = dx * dx + dy * dy + dz * dz
+            const seat = (1 - f) * (1 - f)
+            const radius = (.119 - .02 * seat * seat - .012 * f * f) * scale
+            if (gap < radius * radius && gap > 1e-9) {
+              const shift = radius / Math.sqrt(gap) - 1
+              wx += dx * shift
+              wy = Math.max(.007, wy + dy * shift)
+              wz += dz * shift
+              this.cloth[k] = wx - belt.x
+              this.cloth[k + 1] = wy - belt.y
+              this.cloth[k + 2] = wz - belt.z
+              const inward = (dx * this.velocity[k] + dy * this.velocity[k+1] + dz * this.velocity[k+2]) / gap
+              if (inward < 0) {
+                this.velocity[k] -= inward * dx
+                this.velocity[k+1] -= inward * dy
+                this.velocity[k+2] -= inward * dz
+              }
             }
           }
           // The skirt is gathered under the cinch. Keep the top inside
@@ -287,7 +351,8 @@ export class Coattails {
 
   flush() {
     this.doublet.flush()
-    garmentNormals(this.positions, this.indices, this.normals)
+    garmentNormals(this.positions, this.indices, this.normals, this.active)
+    this.subsets.sync(this.mesh, this.active)
     this.mesh.updateVerticesData('position', this.positions)
     this.mesh.updateVerticesData('normal', this.normals)
   }

@@ -120,3 +120,29 @@ it('pins a scored highlight without copying or corrupting the running six second
   expect(log.best?.reel.get(1143).actors[0].x).toBe(1.143)
   expect(log.get(log.last).actors[0].x).toBe(2.2)
 })
+
+it.each([true,false])('opens the preset past a nearby drawn bow without moving the shooter, portrait=%s',front=>{
+  const game=new GameSimulation(42),{maze}=game
+  const p={...game.actors[0],...center(maze.plazas[0]),yaw:0}
+  const focus={...p,y:p.height*.58+(front?.31:0)}
+  const baseline=portrait(maze,p,front)
+  const eye=orbit(maze,focus,baseline)
+  // The torso clears the old centre ray but the bow hand reaches into it.
+  const a={...game.actors[2],charging:true,yaw:baseline.yaw-Math.PI/2,
+    x:p.x+.55*(eye.x-p.x)+.84*Math.cos(baseline.yaw),
+    z:p.z+.55*(eye.z-p.z)-.84*Math.sin(baseline.yaw)}
+  const grip={x:a.x+.84*Math.sin(a.yaw),z:a.z+.84*Math.cos(a.yaw)}
+  const offset=(yaw:number)=>
+    Math.abs((grip.x-p.x)*Math.cos(yaw)-(grip.z-p.z)*Math.sin(yaw))
+  const cast=Object.freeze([Object.freeze(p),Object.freeze(a)])
+  const preset=portrait(maze,p,front,cast)
+  expect(offset(baseline.yaw)).toBeLessThan(.01)
+  expect(offset(preset.yaw)).toBeGreaterThan(.7)
+  const clear=orbit(maze,focus,preset)
+  expect(hasLineOfSight(maze,focus,clear)).toBe(true)
+  expect(Math.hypot(clear.x-p.x,clear.z-p.z)).toBeGreaterThan(2)
+  expect(preset).toMatchObject({shot:baseline.shot,focal:baseline.focal,radius:baseline.radius})
+  expect(portrait(maze,p,front,[a,p])).toEqual(preset)
+  expect(portrait(maze,p,front,[p,{...a,hp:0}])).toEqual(baseline)
+  expect(portrait(maze,p,front,[p,{...a,x:p.x+20}])).toEqual(baseline)
+})

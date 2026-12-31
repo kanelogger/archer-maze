@@ -13,7 +13,7 @@ function cleanState(role: Role) {
     ...statsFor(LEVELS[0], role), y: 0, vx: 0, vy: 0, vz: 0, hp: BASE_HP, maxHp: BASE_HP,
     armor: 0, armorTime: 0, speedTime: 0, growth: 0, claw: false,
     invulnerable: 0, respawn: 0, charging: false, charge: 0, cooldown: 0,
-    stepCooldown: 0, stepYaw: 0, stagger: 0, staggerYaw: 0, parry: 0,
+    stepCooldown: 0, stepYaw: 0, stepDelay: 0, stagger: 0, staggerYaw: 0, parry: 0,
   }
 }
 

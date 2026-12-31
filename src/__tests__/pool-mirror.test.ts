@@ -130,3 +130,28 @@ it('resizes for photo export and falls back cleanly after a failed framebuffer a
   expect(receiver.getActiveTextures()).toEqual([fallback])
   expect(scene.customRenderTargets).toHaveLength(0)
 })
+
+it('limits the live pass to a quarter of the photo budget and suspends all submissions on a lower tier', () => {
+  const {scene,gl,fallback,surface}=setup()
+  const mirror=PoolMirror.create(scene,gl,fallback,true)!
+  const mat=surface('paving')
+  mirror.bind(mat)
+  const target=scene.customRenderTargets[0]
+  expect(target.getRenderWidth()).toBe(672)
+  expect(target.getRenderHeight()).toBe(378)
+  for(const [w,h] of [[7680,4320],[1200,1200],[1280,720],[3440,1440],[720,1280]]) {
+    const size=poolSize(w,h,true)
+    expect(size.width*size.height).toBeLessThanOrEqual(768*432)
+    expect(Math.max(size.width,size.height)).toBeLessThanOrEqual(768)
+  }
+  for(let i=0;i<5;i++){
+    mirror.setActive(scene,false)
+    expect(scene.customRenderTargets).toHaveLength(0)
+    expect(mat.getActiveTextures()).toEqual([fallback])
+    mirror.setActive(scene,true)
+    mirror.setActive(scene,true)
+    expect(scene.customRenderTargets).toHaveLength(1)
+    expect(scene.customRenderTargets[0]).toBe(target)
+    expect(mat.getActiveTextures()).toEqual([target])
+  }
+})

@@ -6,6 +6,7 @@ import { COOLDOWN, MAX_CHARGE, VISION } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import type { Actor, Maze } from '../core/types'
 import { clamp } from '../core/math'
+import { lightning } from '../core/Weather'
 import type { Parts } from './Atelier'
 import { patterns } from './Doublet'
 
@@ -21,6 +22,25 @@ export function blinkAt(id: number, t: number): number {
   if (elapsed >= 0.22) return 0
   const span = elapsed < 0.06 ? elapsed / 0.06 : Math.min(1, (0.22 - elapsed) / 0.12)
   return span * span * (3 - 2 * span)
+}
+
+/** Sample on the match clock so a backward seek reproduces the same
+ * response to lightning. The lid closes first. Pupils constrict later
+ * and recover more slowly. Both are presentation only. */
+export function dazzleAt(actor:Pick<Actor,'id'|'yaw'|'charge'>, time:number) {
+  for(const bolt of lightning) {
+    const t=time-bolt.time
+    if(t<0)break
+    if(t>2.35)continue
+    const facing=clamp((Math.cos(bolt.yaw-actor.yaw)+.4)*.76,0,1)
+    const gain=bolt.strength*(.17+.83*facing)
+    const ease=(v:number)=>{const u=clamp(v,0,1);return u*u*(3-2*u)}
+    const delay=.063+.006*((3*actor.id)%5)
+    const closure=ease((t-delay)/.056)*(1-ease((t-delay-.08)/.135))
+    const blink=clamp(1.27*gain,0,1)*closure*(1-.38*actor.charge/MAX_CHARGE)
+    const pupil=gain*ease((t-.184)/.37)*(1-ease((t-.59)/1.75))
+    return {blink,pupil}
+  }
 }
 
 /** Iris displacement in millimetres, brow tension and one-sided lift.
@@ -472,14 +492,31 @@ export function eyesInShadow(scene: Scene) {
       },
       0.16,
     )
+    // Fine tufts depart from the eyebrow in small groups. Alternate the
+    // lay across the arch, tapering and combing outward at the temple.
+    // They ride the same brow deformation as the underlying skin.
+    for(let tuft=0;tuft<27;tuft++){
+      const s=(tuft+.54+.24*Math.sin(tuft*39.31+side))/27
+      const rootX=side*(.0125+.055*s)
+      const height=.014+.0052*Math.sin(2.68*s)
+      const rootY=height+.0004+.0031*(.5+.5*Math.sin(13.32*tuft+side))
+      const rise=(.00714-.00586*s*s)*(1+.25*Math.sin(tuft*1.9+side))
+      const width=.00048+.000183*Math.cos(tuft*2.83)
+      face.patch(1,3,(u,v)=>{
+        const x=rootX+side*v*(.0034+.0068*s)+width*(u-.5)*(1.01-v*v)
+        const y=rootY+v*rise+.00032*Math.sin(v*3.14)
+        return [x,y,faceDepth(x,y)+.0023+.00054*Math.sin(v*Math.PI),
+          tuft%4===1?0x65483b:0x42312a,.72+.27*v,0]
+      },.16)
+    }
     const lid = (u: number) => {
       const t = (u - 0.5) * 2
-      const x = side * 0.035 + t * 0.0186
+      const x = side * 0.035 + t * 0.01625
       // The left and right outer corners have slightly different lid
       // tension. Centre and travel use the same curve on the moving lids.
       const tension = 1 + .025 * side - .045 * t
       const h = .0056 * (1 - .984 * t * t) ** .76 * (1 - side * t * .11) * tension
-      const y = 0.0066 + side * 0.0011 * t - 0.00062 * t * t
+      const y = 0.0066 + side * 0.00139 * t - 0.00082 * t * t
       return { x, y, h, t }
     }
     face.patch(
@@ -491,7 +528,7 @@ export function eyesInShadow(scene: Scene) {
         // The iris moves independently in the fragment shader.
         const shade = (1 - 0.36 * v * v) * (0.97 - 0.18 * t * t)
         const dome = bump(t / .51) * (1 - .72 * (2 * v - 1) ** 2)
-        const z = faceDepth(x, y + ey) + 0.0027 + 0.0042 * (1 - t * t) - 0.001 * v * v + .00061 * dome
+        const z = faceDepth(x, y + ey) + 0.0023 + 0.00425 * (1 - t * t) - 0.00108 * v * v + .00079 * dome
         return [x, y + ey, z, 0xe3d8c9, shade]
       },
       0.065,
@@ -511,10 +548,11 @@ export function eyesInShadow(scene: Scene) {
           // Upper and lower lashes meet below the pupil. A tiny overlap
           // closes the crease, with the outer folds of skin held in place.
           const travel = (-0.27 * h - margin - upper * 0.00018) * (1 - v)
-          const edge = 0.0022 + 0.003 * (1 - t * t)
+          const edge = 0.00224 + 0.00318 * (1 - t * t)
           const raised = Math.sin(v * Math.PI)
-          const roll = (.0021 + .00018 * side * upper) * raised * raised
-          const z = faceDepth(x, py) + edge * (1 - v) + .0006 + roll
+          const roll = (.00230 + .00021 * side * upper) * raised * raised
+          const fold = upper>0 ? .00077*bump((v-.73)/.16)*bump(t/.92) : .00031*bump((v-.86)/.15)
+          const z = faceDepth(x, py) + edge * (1 - v) + .00068 + roll - fold
           const lash = v < 0.2
           const rim = upper < 0 && v > 0 && v < .2
           const color = rim ? 0xb97762 : lash ? (upper === 1 ? 0x301e1c : 0x744134) : 0xbe8264
@@ -526,6 +564,26 @@ export function eyesInShadow(scene: Scene) {
         0.107,
         4,
       )
+      // Curved groups of lashes share the lid margin and blink travel.
+      // Keep each ribbon in the existing skin batch. Subpixel tips
+      // disappear through normal sample coverage as the camera retreats.
+      const bundles=upper>0?26:14
+      for(let i=0;i<bundles;i++) {
+        const along=(i+.54+.21*Math.sin(31.25*i+side))/bundles
+        const {x,y,h,t}=lid(side>0?.117+.828*along:.883-.828*along)
+        const margin=upper*h*.86
+        const edge=.00224+.00318*(1-t*t)
+        const hair=(upper>0?.0041:.0024)*(.64+.37*along+.21*Math.sin(i*34.37+side))
+        const rise=(upper>0?.00194:.0018)*(.76+.22*Math.cos(i*2.11))
+        const w=(upper>0?.00043:.00031)*(1.+.29*Math.sin(i*3.81))
+        face.patch(1,3,(u,v)=>{
+          const px=x+side*v*hair*(.08+.481*along)+(u-.5)*upper*w*(1.04-v*v)
+          const py=y+margin+upper*(.00023+rise*(.3*v+.7*v*v))
+          const pz=faceDepth(x,y+margin)+edge+.00062+hair*(1.35*v-.35*v*v)
+          return [px,py,pz,upper>0?0x341e17:0x754033,
+            .69+.43*v,-.27*h-margin-upper*.00018]
+        },.107,6)
+      }
     }
   }
   return face.mesh(scene, 'eyes in shade')
@@ -573,7 +631,10 @@ export function drawCowl(
   b.hood.add(head, width * s, tilt * s, s, knife ? 0xa594a3 : dye, look)
   const { height, spacing, opening, tone, depth, rise, knot } = portraits[a.id]
   b.veil.add(p(0, rise, 0), width * s, tilt * s, depth * s, veilDyes[a.id], look.multiply(knot))
-  b.gaze.add(p(0, height, .008), width * spacing * (a.id ? 1 : 1.084) * s, tilt * opening * s, depth * s, tone, look)
+  // Headwear is cut wider or narrower than the skull underneath.
+  // Keep the orbit centres and fissure width in an adult-size range.
+  const faceWidth = clamp(width * spacing * .951, .886, 1.015)
+  b.gaze.add(p(0, height, .008), faceWidth * s, tilt * opening * s, depth * s, tone, look)
   const side = a.id % 2 ? 1 : -1
   const [x, y, z] = hoodPoint(side > 0 ? 0 : 1, 6)
   b.rivet.add(p(x, y, z + 0.003), 0.014 * s, 0.017 * s, 0.01 * s, 0xb8894d, look)

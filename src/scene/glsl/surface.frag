@@ -24,6 +24,7 @@ uniform vec3 rightAxis, upAxis;
 uniform vec4 emitters[13];
 uniform vec3 radiance[13];
 uniform vec4 figures[8];
+uniform float elevation[8];
 uniform vec4 sightWindow;
 #ifdef SIGHT_COVERAGE
 varying float foreground;
@@ -32,6 +33,10 @@ uniform vec4 sightBody;
 #endif
 #ifdef CLOTH
 uniform float freeFabric;
+#ifdef BANNER
+uniform sampler2D tornLinen;
+varying vec2 clothUV;
+#endif
 #endif
 uniform vec3 focusAxis;
 uniform sampler2D albedo, moonDepth, ambientMap;
@@ -42,6 +47,8 @@ uniform sampler2D chiselFace, chiselBump;
 #ifdef CLOAK
 uniform sampler2D loom;
 #endif
+uniform vec4 crest;
+uniform vec2 exposureGain;
 uniform vec4 weather; // water level, current rain, moon transmittance, lightning
 #ifdef BRASS
 varying float struckBronze;
@@ -91,17 +98,28 @@ float clothContact(){
 }
 #endif
 
+/* LAMPS */
 // Soft contact shadows for local, moving light. Integrate only along the actual
 // fragment-to-light segment. A character behind the emitter casts no shadow.
 float transmissionToLamp(vec3 ray){
   float visibility=1.;
   float invLength=1./max(dot(ray.xz,ray.xz),.0001);
+  #ifdef ARTICULATED
+    // Fixed palette indices keep the high-detail skeleton out of the
+    // slow dynamically indexed uniform path on tile-based GPUs.
+    if(lightBones[2].w>.0)visibility*=poseShadow(0,ray);
+    if(lightBones[17].w>.0)visibility*=poseShadow(15,ray);
+    if(lightBones[32].w>.0)visibility*=poseShadow(30,ray);
+  #endif
   for(int j=0;j<8;++j){
+    #ifdef ARTICULATED
+      if(lightBase[j]>=0.)continue;
+    #endif
     vec2 rel=figures[j].xz-pos.xz;
     float t=dot(rel,ray.xz)*invLength;
     float s=figures[j].y;
     if(s>0. && t>0. && t<1.){
-      float y=(pos.y+t*ray.y)/s;
+      float y=(pos.y+t*ray.y-elevation[j])/s;
       float width=.177+.077*smoothstep(.65,1.23,y)-.093*smoothstep(1.32,1.7,y);
       float edge=.068+.148*t;
       float shape=1.-smoothstep(max(0.,width-edge),width+edge,length(rel-t*ray.xz)/s);
@@ -128,7 +146,7 @@ float throughMaze(vec3 ray) {
     const int mazeTaps=3;
   #endif
   for(int k=1;k<mazeTaps;k++){
-    vec2 uv=(pos.xz+ray.xz*(float(k)/6.))/85.5;
+    vec2 uv=(pos.xz+ray.xz*(float(k)/float(mazeTaps)))/85.5;
     float clearance=textureLod(ambientMap,uv,0.).r;
     transmission=min(transmission,smoothstep(.085,.24,clearance));
   }
@@ -146,6 +164,7 @@ float throughMaze(vec3 ray) {
 #ifdef PAVING
 uniform int lampCount;
 /* WATER */
+/* SETTS */
 uniform vec3 reflectedDyes[8];
 uniform float cutHeight[8];
 // Neck and two ankles per visible rig. Their spare lanes hold the
@@ -181,7 +200,7 @@ vec3 reflectedCloth(vec3 ray,vec3 background,float limit){
        dot(delta,delta)>sq(nearest+s))continue;
     vec4 left=reflectedPose[i*3+1],right=reflectedPose[i*3+2];
     vec3 neck=(reflectedPose[i*3].xyz-pos)/s;
-    vec3 hip=vec3(delta.x/s,neck.y*.58,delta.y/s);
+    vec3 hip=vec3(delta.x/s,neck.y*.58+.42*elevation[i]/s,delta.y/s);
     vec3 axis=vec3(right.w,0.,-left.w);
     vec2 body=boneHit(ray,hip,neck+vec3(0.,.235,0.));
     float height=body.y*ray.y-neck.y;
@@ -210,7 +229,7 @@ vec3 reflectedCloth(vec3 ray,vec3 background,float limit){
     // Rough water blurs the thin broken edge into a soft transition.
     cover*=smoothstep(-.055,.1,(t*ray.y-cutHeight[i])/s);
     if(cover<.01)continue;
-    vec3 cloth=mix(vec3(.023,.013,.009),vec3(.011,.02,.043),smoothstep(.15,.72,t*ray.y/s));
+    vec3 cloth=mix(vec3(.023,.013,.009),vec3(.011,.02,.043),smoothstep(.15,.72,(t*ray.y-elevation[i])/s));
     float collar=1.-smoothstep(.048,.15+.018*t,abs(height));
     cloth=mix(cloth,.22*reflectedDyes[i],collar);
     shade=mix(background,cloth,cover);
@@ -285,6 +304,14 @@ vec2 shadowTap(vec2 origin,vec2 cell,vec2 grad,mat2 kernel,float width,float bia
 }
 
 float shadow(vec3 n) {
+  #ifdef PLANAR
+    if(poolPass>.5){
+      vec3 q=shadowPoint*.5+.5;
+      vec2 blocker=textureLod(moonDepth,clamp(q.xy,.001,.999),0.).rg;
+      float lit=1.-smoothstep(.016,.091,104.*(q.z-blocker.x-blocker.y/255.));
+      return mix(lit,.58,smoothstep(.4,.5,max(abs(q.x-.5),abs(q.y-.5))));
+    }
+  #endif
   #ifdef WALL
     // Test the solid plane before perturbing its normal. A bevel on the
     // far side cannot see the moon, even outside the local shadow map.
@@ -325,6 +352,9 @@ float shadow(vec3 n) {
     for(int i=0;i<probes;i++){
       vec2 offset=vec2(i<2?-4.:4.,(i==0||i==2)?-4.:4.);
       if(i>=4)offset=vec2(i==4?-13.:(i==5?13.:0.),i==6?-13.:(i==7?13.:0.));
+      #if QUALITY >= 3
+        offset*=shadowMapSize/1536.;
+      #endif
       vec2 tap=origin+offset;
       vec2 sampleDepth=texture2D(moonDepth,tap/shadowMapSize).rg;
       float blocker=104.*(p.z-sampleDepth.r-sampleDepth.g/255.)+dot(grad,tap-cell);
@@ -344,6 +374,12 @@ float shadow(vec3 n) {
   #endif
   float lit=0., weights=0.;
   vec2 s;
+  #if QUALITY >= 3
+    // Preserve the world-space penumbra of distant obstructions and let
+    // near contacts benefit from the higher-resolution blocker map.
+    width=1.4+(width-1.31)*(shadowMapSize/1536.);
+    bias*=.773;
+  #endif
   #if QUALITY >= 2
     for(int i=-2;i<=2;++i){
       for(int j=-2;j<=2;++j){
@@ -439,7 +475,7 @@ vec3 brdf(vec3 L,vec3 V,vec3 N,vec3 base,float rough,float metal) {
   #if defined(PAVING) || defined(WALL) || defined(EDGE) || defined(WOOD)
     micro=micro/(1.+micro*.56);
   #endif
-  #ifdef IRON
+  #if defined(IRON) || defined(BRASS)
     micro=micro/(1.+micro*.8);
   #endif
   #ifdef SKIN
@@ -468,7 +504,7 @@ vec3 brdf(vec3 L,vec3 V,vec3 N,vec3 base,float rough,float metal) {
 /* EYES */
 #endif
 
-#if defined(DOOR) || defined(WOOD) || defined(BRASS) || defined(IRON)
+#if defined(DOOR) || defined(WOOD) || defined(BRASS) || defined(IRON) || defined(EDGE)
 vec3 normalChart(vec3 n,vec2 uv,vec2 micro){
   vec3 dp1=dFdx(pos),dp2=dFdy(pos);
   vec2 duv1=dFdx(uv),duv2=dFdy(uv);
@@ -496,6 +532,10 @@ vec3 dissolveLight() {
 #endif
 
 void main(){
+  #ifdef BANNER
+    float tear=texture2D(tornLinen,clothUV).r;
+    if(tear>.526)discard;
+  #endif
   vec3 view=shadingEye()-pos;
   float range=length(view);
   vec3 V=view/max(.00001,range);
@@ -522,10 +562,13 @@ void main(){
     vec3 wallNormal=N;
     float lampEnergy=0.;
     bool front=abs(N.z)>.5;
-    vec2 stonePoint=vec2(front?pos.x:pos.z,pos.y);
+    // A jump exposes the upper bed of every parapet. Give it its own
+    // two-dimensional chart instead of stretching one horizontal scanline.
+    bool coping=abs(N.y)>.5;
+    vec2 stonePoint=coping?pos.xz:vec2(front?pos.x:pos.z,pos.y);
     float plane=floor(dot(abs(N.xz),pos.xz)/4.5+.03)+(front?0.:23.);
     uv=mat2(.921,.389,-.389,.921)*stonePoint*3.92+plane*.347;
-    vec2 tangent=vec2(front?V.x:V.z,V.y)/max(.185,dot(V,N));
+    vec2 tangent=(coping?V.xz:vec2(front?V.x:V.z,V.y))/max(.185,dot(V,N));
     float nearDetail=(1.-smoothstep(4.,11.,range))*smoothstep(.083,.43,dot(N,V));
     float stain=texture2D(albedo,stonePoint*vec2(.12,.29)+plane*.58).g;
     dye*=mix(vec3(.72,.83,.70),vec3(1.10,1.05,1.02),smoothstep(.31,.61,stain));
@@ -536,24 +579,36 @@ void main(){
     // Opposite masonry cuts blue skylight at the foot of a narrow lane.
     float opening=textureLod(ambientMap,(pos.xz+N.xz*3.4)/85.5,6.2).r;
     float vault=mix(opening,1.,smoothstep(.25,3.8,pos.y));
+    if(coping){
+      ao=.87;
+      dye*=vec3(.84,.89,.79);
+    }
     power=.00027;
   #endif
   #ifdef EDGE
-    uv=abs(N.y)>.6?pos.xz:vec2(abs(N.z)>.5?pos.x:pos.z,pos.y);
-    uv=uv*.87+.34;
+    // Keep the same mineral grain on both faces, folding the cut only
+    // on a facet where its two-dimensional area would nearly vanish.
+    vec3 rockPoint=pos;
+    if(abs(dot(N,vec3(1.,-1.,1.)))<.33){
+      if(abs(N.x)>.55)rockPoint.x=-rockPoint.x;
+      else if(abs(N.z)>.55)rockPoint.z=-rockPoint.z;
+      else rockPoint.y=-rockPoint.y;
+    }
+    uv=vec2(.8660254*(rockPoint.x-rockPoint.z),rockPoint.y+.5*(rockPoint.x+rockPoint.z))*.87+.34;
     float foot=1.-smoothstep(.01,.29,pos.y);
     dye*=mix(vec3(.613,.646,.694),vec3(.53,.67,.563),foot);
     power=.0024;
     ao=mix(.54,1.,smoothstep(0.,.57,pos.y));
   #endif
   #ifdef PAVING
-    uv=mat2(.961,.277,-.277,.961)*pos.xz/4.6;
-    // Small, long-wave variations in spacing keep the broken courses from
-    // lining up periodically down an entire corridor.
-    uv+=.039*sin(pos.zx*.53+pos.xz*vec2(.47,-.32));
+    float pool=waterDepth(field.a);
+    uv=streetChart(pos.xz);
+    vec2 gx=dFdx(uv),gy=dFdy(uv);
+    uv=stoneReach(uv,gx,gy,V,range,pool);
+    vec4 cobble=textureGrad(settRelief,uv,gx,gy);
+    float height=sat(cobble.a*1.25-.25);
     float vault=textureLod(ambientMap,pos.xz/85.5,6.35).r;
-    power=.013;
-    dye*=mix(vec3(.68,.765,.72),vec3(.94),smoothstep(.38,.91,ao));
+    dye*=mix(vec3(.45,.51,.52),vec3(.646,.67,.736),smoothstep(.32,.91,ao));
   #endif
   #if defined(CLOTH) || defined(LEATHER) || defined(WOOD) || defined(IRON) || defined(BRASS)
     ao=.86;
@@ -565,7 +620,11 @@ void main(){
     if(tc.x>3.5)uv=vec2((tc.x-4.)*2./3.,(tc.y-.064)*1.83+.08);
     else if(wool)uv=vec2(tc.x*.655,tc.y*1.66+.16);
   #endif
-  vec4 texel=texture2D(albedo,uv);
+  #ifdef PAVING
+    vec4 texel=textureGrad(albedo,uv,gx,gy);
+  #else
+    vec4 texel=texture2D(albedo,uv);
+  #endif
   #ifdef FOLIAGE
     if(texel.a<.5)discard;
     // Deep creases at the root and a less occluded tip on each folded frond.
@@ -589,12 +648,19 @@ void main(){
     }
   #endif
   #ifdef IVY
-    if(texel.a<.64)discard;
-    texel.rgb=min(texel.rgb/max(texel.a,.82),vec3(.43,.6,.34));
-    dye*=vec3(.91,1.09,1.01);
-    ao=.76;
-    rough=.61-.16*weather.x;
-    power=.00036;
+    // The atlas has a pale matte between stems. Reject the background
+    // and remove its contribution at cut edges
+    // before shading, so bright gaps do not turn solid green.
+    float closeVine=1.-smoothstep(.61,2.2,range);
+    float matte=smoothstep(.57,.79,min(texel.r,texel.g))*(1.-smoothstep(.02,.14,abs(texel.g-texel.r)));
+    if(texel.a-.66*matte<.61+.123*closeVine)discard;
+    vec3 pulp=max(vec3(.037),texel.rgb-(1.-texel.a)*vec3(.72,.76,.66))/max(texel.a,.74);
+    float lamina=dot(pulp,vec3(.26,.62,.12));
+    texel.rgb=mix(vec3(lamina),pulp,.62)*vec3(1.,.86,1.06)+vec3(.039,.044,.053);
+    dye*=vec3(.94,.96,1.08);
+    ao=.67+.22*smoothstep(.052,.38,lamina);
+    rough=.71-.24*weather.x-.08*smoothstep(.14,.56,lamina);
+    power=.00045+.00041*closeVine;
   #endif
   vec3 tex=texel.rgb;
   #ifdef WALL
@@ -602,6 +668,7 @@ void main(){
     float openness;
     tex=photographed(stonePoint,plane,tangent,nearDetail,tex,bevel,openness,rough);
     ao*=openness;
+    wallAccretion(tex,rough,ao);
   #endif
   float h=dot(tex,vec3(.25,.6,.15));
   #if defined(EDGE) || defined(PAVING)
@@ -613,18 +680,23 @@ void main(){
       // The stone and the water have distinct normals. The weather raises
       // the free surface continuously across joints, leaving the highest
       // chips and the most porous mortar islands for the last few drops.
-      float pool=waterDepth(field.a);
-      float bedrock=textureLod(albedo,uv,3.25).g;
-      float crown=.71*(bedrock-.31)+.51*(h-bedrock)+.32*(wet-.28);
-      vec4 contact=disturbances(pool,range,smoothstep(.12,.46,h));
-      float depth=pool-crown-.44*contact.w-.085;
-      float film=smoothstep(.15,.72,depth)*mix(.18,1.,smoothstep(.11,.29,h+.074*pool));
-      float damp=sat(.21*weather.x+.69*pool+.45*contact.z+.12*weather.y);
-      rough=mix(.70+.16*weathering,.158+.087*weathering,film);
+      float froth;
+      vec4 contact=disturbances(pool,range,smoothstep(.12,.56,h),froth);
+      float valley=1.-smoothstep(.16,.61,height);
+      float crown=.73*(height-.5)+.29*(wet-.43);
+      float depth=pool-crown-.43*contact.w-.03;
+      float film=smoothstep(.04,.66,depth)*smoothstep(.015,.19,pool+.13*weather.y+.09*valley);
+      float damp=sat(.37*weather.x+.59*pool+.45*contact.z+.21*weather.y+.14*valley);
       float printWet=sat(1.3*contact.z)*(1.-film);
-      rough=mix(rough,.27,printWet);
-      power*=1.-.24*film;
-      tex*=mix(vec3(1.),vec3(.69,.72,.765),damp)*(1.-.36*printWet);
+      float road=smoothstep(.47,.97,ao);
+      float wear=road*smoothstep(.34,.69,height);
+      float abrasive=clamp(cobble.b*.8+.22-.24*wear-.15*damp,.36,.94);
+      rough=mix(mix(abrasive,.28,printWet),.154+.131*cobble.b,film);
+      tex*=mix(vec3(1.),vec3(.65,.68,.72),damp)*(1.-.39*printWet);
+      // The gutter stays dark and grows moss, the worn crowns take light.
+      float margin=(1.-road)*smoothstep(.21,.62,wet)*(.35+.65*valley);
+      tex*=mix(vec3(1.),vec3(.63,.78,.47),margin);
+      ao*=mix(.28+.72*texel.a*texel.a,1.,.3*film)*(1.-.32*valley);
     #endif
     ao*=.56+.44*smoothstep(.07,.34,h);
   #endif
@@ -635,7 +707,17 @@ void main(){
     tex=vec3(.50+1.33*h);
     rough=mix(.94,.74,nap);
     power=.00072;
-    #ifndef BANNER
+    #ifdef BANNER
+      // Faded dye below the stitches. Thread ends exposed at a new
+      // slit are brighter than the dyed warp, especially when soaked.
+      float fleck=texture2D(albedo,tc*vec2(.83,2.3)+.479).r;
+      float worn=smoothstep(.14,.55,fleck)*(.21+.44*(1.-tc.y));
+      float edge=smoothstep(.04,.47,tear);
+      dye=mix(dye,vec3(.89,.736,.49),edge*.87+.118*worn);
+      tex*=.91+.37*fleck;
+      rough=mix(rough,.74,edge);
+      ao*=.85+.15*smoothstep(0.,.078,1.-tc.y);
+    #else
       // Larger dye variations survive when the individual threads become
       // sub-pixel. Keep the variation fixed to the deforming cloth.
       float mottling=texture2D(albedo,uv/3.+.287).r;
@@ -728,8 +810,11 @@ void main(){
     ao=mix(.86,.74,eye);
     dye=mix(dye,vec3(dot(dye,vec3(.41,.46,.13))),.19*(1.-eye));
     tex=mix(complexion(texel.rgb),vec3(1.),eye);
-    rough=mix(.6,.29,eye);
-    power=.00017*(1.-eye);
+    if(tc.x>5.5)tex=vec3(.86);
+    float sheen=exp2(-sq(portrait.x/14.))+.37*exp2(-sq((abs(portrait.x)-35.)/20.));
+    rough=mix(.64-.18*sheen+.061*(h-.5),.222,eye);
+    power=.000145*(1.-eye);
+    if(tc.x>5.5){rough=.71;power=0.;}
   #endif
   #ifdef WOOD
     vec3 timberNormal=N;
@@ -801,6 +886,13 @@ void main(){
     rough=clamp(tooling.b*(1.-.17*weather.y),.18,.96);
     tex*=vec3(1.06,1.16,1.215)*(1.-.067*weather.x*(1.-metal));
     ao=.79+.21*smoothstep(.025,.76,pos.y);
+    #ifdef CARVINGS
+      float depth=sat((texel.a-.2)*1.25);
+      ao*=.23+.77*depth;
+      float damp=sat(.35*weather.x+.74*weather.y)*sat(.58+.38*N.y);
+      tex*=1.-.18*damp;
+      rough=mix(rough,.28,.52*damp);
+    #endif
     bool exposed=false;
   #endif
   #ifdef LEAF
@@ -816,6 +908,21 @@ void main(){
     rough=.37-.16*worn;
     power=.00026;
     metal=.89;
+    #ifdef IRON
+      if(tc.x>7.9) {
+        // The arrowhead is cut on two different grinders. The burnished
+        // edge follows its bevel, with softer scratches along the rib.
+        vec2 face=tc-vec2(8.5,0.);
+        float shear=abs(face.x)-.531*face.y;
+        float cut=texture2D(albedo,vec2(shear*4.63,face.y*.37)+.57).g;
+        float oxide=texture2D(albedo,face*.57+.35).g;
+        float bright=smoothstep(.49,.81,dye.r);
+        metal=.91-.11*oxide;
+        rough=clamp(.386+.21*oxide-.157*bright-.154*cut,.142,.58);
+        tex=vec3(.732+.39*h+.17*cut);
+        power=.000042;
+      }
+    #endif
     #ifdef BRASS
       if(struckBronze>.5){
         // The UVs follow the gong's concentric profile. Reconstruct a
@@ -868,6 +975,7 @@ void main(){
     vec4 sampleColor=texture2D(chiselFace,tc);
     vec4 sampleRock=texture2D(chiselBump,tc);
     float high=smoothstep(.51,.86,sampleColor.a);
+    vec3 dressed=normalChart(N,tc,(sampleRock.rg*2.-1.)*.46);
     float vein=textureLod(albedo,uv*.315,4.1).r;
     float washed=smoothstep(.28,.595,vein);
     tex*=mix(vec3(.81,.84,.74),vec3(1.11,1.06,1.04),washed);
@@ -876,7 +984,7 @@ void main(){
     rough=clamp(.37+.64*sampleRock.b-.18*high,.38,.93);
     ao*=.61+.39*sampleColor.a;
     float dampCap=(.32*weather.x+.68*weather.y)*sat(.68+.41*N.y);
-    rough=mix(rough,.315,dampCap);
+    rough=mix(rough,.415,dampCap);
     tex*=1.-.115*dampCap;
   #endif
   #if defined(IRON) || defined(BRASS)
@@ -905,7 +1013,12 @@ void main(){
   float sun=shadow(N);
   float direct=moonAt(pos);
   sun*=weather.z*direct;
-  #ifdef DOOR
+  #ifdef PAVING
+    vec3 bedNormal=settNormal(cobble.rg);
+    N=normalize(mix(N,bedNormal,.88-.38*smoothstep(5.,14.,range)));
+  #elif defined(EDGE)
+    N=dressed;
+  #elif defined(DOOR)
     N=carved;
   #elif defined(WOOD)
     N=timber.w>.5?timberNormal:relief(N,uv,power*(1.-smoothstep(5.,16.,range)));
@@ -916,7 +1029,13 @@ void main(){
     if(forge.z>0.){
       #ifdef BRASS
         float edge=smoothstep(.25,.49,length(forge.xy));
-        N=normalChart(N,forge.xy,forge.xy*(.29+1.18*edge));
+        N=normalChart(N,forge.xy,forge.xy*(.36+1.09*edge));
+        if (actorCut.x<.5 && pos.y>2.4){
+          // Weathered bosses in the keystone. Limit the reflected sky
+          // to their projected aperture, preserving a burnished rim.
+          rough=max(rough,.54-.14*edge);
+          metal*=.84;
+        }
       #else
         vec2 shoulder=(.5-abs(forge.xy))*forge.zw;
         vec2 chamfer=sign(forge.xy)*(1.-smoothstep(.0008,.0068,shoulder));
@@ -933,18 +1052,34 @@ void main(){
       // The free surface is progressively independent of the rock below.
       standing=poolFrame.w*smoothstep(.44,.99,film)*smoothstep(.21,.81,pool);
     #endif
-    vec3 filmNormal=normalize(mix(vec3(0.,1.,0.),N,1.-.31*film-.635*standing)+ripple);
-    N=normalize(N+ripple*film*.81);
+    // A thin film hugs the individual stone. As the water deepens a
+    // flatter moving surface takes over. Use a prefiltered slope for this
+    // interface so subpixel grit cannot scatter a lamp into isolated dots.
+    vec3 broad=settNormal(textureLod(settRelief,uv,3.55).rg);
+    vec3 slope=mix(N,broad,.44+.51*film);
+    // Keep the intermediate film lobe finite across deep seams.
+    float weight=1./sqrt(1.+71.*dot(slope.xz,slope.xz));
+    slope=normalize(vec3(slope.x*weight,slope.y,slope.z*weight));
+    float stillness=.962*smoothstep(.16,.81,depth);
+    vec3 filmNormal=normalize(mix(slope,vec3(0.,1.,0.),stillness)+ripple*.63);
+    N=normalize(N+ripple*film*.47);
   #endif
   #ifdef WALL
-    N=normalize(N-(front?vec3(bevel,0.):vec3(0.,bevel.y,bevel.x)));
-    sun*=openness*jointTransmission(dot(wallNormal,moon),openness,.003);
+    N=normalize(N-(coping?vec3(bevel.x,0.,bevel.y):(front?vec3(bevel,0.):vec3(0.,bevel.y,bevel.x))));
+    float neighbour=fittingShadow(moon*45.,wallNormal);
+    sun*=openness*jointTransmission(dot(wallNormal,moon),openness,.003)*(1.-neighbour);
   #endif
   float up=N.y*.5+.5;
   vec3 sky=mix(vec3(.135,.164,.224),vec3(.365,.57,.92),up);
   float overWall=smoothstep(.82,4.5,pos.y);
   float clearSky=mix(field.r,1.,overWall);
-  sky*=mix(.72,1.09,clearSky)*(.73+.27*weather.z);
+  sky*=mix(.72,1.09,clearSky)*(.73+.27*weather.z)*skySpectrum();
+  float sideLight=sideSky(N,probe,pos.y);
+  #if defined(WALL) || defined(EDGE) || defined(DOOR)
+    sky*=.68+.68*sideLight;
+  #elif !defined(PAVING)
+    sky*=.78+.83*sideLight;
+  #endif
   sky+=vec3(.24,.31,.46)*weather.w*(.15+.85*clearSky)*(.49+.51*up);
   float discharge=weather.w*(.19+.81*clearSky)*sat(dot(N,stormAxis.xyz));
   sky+=vec3(.45,.57,.78)*discharge;
@@ -987,7 +1122,7 @@ void main(){
     #endif
     color+=vec3(.15,.42,.09)*base*sun*max(0.,dot(-N,moon));
   #endif
-  color+=sun*vec3(1.55,2.01,2.73)*brdf(moon,V,N,base,rough,metal);
+  color+=sun*moonSpectrum()*vec3(1.55,2.01,2.73)*brdf(moon,V,N,base,rough,metal);
   if(discharge>.003)color+=weather.w*clearSky*vec3(.56,.75,1.03)*brdf(stormAxis.xyz,V,N,base,rough,metal);
   vec3 R=reflect(-V,N);
   float grazing=pow(1.-sat(dot(N,V)),4.);
@@ -1031,7 +1166,7 @@ void main(){
   color+=env*(grazing*.7+metal*base+.026)*sq(1.-rough)*ao;
   #if defined(CLOTH) || defined(CLOAK)
     vec3 fuzz=mix(vec3(.135,.239,.399),sqrt(base)*sky,.34);
-    color+=.49*fuzz*grazing*(.25+.75*sun)*(.27+up*.73);
+    color+=.32*fuzz*grazing*(.25+.75*sun)*(.27+up*.73);
     // At a low lunar angle light skims fibres on the far shoulder and
     // scarf. Keep the sheen along the lit fold, off the entire contour.
     float grazingLight=sat(.43+.57*dot(N,moon));
@@ -1048,6 +1183,12 @@ void main(){
     // Soft cool bounce from the open sky and reflected amber from the courtyard.
     float bounce=(.49+.36*sun)*(1.-.55*metal);
     color+=bounce*base*(vec3(.36,.43,.55)*up + vec3(.18,.12,.08)*(1.-up));
+    if(actorCut.x>.5){
+      // Sky radiance returning from the wet ground and neighbouring stone
+      // reaches the unlit side of dark wool and the strap under the quiver.
+      vec3 diffuseWall=mix(vec3(.052,.058,.071),vec3(.086,.12,.172),sideLight);
+      color+=sqrt(base)*diffuseWall*ao*(.38+.62*up)*(.75+.25*weather.z)*(1.-.8*metal);
+    }
     color+=.29*vec3(.69,.85,1.)*brdf(normalize(vec3(-.3,.72,-.53)),V,N,base,rough,metal);
   #endif
   #ifdef PAVING
@@ -1068,6 +1209,7 @@ void main(){
       #endif
     }
     color+=vec3(.12,.26,.39)*grazing*ao*(1.-rough)*(.21+.46*sun)*(1.-.88*standing);
+    color=mix(color,sky*vec3(.36,.42,.45)*(.28+.67*ao),froth);
   #endif
   for(int i=0;i<13;++i){
     vec3 delta=emitters[i].xyz-pos;
@@ -1104,6 +1246,7 @@ void main(){
       #endif
       #ifdef WALL
         irradiance*=jointTransmission(dot(wallNormal,L),openness,.04);
+        if(panel.y>.5&&d2<18.)irradiance*=1.-fittingShadow(delta,wallNormal);
         if(i<lampCount && d2<3.61){
           vec3 displacement=emitters[i].xyz-fixtureLight.xyz;
           if(dot(displacement,displacement)<.00001)lampEnergy=radiance[i].r;
@@ -1134,12 +1277,15 @@ void main(){
           float vertical=filmRay.y-target.y;
           float coherence=sq(film);
           float fade=(1.-smoothstep(48.,110.,d2))*smoothstep(.47,.86,dot(filmRay,target));
-          float spread=sq(lateral)+.089*sq(vertical);
-          float clarity=.24+.76*coherence;
+          float spread=sq(lateral)+.11*sq(vertical);
+          float clarity=.21+.79*coherence;
+          // The vertical extent of the wick sweeps more wet facets than the
+          // narrow horizontal glass. Even a film over a high stone has a broad
+          // directional reflection, unlike the sharp return inside a crevice.
           float glow=exp2(-spread*(152.+672.*clarity));
-          float core=exp2(-(sq(lateral)+.053*sq(vertical))*(1460.+5260.*clarity));
+          float core=exp2(-(sq(lateral)+.118*sq(vertical))*(930.+4970.*clarity));
           float glint=(1.58*core+.39*glow+.057*exp2(-miss*44.))*(.56+.27*film)/(1.+21.*max(0.,fresnel-.04));
-          color+=radiance[i]*visible*fade*water*fresnel*glint*(1.-.37*standing);
+          color+=radiance[i]*visible*fade*water*fresnel*glint*(1.-.16*standing);
         }else{
           float streak=exp2(-miss*(58.+film*min(13.*d2,210.)));
           color+=irradiance*water*(.25+.97*fresnel)*(.67+.43*d2)*streak;
@@ -1171,11 +1317,35 @@ void main(){
         vec3 scatter=brdf(L,V,N,base,rough,metal)+.032*base;
         scatter*=jointTransmission(dot(wallNormal,L),openness,.04);
         color*=1.-.43*anchor*excess;
-        float soft=.49+.51*smoothstep(.12,2.37,d2);
+        float soft=(.49+.51*smoothstep(.12,2.37,d2))*(1.-fittingShadow(delta,wallNormal));
         color+=vec3(27.,8.692,1.5424)*soft*scatter*excess*(1.-anchor)*sq(falloff)/(.44+d2);
       }
     }
   #endif
+  // Diffuse spill only in the struck square. Its ground track and the
+  // relit undersides of the runner follow the actual expanding ellipsoid.
+  if(crest.w>.5){
+    vec3 delta=vec3(pos.x-crest.x,pos.y,pos.z-crest.y);
+    float d2=dot(delta.xz,delta.xz);
+    if(d2<46.){
+      vec3 hue=crest.w<1.5?vec3(1.,.39,.07):(crest.w<2.5?vec3(.09,1.,.63):vec3(.57,.32,1.));
+      float span=length(delta*vec3(1.,6.1/2.46,1.));
+      float front=exp2(-2.21*sq(span-6.1*crest.z));
+      float impact=exp2(-1.27*d2-4.3*crest.z);
+      float fade=1.-smoothstep(.91,1.11,crest.z);
+      vec3 illumination=hue*(front*fade+impact);
+      #ifdef PAVING
+        color+=illumination*(.047+.84*base)*(.57+.43*ao);
+        color+=hue*film*.19*exp2(-42.*sq(span-6.1*crest.z))*fade;
+      #else
+        // Light arrives from the nearest portion of the shell. As it
+        // passes through the body it moves from the near to the far side.
+        vec3 source=delta*vec3(1.,2.2,1.)*(6.1*crest.z-span)+vec3(0.,-.34,0.);
+        float cosine=sat(.18+.82*dot(N,source*inversesqrt(.001+dot(source,source))));
+        color+=illumination*(.012+1.15*base)*(.17+.83*cosine)*(.36+.64*ao);
+      #endif
+    }
+  }
   #ifdef CLOAK
     color*=clothContact();
   #endif
@@ -1204,10 +1374,13 @@ void main(){
   float air=1.-exp(-optical*(.24+.042*min(range,35.)));
   float shafts=.5;
   float resolved=smoothstep(3.,8.,range)*(1.-smoothstep(10.,32.,range));
+  #ifdef PLANAR
+    if(poolPass>.5)resolved=0.;
+  #endif
   if(resolved>.001)shafts=mix(.5,moonThroughAir(V,range,jitter),resolved*.84);
   float silver=pow(max(0.,dot(-V,moon)),9.)*weather.z;
-  vec3 mist=haze*(.75+.49*shafts+.14*low);
-  mist+=vec3(.035,.058,.095)*silver*(.31+.69*shafts);
+  vec3 mist=haze*skySpectrum()*(.75+.49*shafts+.14*low);
+  mist+=vec3(.035,.058,.095)*moonSpectrum()*silver*(.31+.69*shafts);
   mist+=vec3(.049,.078,.13)*weather.w*(.14+.86*pow(sat(dot(-V,stormAxis.xyz)),5.));
   color=mix(color*1.23,mist,air);
   #ifdef PLANAR
@@ -1223,6 +1396,7 @@ void main(){
       return;
     }
   #endif
+  color*=(1.+.13*lunarShadow.z)*exposureGain.x;
   color=clamp((color*(2.51*color+.03))/(color*(2.43*color+.59)+.14),0.,1.);
   color=pow(color,vec3(.454545));
   color+=jitter*.00392;

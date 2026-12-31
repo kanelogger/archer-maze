@@ -1,4 +1,5 @@
 uniform float handSun;
+uniform vec2 exposureGain;
 uniform vec4 beacons[13];
 uniform vec3 handColors[13];
 uniform sampler2D ambientMap;
@@ -67,14 +68,15 @@ vec3 lightWeapon(vec3 V,vec3 N,vec3 base,float rough,float metal){
   float up=.5+.5*dot(N,frame[1]);
   vec3 sky=mix(vec3(.135,.164,.224),vec3(.365,.57,.92),up);
   vec3 field=textureLod(lightField,world.xz/85.5,0.).rgb;
-  sky*=mix(.72,1.09,field.r)*(.73+.27*weather.z);
+  sky*=mix(.72,1.09,field.r)*(.73+.27*weather.z)*skySpectrum();
+  sky*=.79+.81*sideSky(normalWorld,world.xz,world.y);
   sky+=vec3(.37,.48,.63)*weather.w*(.15+.85*field.r)*(.49+.51*up);
   sky+=vec3(.074,.118,.18)*field.g*weather.z*(1.-.55*up);
   sky+=vec3(.25,.105,.034)*field.b*(1.24-.35*up);
   sky*=mix(vec3(.65,.6,.53),vec3(1.12,1.15,1.23),aperture);
   vec3 bounce=mix(vec3(.18,.12,.08),vec3(.36,.43,.55),up);
   vec3 lit=base*(.85*sky+(.49+.36*handSun)*bounce)*(1.-.7*metal);
-  lit+=moonAt(world)*weather.z*handSun*vec3(1.55,2.01,2.73)*response(L,V,N,base,rough,metal);
+  lit+=moonAt(world)*weather.z*handSun*moonSpectrum()*vec3(1.55,2.01,2.73)*response(L,V,N,base,rough,metal);
   lit+=.29*vec3(.69,.85,1.)*response(frame*normalize(vec3(-.3,.72,-.53)),V,N,base,rough,metal);
   if(weather.w>.003)lit+=weather.w*aperture*vec3(.56,.75,1.03)*response(frame*stormAxis.xyz,V,N,base,rough,metal);
   vec3 reflected=reflect(-V,N);
@@ -137,5 +139,5 @@ vec3 lightWeapon(vec3 V,vec3 N,vec3 base,float rough,float metal){
     lit+=source*coat*gloss*(halo*sat(dot(incident,N))+.32*pool*sat(dot(floorRay,N)));
   }
   lit+=drops*sky*(.012+.17*sq(max(0.,elevation)));
-  return lit;
+  return lit*(1.+.13*lunarShadow.z)*exposureGain.x;
 }

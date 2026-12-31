@@ -2,7 +2,7 @@ import { STEP } from '../config/balance'
 import { GameSimulation } from '../core/GameSimulation'
 import { moveCircle } from '../core/collision'
 import { moveSpeed } from '../core/combat'
-import { displacement } from '../core/Footing'
+import { displacement, stepDestination, stepIndex, strideAt } from '../core/Footing'
 import { compareRank } from '../core/progression'
 import type { Actor, Command, GameEvent } from '../core/types'
 import type { Seat, Snapshot } from './protocol'
@@ -33,12 +33,13 @@ export class DuelView extends GameSimulation {
     return [...this.actors].sort((a, b) => compareRank(a, b) || this.local(a.id) - this.local(b.id))
   }
 
-  private copyWorld(snapshot: Snapshot) {
+  private copyWorld(snapshot: Snapshot, early?:Snapshot['between']) {
     for (const actor of snapshot.actors) {
       const id = this.local(actor.id)
-      Object.assign(this.actors[id], actor, { id })
+      Object.assign(this.actors[id], actor, early?.actors[actor.id], { id })
     }
-    sync(this.arrows, snapshot.arrows.map(a => ({ ...a, owner: this.local(a.owner) })))
+    sync(this.arrows, (early?.arrows??snapshot.arrows).map(a => ({ ...a, owner: this.local(a.owner) })))
+    if(early)return
     sync(this.crystals, snapshot.crystals.map(c => ({ ...c, pull: c.pull && { ...c.pull, id: this.local(c.pull.id) } })))
     sync(this.orbs, snapshot.orbs)
   }
@@ -55,16 +56,19 @@ export class DuelView extends GameSimulation {
 
   receive(snapshot: Snapshot, presentStep: () => void) {
     if (snapshot.tick <= this.tick) return
-    this.copyWorld(snapshot)
+    const half=snapshot.tick===this.tick+2?snapshot.between:undefined
+    this.copyWorld(snapshot,half)
     // A broadcast spans two simulation steps. Present both in order, including
     // empty steps, so footsteps, hit reactions and melee contacts keep their clock.
     while (this.tick < snapshot.tick) {
       this.tick++
+      if(half && this.tick===snapshot.tick)this.copyWorld(snapshot)
       this.events.length = 0
       const batch = snapshot.events.find(batch => batch.tick === this.tick)
       if (batch) for (const e of batch.events) {
-        this.chimes.hear(e, this.tick)
-        this.events.push(this.localEvent(e))
+        const event = this.localEvent(e)
+        this.chimes.hear(event, this.tick)
+        this.events.push(event)
       }
       this.history.update(this.tick, this.actors, this.events)
       presentStep()
@@ -76,8 +80,23 @@ export class DuelView extends GameSimulation {
   preview(self: Actor, input: Command, seconds: number) {
     if (!self.hp) return
     const player = this.actors[0]
-    const delta = displacement(player, input.move, moveSpeed(player), Math.min(2 * STEP, seconds))
-    const pos = moveCircle(this.maze, player, delta, player.radius)
+    // Step prediction advances the next two chords independently so
+    // a late turn or the final step cannot overshoot the real path.
+    let pos = { x: player.x, z: player.z }
+    let time = Math.min(2 * STEP, seconds)
+    const phase = stepIndex(player)
+    if (phase >= 0 && !player.stagger) {
+      for (let i = 1; i <= 2 && time > 0; i++) {
+        const distance = strideAt(phase + i) * Math.min(1, time / STEP)
+        if (!distance) break
+        const delta = { x: Math.sin(player.stepYaw!) * distance, z: Math.cos(player.stepYaw!) * distance }
+        pos = stepDestination(this.maze, pos, delta, player.radius)
+        time -= STEP
+      }
+    } else {
+      const delta = displacement(player, input.move, moveSpeed(player), time)
+      pos = moveCircle(this.maze, player, delta, player.radius)
+    }
     Object.assign(self, pos, { yaw: input.yaw, pitch: input.pitch })
   }
 }

@@ -5,11 +5,39 @@ import { Scene } from '@babylonjs/core/scene'
 import { cameraPose, ShoulderCamera } from '../scene/ShoulderCamera'
 import { GameSimulation } from '../core/GameSimulation'
 import { createActor } from '../core/combat'
-import { CELL, GRAVITY, JUMP_HEIGHT, MAX_CHARGE, SIZE, STEP } from '../config/balance'
+import { CELL, GRAVITY, JUMP_HEIGHT, MAX_CHARGE, RESPAWN, SIZE, STEP } from '../config/balance'
+import { stepCooldown, stepTicks, strideAt } from '../core/Footing'
 import { aim, hasLineOfSight, muzzle, sweep } from '../core/collision'
 import { center, createMaze } from '../core/maze'
 import { forward, rng } from '../core/math'
 import { statsFor } from '../core/progression'
+
+it.each([4 / 3, 16 / 9, 21 / 9, 32 / 9])('keeps the near-plane corners inside the camera clearance at aspect %f', aspect => {
+  const engine = new NullEngine({
+    renderWidth: Math.round(1080 * aspect), renderHeight: 1080, textureSize: 128,
+    deterministicLockstep: false, lockstepMaxSteps: 4,
+  })
+  try {
+    const game = new GameSimulation(42, false, 'assassin')
+    const p = game.actors[0]
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    const camera = view.camera
+    Object.assign(p, { speedTime: 10, vx: 24, stepCooldown })
+    for (let i = 0; i < 25; i++) {
+      const shot = view.shotOrigin(p)
+      view.update(p, STEP)
+      view.present(p)
+      const radius = camera.minZ * Math.sqrt(1 + (1 + aspect ** 2) * Math.tan(camera.fov / 2) ** 2)
+      // The lens centre clears stone by .36 m; fittings reach .23 m.
+      expect(radius).toBeLessThan(.13)
+      if (aspect <= 16 / 9) expect(camera.minZ).toBe(.06)
+      expect(camera.minZ).toBeGreaterThan(.035)
+      for (const axis of ['x','y','z'] as const) expect(camera.position[axis]).toBeCloseTo(shot[axis], 6)
+    }
+  } finally {
+    engine.dispose()
+  }
+})
 
 it('frames the archer at 65 percent of the neutral view across sizes and downward aim', () => {
   const g = new GameSimulation(3172742380)
@@ -301,6 +329,70 @@ it('banks into a sidestep without displacing the optical axis and settles at ful
   }
 })
 
+it('levels the actual view after a bank, death and quarter-turn respawn', () => {
+  const engine = new NullEngine()
+  try {
+    const game = new GameSimulation(42)
+    const actor = game.actors[0]
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    const draw = (dt: number) => {
+      view.update(actor, dt)
+      view.present(actor)
+      const m = view.camera.getViewMatrix(true).m
+      // How far world vertical strays from screen vertical, in radians.
+      return Math.atan2(m[4], m[5])
+    }
+    draw(0)
+    actor.vx = actor.speed
+    for (let i = 0; i < 15; i++) draw(STEP)
+    expect(draw(STEP)).toBeGreaterThan(.001)
+    Object.assign(actor, { vx: 0, hp: 0, respawn: 2 })
+    draw(STEP)
+    actor.respawn = .03
+    draw(STEP)
+    Object.assign(actor, { x: 47.25, z: 78.75, yaw: 1.5 * Math.PI, hp: 5, respawn: 0 })
+    expect(draw(STEP)).toBeCloseTo(0, 6)
+    for (const yaw of [0, Math.PI, Math.PI / 2, -Math.PI / 2]) {
+      Object.assign(actor, { yaw, pitch: -.35, charge: MAX_CHARGE })
+      expect(draw(STEP)).toBeCloseTo(0, 6)
+    }
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('keeps one continuous shoulder view while strafing past the edge of a pier', () => {
+  const engine = new NullEngine()
+  try {
+    const game = new GameSimulation(1)
+    // A narrow passage along the north face of the plaza at (40.05, 62.32).
+    // The boom folds to a metre for a fraction of a second and extends again.
+    const actor = Object.assign(game.actors[0], statsFor(20), { x: 40.05, yaw: -10.93, pitch: -.0987 })
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    let closest = Infinity
+    for (let tick = -16; tick <= 16; tick++) {
+      actor.z = 63 - actor.radius - Math.abs(tick) * .08
+      actor.vz = tick > 0 ? -4.8 : 4.8
+      const eye = view.shotOrigin(actor)
+      view.update(actor, tick === -16 ? 0 : STEP)
+      view.present(actor)
+      expect(view.camera.position.x).toBeCloseTo(eye.x, 6)
+      expect(view.camera.position.z).toBeCloseTo(eye.z, 6)
+      closest = Math.min(closest, view.distance / actor.scale)
+      expect(view.weaponMix).toBe(0)
+    }
+    expect(closest).toBeLessThan(1.1)
+    expect(closest).toBeGreaterThan(.9)
+    // Stopping beside that same face should still expose the weapon.
+    actor.vz = 0
+    actor.z = 63 - actor.radius
+    for (let i = 0; i < 25; i++) view.update(actor, STEP)
+    expect(view.weaponMix).toBeGreaterThan(.99)
+  } finally {
+    engine.dispose()
+  }
+})
+
 it('uses smooth speed-based FOV for assassin (68 -> 72 -> 75 deg) and preserves archer draw zoom', () => {
   const engine = new NullEngine()
   const scene = new Scene(engine)
@@ -344,6 +436,121 @@ it('uses smooth speed-based FOV for assassin (68 -> 72 -> 75 deg) and preserves 
     expect(deg()).toBeCloseTo(62, 2)
   } finally {
     scene.dispose()
+    engine.dispose()
+  }
+})
+
+it('lifts the spectator clear of a wall-side death without changing replay boom length', () => {
+  const engine = new NullEngine()
+  try {
+    const game = new GameSimulation(1)
+    // Seed 1 tick 1282. The archer backed against the west wall was
+    // looking directly at the attacker, with only 12 cm of boom left.
+    const a = Object.assign(game.actors[0], {
+      x: 49.962, z: 51.043339, yaw: -4.342204, pitch: -.1635, hp: 0,
+    })
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    view.distance = .116
+    const previous = view.camera.position.clone()
+    let lastTilt = 0
+    for (let i = 0; i < 120; i++) {
+      a.respawn = RESPAWN - i * STEP
+      const boom = view.shotOrigin(a)
+      view.update(a, STEP)
+      view.present(a)
+      expect(view.distance).toBeCloseTo(boom.distance, 6)
+      const { position, rotation } = view.camera
+      expect(position.y).toBeLessThanOrEqual(3.3)
+      expect(hasLineOfSight(game.maze, a, position)).toBe(true)
+      if (i) {
+        expect(position.subtract(previous).length()).toBeLessThan(.25)
+        expect(Math.abs(rotation.x - lastTilt)).toBeLessThan(.053)
+      }
+      if (i >= 16) expect(position.y).toBeGreaterThan(3)
+      if (i >= 30) expect(Math.hypot(position.x - a.x, position.z - a.z)).toBeGreaterThan(1.9)
+      previous.copyFrom(position)
+      lastTilt = rotation.x
+    }
+    Object.assign(a, { hp: 5, x: 6.75, z: 78.75, yaw: Math.PI / 2 })
+    const eye = view.shotOrigin(a)
+    view.update(a, STEP)
+    view.present(a)
+    for (const axis of ['x', 'y', 'z'] as const)
+      expect(view.camera.position[axis]).toBeCloseTo(eye[axis], 7)
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('never changes spectator sectors midway through a fall or cuts a corner during retreat', () => {
+  const engine = new NullEngine()
+  try {
+    const game = new GameSimulation(3, false, 'assassin')
+    const a = game.actors[0]
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    // First pose used to jump 1.62 m when the downward tilt shortened
+    // the boom. The second grazed a corner midway through the retreat.
+    for (const [x, z, yaw, pitch] of [
+      [37.002181, 34.503941, 4.05666, .072458],
+      [21.925477, 52.445485, 3.2665, .031603],
+    ]) {
+      Object.assign(a, { x, z, yaw, pitch, hp: 5, respawn: 0 })
+      view.distance = Infinity
+      view.update(a, 0)
+      view.present(a)
+      const { position, rotation } = view.camera
+      const from = position.clone()
+      let heading = rotation.y
+      a.hp = 0
+      for (let i = 0; i < 52; i++) {
+        a.respawn = RESPAWN - i * STEP
+        view.update(a, STEP)
+        view.present(a)
+        expect(hasLineOfSight(game.maze, a, position)).toBe(true)
+        expect(position.subtract(from).length()).toBeLessThan(.25)
+        expect(Math.abs(rotation.y - heading)).toBeLessThan(.07)
+        from.copyFrom(position)
+        heading = rotation.y
+      }
+    }
+  } finally {
+    engine.dispose()
+  }
+})
+
+it.each(['archer', 'assassin'] as const)('ties %s dash optics to movement, without widening a drawn sight', role => {
+  const engine = new NullEngine()
+  try {
+    const game = new GameSimulation(3, false, role)
+    const actor = game.actors[0]
+    const view = new ShoulderCamera(new Scene(engine), game.maze)
+    const base = (68 * Math.PI) / 180
+    view.update(actor, 0)
+    for (const trial of ['blocked', 'moving', 'aiming']) {
+      if (trial === 'aiming' && role === 'assassin') continue
+      const aiming = trial === 'aiming'
+      actor.charging = aiming
+      actor.charge = aiming ? MAX_CHARGE : 0
+      for (let i = 0; i < 60; i++) view.update(actor, STEP)
+      let peak = 0
+      for (let i = 0; i < stepTicks + 60; i++) {
+        actor.stepCooldown = stepCooldown - i * STEP
+        actor.vz = trial === 'blocked' ? 0 : strideAt(i) / STEP
+        const expected = view.shotOrigin(actor)
+        view.update(actor, STEP)
+        view.present(actor)
+        expect(view.camera.position.z).toBeCloseTo(expected.z, 6)
+        expect(view.camera.rotation.x).toBeCloseTo(-expected.pitch, 7)
+        expect(view.camera.rotation.y).toBe(expected.yaw)
+        if (aiming) expect(view.camera.fov).toBeCloseTo((62 * Math.PI) / 180, 6)
+        peak = Math.max(peak, view.camera.fov - base)
+      }
+      if (trial === 'moving') expect(peak).toBeGreaterThan(.01)
+      else expect(peak).toBeLessThan(.0001)
+      expect(peak).toBeLessThan(.033)
+      if (!aiming) expect(view.camera.fov).toBeCloseTo(base, 6)
+    }
+  } finally {
     engine.dispose()
   }
 })

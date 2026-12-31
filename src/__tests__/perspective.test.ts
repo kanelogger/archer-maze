@@ -9,13 +9,16 @@ import { Scene } from '@babylonjs/core/scene'
 import { BOOST, CELL, LEVELS, MAX_CHARGE, SIZE, STEP } from '../config/balance'
 import { hasLineOfSight } from '../core/collision'
 import { die } from '../core/combat'
+import { prepareDrill } from '../core/Drills'
 import { GameSimulation } from '../core/GameSimulation'
+import { keyInterval } from '../core/Reel'
 import { center } from '../core/maze'
 import { statsFor } from '../core/progression'
 import type { Command } from '../core/types'
 import { ARC_STEPS } from '../scene/BladeWake'
 import { Doublet } from '../scene/Doublet'
 import { Presentation } from '../scene/Presentation'
+import { QUALITY_PROFILES } from '../scene/Quality'
 import { ShoulderCamera } from '../scene/ShoulderCamera'
 import { StickmanRig } from '../scene/StickmanRig'
 import { WorldScene } from '../scene/WorldScene'
@@ -85,6 +88,65 @@ it('keeps both scarf pieces opaque to glow but reserves the camera body cut for 
   }
 })
 
+it('applies a menu change during assembly and releases old glow targets without losing occluders', async () => {
+  stubTextureCanvas()
+  const engine = new NullEngine({
+    renderWidth: 1920,
+    renderHeight: 1080,
+    textureSize: 128,
+    deterministicLockstep: false,
+    lockstepMaxSteps: 4,
+  })
+  // Match the WebGL 2 framebuffer sizes instead of rounding to powers of two.
+  const pot = vi.spyOn(engine, 'needPOTTextures', 'get').mockReturnValue(false)
+  try {
+    const scene = new Scene(engine)
+    const game = new GameSimulation(42)
+    new ShoulderCamera(scene, game.maze)
+    const world = new WorldScene(scene, game, 42, true)
+    const { high, balanced, performance } = QUALITY_PROFILES
+    const current = () => scene.effectLayers[0] as GlowLayer
+    expect(world.prepare(0)).toBe(false)
+    const draft = current().mainTexture
+    world.setQuality(performance)
+    expect(world.prepare(Infinity)).toBe(true)
+    expect(scene.customRenderTargets[0].getRenderWidth()).toBe(1024)
+    expect(current().mainTexture.getSize()).toEqual({ width: 672, height: 378 })
+    expect(draft.getInternalTexture()).toBeNull()
+    const included = scene.meshes.filter(m => current().hasMesh(m))
+    expect(included.map(m => m.name)).toEqual(expect.arrayContaining(['lamps', 'scarf tails', 'walls', 'fx-gold']))
+    expect(included.length).toBeLessThan(scene.meshes.length)
+    const textureCount = scene.textures.length
+    const select = current().customEmissiveColorSelector
+    for (const q of [high, balanced, performance, high, performance]) {
+      const retired = current().mainTexture
+      world.setQuality(q)
+      expect(scene.effectLayers).toHaveLength(1)
+      expect(scene.customRenderTargets).toHaveLength(1)
+      expect(scene.customRenderTargets[0].getRenderWidth()).toBe(q.shadowSize)
+      expect(scene.textures).toHaveLength(textureCount)
+      expect(retired.getInternalTexture()).toBeNull()
+      expect(current().mainTexture.getSize()).toEqual({
+        width: Math.floor(1920 * q.glowRatio), height: Math.floor(1080 * q.glowRatio),
+      })
+      expect(current().blurKernelSize).toBe(52)
+      expect(current().intensity).toBeCloseTo(.55)
+      expect(current().customEmissiveColorSelector).toBe(select)
+      expect(scene.meshes.filter(m => current().hasMesh(m))).toEqual(included)
+      const live = current()
+      world.setQuality(q)
+      expect(current()).toBe(live)
+    }
+    scene.dispose()
+    // Babylon defers removing resize observers until the next task.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(engine.onResizeObservable.observers).toHaveLength(0)
+  } finally {
+    pot.mockRestore()
+    engine.dispose()
+  }
+})
+
 it('assembling in idle slices preserves the seeded scene, camera and initial simulation', () => {
   stubTextureCanvas()
   const prepare = (staged: boolean) => {
@@ -141,6 +203,7 @@ function checkReticle(mesh: Mesh, releasing = false) {
     expect(floats.pull).toBeCloseTo(floats.handPull)
   }
   const transform = Matrix.FromArray(matrices.pose)
+  const wrist = Matrix.FromArray(matrices.wrist)
   transform.setTranslation(Vector3.FromArray(vectors3.grip))
   expect(transform.determinant()).toBeCloseTo(1)
   const inverse = Matrix.Invert(transform)
@@ -151,18 +214,14 @@ function checkReticle(mesh: Mesh, releasing = false) {
   const part = (i: number) => Math.floor(flex[i * 4 + 3] * 0.1)
   const points = Array.from({ length: mesh.getTotalVertices() }, (_, i) => {
     const tag = part(i)
-    let pull = tag === 2 ? floats.handPull : floats.pull
-    if (tailoring[i * 3 + 1] > 0.5) pull = Math.max(0, Math.min(1, pull))
+    let pull = tag ? floats.handPull : floats.pull
+    if (tailoring[i * 3 + 1] > 0.5) pull = tag === 0 ? floats.gripPressure : Math.max(0, Math.min(1, pull))
     const p = Vector3.FromArray(rest, i * 3).addInPlace(Vector3.FromArray(flex, i * 4).scale(pull))
     if (tag === 2) {
-      const finger = tailoring[i * 3 + 2]
-      p.addInPlaceFromFloats(
-        (0.14 - 0.021 * finger) * floats.recoil,
-        (-0.21 + 0.002 * finger) * floats.recoil,
-        (-0.2 + 0.027 * finger) * floats.recoil,
-      )
+      const finger = tailoring[i * 3 + 2] * floats.uncurl
+      p.addInPlaceFromFloats(-.021 * finger * floats.recoil, .002 * finger * floats.recoil, .027 * finger * floats.recoil)
     }
-    if (tag === 1) p.addInPlace(new Vector3(0.135, -0.7, -0.18).scale(1 - floats.loaded))
+    if (tag && floats.loaded < 1) Vector3.TransformCoordinatesToRef(p, wrist, p)
     return p
   })
   expect(points.every((p) => Number.isFinite(p.x + p.y + p.z))).toBe(true)
@@ -643,6 +702,54 @@ it('retires a warmed bow even when the player picks daggers during the final ass
       world.setPlayerRole(role)
       expect([scene.meshes.length, scene.materials.length, scene.textures.length]).toEqual(baseline)
     }
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('marks the deflecting edge at sub-tick contact and restores the right wear on either side of a seek', () => {
+  stubTextureCanvas()
+  const engine = new NullEngine()
+  try {
+    const { seed, role, recording, plan } = prepareDrill('parry')
+    const cursor = recording.branch(seed, role, plan.last)
+    const game = cursor.game
+    const before = Math.floor(plan.first / keyInterval) * keyInterval
+    let after = 0
+    while (game.tick < before) expect(cursor.advance()).toBe(true)
+    const scene = new Scene(engine)
+    const view = new ShoulderCamera(scene, game.maze)
+    const world = new WorldScene(scene, game, seed)
+    const mesh = scene.getMeshByName('first person daggers')!
+    const marks = () => mesh.material!.serialize().vectors4.bladeWear as number[]
+    const clean = [-1, -1, -1, -1]
+    let side = 0
+    do {
+      world.remember(plan.source.get(game.tick))
+      if (after && game.tick === after) break
+      for (const event of game.events) {
+        if (!event.actor && event.type === 'slash') side = event.side ?? 1
+        world.event(event)
+      }
+      world.step()
+      const hit = game.events.find(e => !e.actor && e.type === 'deflect')
+      if (hit) {
+        view.update(game.actors[0], 0)
+        view.present(game.actors[0])
+        world.render(0, .1, game.actors, hit.arrival! - .01, 1)
+        expect(marks()).toEqual(clean)
+        world.render(0, .1, game.actors, hit.arrival! + .01, 1)
+        expect(side).not.toBe(0)
+        expect(marks()[side > 0 ? 2 : 0]).toBeGreaterThan(0)
+        after = (Math.floor(game.tick / keyInterval) + 1) * keyInterval
+      }
+    } while (cursor.advance())
+    expect(after).toBeGreaterThan(before)
+    const observed = marks()
+    world.resetFilm(plan.source.get(before))
+    expect(marks()).toEqual(clean)
+    world.resetFilm(plan.source.get(after))
+    expect(marks()).toEqual(observed)
   } finally {
     engine.dispose()
   }

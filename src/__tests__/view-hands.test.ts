@@ -1,10 +1,189 @@
 import { expect, it } from 'vitest'
 import { NullEngine } from '@babylonjs/core/Engines/nullEngine'
-import { Vector3 } from '@babylonjs/core/Maths/math.vector'
+import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { Scene } from '@babylonjs/core/scene'
 import type { Lighting } from '../scene/Lighting'
+import { createActor } from '../core/combat'
 import { ViewBow } from '../scene/ViewBow'
-import { HandPattern } from '../scene/ViewHands'
+import { ViewDaggers } from '../scene/ViewDaggers'
+import { HandInertia, HandPattern } from '../scene/ViewHands'
+
+it('damps a real wrist impulse, ignoring duplicate presentations, angle wraps and respawns', () => {
+  const p = createActor(0, 'Archer', { x: 0, z: 0 }, 0)
+  const inertia = new HandInertia()
+  inertia.sample(p, 0)
+  p.yaw = 2 * Math.PI - .014
+  inertia.sample(p, .01)
+  expect(inertia.x).toBeGreaterThan(0)
+  expect(inertia.x).toBeLessThan(.001)
+  Object.assign(p, { yaw: 0, vz: 25, vy: 9 })
+  inertia.sample(p, .03)
+  expect(inertia.z).toBeLessThan(-.005)
+  expect(inertia.y).toBeLessThan(0)
+  const z = inertia.z
+  inertia.sample(p, .03)
+  expect(inertia.z).toBe(z)
+  for (let i = 1; i <= 90; i++) inertia.sample(p, .03 + i / 60)
+  expect(inertia.z).toBeCloseTo(0, 6)
+  p.hp = 0
+  inertia.sample(p, 1.6)
+  Object.assign(p, { hp: 5, yaw: 3, vz: 0, vy: 0 })
+  inertia.sample(p, 1.62)
+  expect([inertia.x, inertia.y, inertia.z]).toEqual([0, 0, 0])
+})
+
+it('articulates the forearm around the wrist without shifting a striking or guarding hand', () => {
+  const engine = new NullEngine()
+  const scene = new Scene(engine)
+  try {
+    const daggers = new ViewDaggers(scene, { moon: Vector3.Up() } as Lighting)
+    const p = createActor(0, 'Player', { x: 0, z: 0 }, 0, 'assassin')
+    const mesh = scene.getMeshByName('first person daggers')!
+    for (const strike of [-1, 1] as const) {
+      daggers.slash(1, strike, 1, .065)
+      for (let i = 0; i <= 24; i++) {
+        daggers.render(p, 1 + i * .01, 1)
+        const { matrices, vectors3 } = mesh.material!.serialize()
+        for (const side of [-1, 1]) {
+          const id = side > 0 ? 'R' : 'L'
+          const hand = Matrix.FromArray(matrices['pose' + id])
+          hand.setTranslation(Vector3.FromArray(vectors3['grip' + id]))
+          const arm = Matrix.FromArray(matrices['arm' + id])
+          expect(arm.determinant()).toBeCloseTo(1, 5)
+          const socket = new Vector3(side * .054, -.067, -.043)
+          const cuff = new Vector3(side * .082, -.152, -.168)
+          const a = Vector3.TransformCoordinates(socket, hand)
+          const b = Vector3.TransformCoordinates(socket, arm)
+          expect(Vector3.Distance(a, b)).toBeLessThan(.00001)
+          const end = Vector3.TransformCoordinates(cuff, arm)
+          expect(Vector3.Distance(a, end)).toBeCloseTo(Vector3.Distance(socket, cuff), 5)
+          if (i === 12 && strike === side) {
+            expect(end.y).toBeLessThan(a.y)
+            expect(Vector3.Distance(end, Vector3.TransformCoordinates(cuff, hand))).toBeGreaterThan(.05)
+          }
+        }
+      }
+    }
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('fits each engraved casting to the same leather grip and steel without extra draw batches', () => {
+  const engine = new NullEngine()
+  try {
+    const scene = new Scene(engine)
+    new ViewDaggers(scene, { moon: Vector3.Up() } as Lighting)
+    const mesh = scene.getMeshByName('first person daggers')!
+    const part = mesh.getVerticesData('partInfo')!
+    const p = mesh.getVerticesData('position')!
+    const uv = mesh.getVerticesData('uv')!
+    const n = mesh.getVerticesData('normal')!
+    expect(mesh.subMeshes).toHaveLength(1)
+    expect(mesh.getTotalVertices()).toBeLessThan(65536)
+    for (const side of [-1, 1]) {
+      let hilt = Infinity, shoulder = -Infinity, pommel = -Infinity, tip = -Infinity
+      let error = 0, count = 0
+      for (let i = 0; i < mesh.getTotalVertices(); i++) {
+        if (part[4 * i + 1] !== side) continue
+        const y = p[3 * i + 1]
+        if (part[4 * i] === 3) tip = Math.max(tip, y)
+        if (part[4 * i] !== 2.25) continue
+        count++
+        const u = uv[i * 2], v = uv[i * 2 + 1]
+        if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) throw Error('Invalid cast texture chart')
+        error = Math.max(error, Math.abs(1 - Vector3.FromArray(n, i * 3).length()))
+        if (Math.hypot(p[i * 3], p[i * 3 + 2]) > .015) continue
+        if (y < 0) pommel = Math.max(pommel, y)
+        else {
+          hilt = Math.min(hilt, y)
+          shoulder = Math.max(shoulder, y)
+        }
+      }
+      expect(error).toBeLessThan(.00005)
+      expect(count).toBe(1426)
+      expect(hilt).toBeLessThan(.004)
+      expect(shoulder).toBeGreaterThan(.025)
+      expect(pommel).toBeGreaterThan(-.114)
+      expect(tip).toBeCloseTo(.402)
+    }
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('rolls the free blade clear of the descending edge on either stroke', () => {
+  const engine = new NullEngine()
+  try {
+    const scene = new Scene(engine)
+    const blades = new ViewDaggers(scene, { moon: Vector3.Up() } as Lighting)
+    const actor = createActor(0, 'Player', { x: 0, z: 0 }, 0, 'assassin')
+    const mesh = scene.getMeshByName('first person daggers')!
+    for (const side of [-1, 1] as const) {
+      blades.slash(1, side)
+      let separation = Infinity, screen = Infinity
+      for (let i = 0; i <= 112; i++) {
+        blades.render(actor, 1 + .002 * i, 1)
+        const { matrices, vectors3 } = mesh.material!.serialize()
+        const edges = ['L', 'R'].map(id => {
+          const pose = Matrix.FromArray(matrices['pose' + id])
+          pose.setTranslation(Vector3.FromArray(vectors3['grip' + id]))
+          return Array.from({ length: 21 }, (_, j) =>
+            Vector3.TransformCoordinates(new Vector3(0, .027 + .375 * j / 20, 0), pose))
+        })
+        for (const a of edges[0]) for (const b of edges[1]) {
+          separation = Math.min(separation, Vector3.Distance(a, b))
+          screen = Math.min(screen, .67 * Math.hypot(a.x / a.z - b.x / b.z, a.y / a.z - b.y / b.z))
+        }
+      }
+      expect(separation).toBeGreaterThan(.1)
+      expect(screen).toBeGreaterThan(.035) // fraction of screen height
+    }
+  } finally {
+    engine.dispose()
+  }
+})
+
+it('checks the striking wrist on deflection and restores each blade’s own wear when seeking', () => {
+  const engine = new NullEngine()
+  try {
+    const scene = new Scene(engine)
+    const blades = new ViewDaggers(scene, { moon: Vector3.Up() } as Lighting)
+    const actor = createActor(0, 'Player', { x: 0, z: 0 }, 0, 'assassin')
+    const mesh = scene.getMeshByName('first person daggers')!
+    const hit = {
+      type: 'deflect' as const, actor: 0, x: 0, z: .36, y: 1.15, incoming: { x: -1, y: -2, z: -36 },
+    }
+    const pose = (at: number) => {
+      blades.render(actor, at, 1)
+      const { vectors3, vectors4 } = mesh.material!.serialize()
+      return { left: vectors3.gripL, right: vectors3.gripR, marks: vectors4.bladeWear }
+    }
+    blades.slash(1, 1)
+    const unmarked = blades.capture()
+    const absent = pose(1.083)
+    const late = pose(1.2)
+    blades.parry(1.06, hit, actor)
+    const first = blades.capture()
+    const checked = pose(1.083)
+    expect(checked.left).toEqual(absent.left)
+    expect(checked.right[2]).toBeLessThan(absent.right[2] - .005)
+    expect(checked.marks[2]).toBeGreaterThan(0)
+    expect(checked.marks.slice(0, 2)).toEqual([-1, -1])
+    expect(pose(1.2).right).toEqual(late.right)
+    blades.slash(1.25, -1)
+    blades.parry(1.31, hit, actor)
+    const both = pose(1.35)
+    expect(both.marks[0]).toBeGreaterThan(0)
+    expect(both.marks[2]).toBe(checked.marks[2])
+    blades.resetFilm(first)
+    expect(pose(1.083)).toEqual(checked)
+    blades.resetFilm(unmarked)
+    expect(pose(1.083)).toEqual(absent)
+  } finally {
+    engine.dispose()
+  }
+})
 
 it('wraps all four fingers and the opposing thumb around the leather handle', () => {
   const pattern = new HandPattern(false, Vector3.Zero(), Vector3.Zero())

@@ -85,13 +85,27 @@ interface Match {
   loading: number
   countdown: number
   events: Snapshot['events']
+  first?:Pick<Snapshot,'actors'|'arrows'>
   loaded: Set<Seat>
 }
 
 // Snapshots are encoded synchronously before the next simulation tick.
-function snapshot({ game, events }: Match): Snapshot {
+function actorChanges(from:Actor,now:Actor) {
+  const row:Record<string,Actor[keyof Actor]>={}
+  for(const k in from) {
+    const key=k as keyof Actor
+    if(from[key]!==now[key])row[key]=from[key]
+  }
+  return row as Partial<Actor>
+}
+
+function snapshot({ game, events, first }: Match): Snapshot {
   const { tick, actors, arrows, crystals, orbs } = game
-  return { tick, actors, arrows, crystals, orbs, events }
+  const between=first&&{
+    actors:first.actors.map((a,i)=>actorChanges(a,actors[i])),
+    arrows:first.arrows,
+  }
+  return { tick, actors, arrows, crystals, orbs, events, between }
 }
 
 /** One room, one to eight peers. Only step() advances the match clock, at 60 Hz. */
@@ -359,6 +373,12 @@ export class Room {
     if (game.tick % 2 === 0 || game.done) {
       this.broadcast({ type: 'frame', snapshot: snapshot(match) })
       events.length = 0
+      match.first=undefined
+    }else{
+      match.first={
+        actors:game.actors.map(a=>({...a})),
+        arrows:game.arrows.map(a=>({...a,velocity:{...a.velocity}})),
+      }
     }
     if (game.done) {
       this.broadcast({ type: 'results', ranks: game.rankings() })

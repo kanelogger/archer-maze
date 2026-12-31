@@ -559,3 +559,27 @@ it('reflects the closest unoccluded lantern and keeps the glyph in the low bits 
   expect(Math.floor(code / 256) % 256).toBe(128 + 25)
   expect(Math.floor(code / 65536)).toBe(12)
 })
+
+it('reconstructs the same bow shelf from later frames and cloned arrow rows without retaining source objects',async()=>{
+  const { flightSample, mountShot, shotMount }=await import('../scene/Effects')
+  const g=new GameSimulation(574)
+  const p=g.actors[0]
+  const fx={type:'shot' as const,actor:0,x:p.x,z:p.z,y:1.32}
+  const nock={x:p.x-.12,y:1.52,z:p.z+.035}
+  const tip={x:nock.x+.95,y:1.49,z:nock.z}
+  mountShot(fx,tip,nock)
+  const anchor=shotMount(fx)!
+  expect(anchor.tip).toEqual(tip)
+  expect(anchor.tip).not.toBe(tip)
+  expect(anchor.nock).not.toBe(nock)
+  for(const t of [1,2,3,4,7]){
+    const a=t*STEP
+    const row={id:230,owner:0,damage:2,x:p.x+.4+48*a,z:p.z,y:1.32-.5*GRAVITY*a*a,
+      velocity:{x:48,y:-GRAVITY*a,z:0},age:a}
+    const back=flightSample(row,a,g.maze,anchor.tip,anchor.nock)
+    expect(back.x).toBeCloseTo(tip.x,7)
+    expect(back.y).toBeCloseTo(tip.y,7)
+    expect(back.velocity.y/back.velocity.x).toBeCloseTo((tip.y-nock.y)/.95,6)
+    if(t>=4)expect(displayArrow(row,1,g.maze,tip,nock)).toEqual(row)
+  }
+})

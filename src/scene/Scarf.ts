@@ -1,14 +1,16 @@
 import { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import { actorSlot } from './Batch'
+import { bellWind, bellPressure, type BellWind } from './BellWind'
 import { garmentIndices, garmentNormals } from './GarmentNormals'
 import type { Scene } from '@babylonjs/core/scene'
 import { SPEEDS } from '../config/balance'
 import { moveCircle } from '../core/collision'
+import { stepIndex } from '../core/Footing'
 import type { GameSimulation } from '../core/GameSimulation'
 import { clamp } from '../core/math'
 import { weatherAt, windAt } from '../core/Weather'
-import type { Actor, Vec3 } from '../core/types'
+import type { Actor, Vec2, Vec3 } from '../core/types'
 import type { Lighting } from './Lighting'
 
 export const scarves = [0xa21b26, 0x795e90, 0x447c88, 0x5f7756, 0xab7846, 0x99596e, 0xad5b3f, 0x988d57]
@@ -28,6 +30,10 @@ const waves = across.map(v => ({
 const ring = across.length * 2
 const segments = 24
 const count = (segments + 1) * ring
+function smooth(t: number) {
+  const x = clamp(t, 0, 1)
+  return x * x * (3 - 2 * x)
+}
 const tails = [
   { length: 0.94, width: 0.168 },
   { length: 0.73, width: 0.122 },
@@ -106,13 +112,70 @@ function createRibbon(
     scale: 0,
     lastYaw: 0,
     flowX: 0,
+    flowY: 0,
     flowZ: 0,
+    crosswind: 0,
+    clearance: 0,
     extension: 0,
     flutter: 0,
   }
 }
 
 type Ribbon = ReturnType<typeof createRibbon>
+
+export interface ScarfFit {
+  hip: Vec3
+  chest: Vec3
+  head: Vec3
+  quiver?: { foot: Vec3; rim: Vec3; nock: Vec3 }
+  wave?: BellWind
+}
+
+/** One padded segment of the wearer's silhouette in collar coordinates.
+ * Divert only the component of a link pointing into the obstacle. Clamp
+ * on its tangent plane, retaining the exact length and the loose twist. */
+class Guide {
+  private x = 0
+  private y = 0
+  private z = 0
+  private dx = 0
+  private dy = 0
+  private dz = 0
+  private inverse = 0
+  constructor(private radius: number) {}
+
+  set(p: Vec3, q: Vec3, origin: Vec2, y: number, scale: number, sn: number, cs: number) {
+    this.x = ((p.x - origin.x) * cs - (p.z - origin.z) * sn) / scale
+    this.y = (p.y - y) / scale
+    this.z = ((p.z - origin.z) * cs + (p.x - origin.x) * sn) / scale
+    this.dx = ((q.x - p.x) * cs - (q.z - p.z) * sn) / scale
+    this.dy = (q.y - p.y) / scale
+    this.dz = ((q.z - p.z) * cs + (q.x - p.x) * sn) / scale
+    this.inverse = 1 / Math.max(1e-7, this.dx * this.dx + this.dy * this.dy + this.dz * this.dz)
+  }
+
+  deflect(x: number, y: number, z: number, link: number, direction: Vec3) {
+    let nx = x - this.x, ny = y - this.y, nz = z - this.z
+    const t = clamp((nx * this.dx + ny * this.dy + nz * this.dz) * this.inverse, 0, 1)
+    nx -= t * this.dx
+    ny -= t * this.dy
+    nz -= t * this.dz
+    const squared = nx * nx + ny * ny + nz * nz
+    if (squared > (this.radius + link) ** 2 || squared < 1e-10) return false
+    const length = Math.sqrt(squared)
+    nx /= length
+    ny /= length
+    nz /= length
+    const dot = nx * direction.x + ny * direction.y + nz * direction.z
+    const outward = Math.min(.91, (this.radius - length) / link)
+    if (dot >= outward) return false
+    const factor = Math.sqrt((1 - outward * outward) / Math.max(1e-10, 1 - dot * dot))
+    direction.x = (direction.x - nx * dot) * factor + nx * outward
+    direction.y = (direction.y - ny * dot) * factor + ny * outward
+    direction.z = (direction.z - nz * dot) * factor + nz * outward
+    return true
+  }
+}
 
 function dye(r: Ribbon, tint: number, scale: number, short: boolean) {
   r.color = tint
@@ -146,6 +209,11 @@ export class Scarf {
   readonly mesh: Mesh
   private readonly data = new VertexData()
   private changed = false
+  private readonly chest = new Guide(.202)
+  private readonly hood = new Guide(.181)
+  private readonly quiver = new Guide(.164)
+  private readonly arrows = new Guide(.161)
+  private readonly direction = { x: 0, y: 0, z: 0 }
 
   constructor(
     scene: Scene,
@@ -180,7 +248,12 @@ export class Scarf {
     }
   }
 
-  update(actor: Actor, root: Vec3, color: number, dt: number, visible: boolean, scale = actor.scale, shoulder = 0): void {
+  front(actor: Actor, time: number) {
+    return actor.hp ? bellWind(this.game, actor, time) : undefined
+  }
+
+  update(actor: Actor, root: Vec3, color: number, dt: number, visible: boolean, scale = actor.scale, shoulder = 0,
+    fit?: ScarfFit): void {
     const r = this.ribbons[actor.id]
     const { positions, normals } = r
     const reset = !r.visible
@@ -204,20 +277,37 @@ export class Scarf {
 
     const sin = Math.sin(actor.yaw),
       cos = Math.cos(actor.yaw)
+    if (fit) {
+      this.chest.set(fit.hip, fit.chest, anchor, root.y, scale, sin, cos)
+      this.hood.set(fit.head, fit.head, anchor, root.y, scale, sin, cos)
+      if (fit.quiver) {
+        this.quiver.set(fit.quiver.foot, fit.quiver.rim, anchor, root.y, scale, sin, cos)
+        this.arrows.set(fit.quiver.rim, fit.quiver.nock, anchor, root.y, scale, sin, cos)
+      }
+    }
     const turn = actor.yaw - r.lastYaw
     const yawImpulse = reset ? 0 : clamp(Math.atan2(Math.sin(turn), Math.cos(turn)), -0.48, 0.48)
     r.lastYaw = actor.yaw
     // Relative wind retains its world direction through a turn. Losing tension
     // closes the folds quickly; the free ends take longer to stream out again.
-    const follow = reset ? 1 : 1 - Math.exp(-10 * dt)
+    const stepping = stepIndex(actor) >= 0
+    const follow = reset ? 1 : 1 - Math.exp(-(stepping ? 32 : 10) * dt)
     const breeze = windAt(this.game.time)
     r.flowX += ((actor.vx - .53 * breeze.x) / SPEEDS[0] - r.flowX) * follow
+    r.flowY += (actor.vy / SPEEDS[0] - r.flowY) * follow
     r.flowZ += ((actor.vz - .53 * breeze.z) / SPEEDS[0] - r.flowZ) * follow
     const right = cos * r.flowX - sin * r.flowZ
     const forward = sin * r.flowX + cos * r.flowZ
     const speed = clamp(Math.hypot(right, forward), 0, 2)
+    // A lateral rush must be able to stream the cloth to either side of
+    // the back. Lift the leading fold above the fletching before it crosses
+    // the quiver, and keep that clearance as the free end springs back.
+    const crosswind = smooth((-right - .27) / 1.04)
+    r.crosswind += (crosswind - r.crosswind) * (reset ? 1 : 1 - Math.exp(-dt * 26))
+    const rise = smooth((-right - .08) / .72)
+    r.clearance = reset ? rise : Math.max(rise, r.clearance * Math.exp(-dt * 5.8))
     r.extension *= Math.exp(-Math.abs(yawImpulse) * 0.88)
-    const relax = speed > r.extension ? 5.6 : 10
+    const relax = speed > r.extension ? stepping ? 18 : 5.6 : 10
     r.extension += (speed - r.extension) * (reset ? 1 : 1 - Math.exp(-dt * relax))
     const stretch = clamp(r.extension, 0, 1.6)
     const substeps = Math.max(1, Math.ceil(Math.min(0.075, dt) * 90))
@@ -228,6 +318,12 @@ export class Scarf {
     else r.flutter += Math.max(0, dt) * (1 + 0.55 * Math.max(0, stretch - 1))
     const cut = cuts[actor.id]
     const gust = 0.5 + 0.5 * Math.sin(time * 1.8 + actor.id * 3.1)
+    const wave = fit?.wave
+    const waveX = wave ? actor.x - wave.x : 0
+    const waveZ = wave ? actor.z - wave.z : 0
+    const waveSpan = wave ? Math.max(.8, Math.hypot(waveX, waveZ)) : 1
+    const pushRight = (cos * waveX - sin * waveZ) / waveSpan
+    const pushFront = (sin * waveX + cos * waveZ) / waveSpan
 
     for (let k = 0; k < tails.length; k++) {
       const length = cut.panels[k].length * (short ? .79 : 1)
@@ -256,12 +352,21 @@ export class Scarf {
             0.08,
             1.14,
           )
-          const targetYaw = yaw + trail * (restYaw - yaw)
+          const normal = yaw + trail * (restYaw - yaw)
+          const turn = smooth((t * length - (short ? .026 : .113)) / (short ? .314 : .436))
+          const swept = yaw + turn * (3.03 - .19 * forward + .095 * Math.cos(phase))
+          const pressure = wave ? bellPressure(wave, world, root.y + y * scale) * t : 0
+          let targetYaw = normal + (swept - normal) * r.crosswind
+          if (pressure) targetYaw += .84 * pressure *
+            (pushRight * Math.sin(targetYaw) - pushFront * Math.cos(targetYaw))
           const drape = -1.01 - 0.24 * t + k * 0.13 - .48 * cut.drape
           const flight = 0.21 - 0.46 * t + k * 0.04
           const angle = lift * (1 - .24 * soaked) + drape - .092 * soaked +
             (flight - drape) * Math.min(stretch, 1.35) - (actor.hp ? 0 : 0.39)
-          const targetPitch = clamp(pitch + trail * angle, -1.45, 0.43)
+          const liftOver = short ? 0 : r.clearance * (1 - smooth((t * length - .35) / .23))
+          const falling = -.31 * clamp(r.flowY, -1, 1) * trail
+          const targetPitch = clamp(pitch + trail * angle + falling + .207 * liftOver + .82 * pressure -
+            .139 * r.crosswind * trail, -1.45, .45)
           const bend = r.bends[k * segments + i - 1]
           if (reset) {
             bend.yaw = targetYaw
@@ -269,27 +374,52 @@ export class Scarf {
             bend.yawRate = bend.pitchRate = 0
           }
           bend.yawRate += yawImpulse * 19 * t
-          const frequency = (37 - 20 * t) * (1 - .14 * soaked)
+          const frequency = (37 - 20 * t + 13 * r.clearance + (stepping ? 6 : 0) +
+            13 * Math.abs(pressure)) * (1 - .14 * soaked)
           const drag = Math.exp(-1.27 * frequency * h)
           for (let n = 0; n < substeps; n++) {
             bend.yawRate = (bend.yawRate + (targetYaw - bend.yaw) * frequency ** 2 * h) * drag
             bend.pitchRate = (bend.pitchRate + (targetPitch - bend.pitch) * frequency ** 2 * h) * drag
-            bend.yaw = clamp(bend.yaw + h * bend.yawRate, -0.25, 1.48)
+            bend.yaw = clamp(bend.yaw + h * bend.yawRate, -.25, 3.32)
             bend.pitch += h * bend.pitchRate
           }
           yaw = bend.yaw
           pitch = bend.pitch
         }
-        // The first third travels around the leading shoulder, in front of
-        // the quiver mouth. Release the rest into the slower wind solution
-        // gradually so a draw cannot sweep the ribbon through the shafts.
-        const locked = clamp((.67 - t * length) / .326, 0, 1)
-        yaw -= (shoulder * .84 + .084) * locked * locked * (3 - 2 * locked)
-        const sy = Math.sin(yaw),
+        // Lead the first few folds behind the hood, on the free side
+        // of the quiver. Let the rest follow the simulated crosswind.
+        // A loaded arrow and the drawing wrist pass in front of this seam.
+        if (fit?.quiver) {
+          const knot = 1 - smooth((t * length - .29) / .27)
+          yaw += (1.727 + .092 * k - yaw) * knot
+          pitch -= .163 * knot
+        } else {
+          const locked = smooth((.67 - t * length) / .326)
+          yaw -= (shoulder * .84 + .084) * locked
+        }
+        let sy = Math.sin(yaw),
           cy = Math.cos(yaw)
-        const sp = Math.sin(pitch),
+        let sp = Math.sin(pitch),
           cp = Math.cos(pitch)
         if (i) {
+          if (fit) {
+            const dir = this.direction
+            dir.x = -cy * cp
+            dir.y = sp
+            dir.z = -sy * cp
+            let bent = this.hood.deflect(x, y, z, link, dir)
+            if (t * length > .112) bent = this.chest.deflect(x, y, z, link, dir) || bent
+            if (fit.quiver) {
+              bent = this.quiver.deflect(x, y, z, link, dir) || bent
+              bent = this.arrows.deflect(x, y, z, link, dir) || bent
+            }
+            if (bent) {
+              cp = Math.max(.00001, Math.hypot(dir.x, dir.z))
+              sp = dir.y
+              cy = -dir.x / cp
+              sy = -dir.z / cp
+            }
+          }
           const dx = -link * cy * cp
           const dz = -link * sy * cp
           const projected = moveCircle(

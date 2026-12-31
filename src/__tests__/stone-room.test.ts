@@ -105,3 +105,13 @@ it('bounds the number and total level of early reflections in a tight corner', (
     expect(echoes.every((e) => e.delay > 0 && e.delay < 0.08 && Math.abs(e.pan) <= 1)).toBe(true)
   }
 })
+
+it('measures the extra distance to a jumping ear and rejects a reflection above stone', () => {
+  const { maze, ear, source } = corridor()
+  const impact = source()
+  ear.y = 2
+  const [bounce] = firstReturns(maze, ear, impact, true)
+  expect(bounce.delay).toBeCloseTo((Math.hypot(2, CELL) - 2) / 343, 7)
+  ear.height *= 1.5
+  expect(firstReturns(maze, ear, { ...impact, y: 3.67 }, true)).toHaveLength(0)
+})

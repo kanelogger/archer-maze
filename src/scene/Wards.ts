@@ -139,7 +139,7 @@ export class Wards {
       const i = e.actor * 4
       // Translate the contact with its owner while the wave propagates.
       this.hits[i] = e.hit.x - e.x
-      this.hits[i + 1] = e.hit.y
+      this.hits[i + 1] = e.hit.y - this.game.actors[e.actor].y
       this.hits[i + 2] = e.hit.z - e.z
       this.hits[i + 3] = this.game.time
     }
@@ -163,7 +163,7 @@ export class Wards {
       const shielded = a.armor || a.invulnerable || this.pendingBreak[a.id] || age < 0.19
       if (!shielded && !a.speedTime) continue
       const s = a.scale,
-        p = { x: a.x, y: 0.96 * s, z: a.z }
+        p = { x: a.x, y: a.y + 0.96 * s, z: a.z }
       // Invisible shells must not dim a foreground shield or reveal an archer
       // behind cover. The shoulder camera and the actor can straddle a corner.
       if (a.id !== 0) {
@@ -182,7 +182,7 @@ export class Wards {
         this.shield.add(p, 1.46 * s, 2.15 * s, 1.46 * s, color)
         if (age >= 0 && age < 0.51) {
           this.contacts[slot] = p.x + this.hits[i]
-          this.contacts[slot + 1] = this.hits[i + 1]
+          this.contacts[slot + 1] = a.y + this.hits[i + 1]
           this.contacts[slot + 2] = p.z + this.hits[i + 2]
           this.contacts[slot + 3] = this.hits[i + 3]
         }
@@ -196,7 +196,7 @@ export class Wards {
         for (let i = 0; i < 3; i++) {
           const flash = a.invulnerable ? 0.6 + 0.38 * Math.sin(17 * t) : 1
           this.wind.add(
-            { x: a.x, z: a.z, y: (0.14 + 0.092 * i) * s },
+            { x: a.x, z: a.z, y: a.y + (0.14 + 0.092 * i) * s },
             1.09 * s,
             s * flash,
             1.09 * s,
